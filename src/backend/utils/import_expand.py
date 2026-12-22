@@ -1072,6 +1072,18 @@ TEI_SUFFIXES = (".tei",)
 # prolog 元数据与 related-links 导航
 # 不进正文，topicref 外链主题不跟随。
 DITA_SUFFIXES = (".dita", ".ditamap")
+# JATS 期刊论文后缀（ADR-944）：.nxml
+# 是 NISO JATS 期刊论文交换格式
+# （PubMed Central 全文库通用，
+# article 前置元数据/正文/后置三段，
+# BITS 书形 book 同构），stdlib
+# ElementTree 有界解析零依赖抽纯文
+# 本。判定一律
+# name.lower().endswith；根不是
+# article/book 不认，期刊与作者等
+# 元数据除题名/摘要外不进正文。
+# .xml 仍走结构化口径，不在此列。
+JATS_SUFFIXES = (".nxml",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1571,6 +1583,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 层口径展开，抽出的正文占原文
                 # 件位置。
                 for member_kind, member_url in _expand_dita(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(JATS_SUFFIXES):
+                # ADR-944：夹内 JATS 论文同顶
+                # 层口径展开，抽出的正文占原文
+                # 件位置。
+                for member_kind, member_url in _expand_jats(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -23333,6 +23352,299 @@ def _expand_dita(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "技术文档", _dita_lines(document))
 
 
+# ---- JATS 期刊论文展开（ADR-944） ----
+
+# entered 是同步判定：行、字数与扫描字
+# 节全封顶（同 DITA 10 万行/1600 万字/
+# 64MiB），大论文只取前部。XML 整份解
+# 析，超封顶整份拒绝不猜（同 DITA 口
+# 径）；根不是 article/book、ENTITY
+# 声明拒绝（同大纲口径防实体膨胀）。
+# front 只取 article-title/book-title
+# 作卷首与 abstract 摘要块，journal-
+# meta/contrib-group/aff/history/
+# permissions/kwd-group 等期刊作者元
+# 数据不进正文。正文按 body/back 文档
+# 序走块元素（sec title/p/list-item/
+# label/term/def/引文 citation 等各成
+# 一行，表格 tr 的 td/th 以制表符连，
+# preformat/code 保行），行内标记剥掉
+# 留文字、xref/ext-link 只留链文不带
+# href；fn 脚注、graphic/media 图与
+# 媒体、tex-math/MathML 公式源、
+# supplementary-material 附件说明不进
+# 正文，sub-article/response 附属篇
+# 同口径续走。只有题名/标题没有正文段
+# 落不认（同 DITA）；块序保真不去重。
+_MAX_JATS_LINES = 100_000
+_MAX_JATS_TEXT_CHARS = 16_000_000
+_MAX_JATS_SCAN_BYTES = 64 * 1024 * 1024
+_JATS_BLOCKS = frozenset(
+    {
+        "title",
+        "subtitle",
+        "p",
+        "label",
+        "list-item",
+        "term",
+        "def",
+        "mixed-citation",
+        "element-citation",
+        "nlm-citation",
+        "speech",
+        "verse-line",
+    }
+)
+_JATS_PRE = frozenset({"preformat", "code"})
+_JATS_SKIP = frozenset(
+    {
+        "journal-meta",
+        "contrib-group",
+        "aff",
+        "author-notes",
+        "history",
+        "permissions",
+        "kwd-group",
+        "funding-group",
+        "counts",
+        "custom-meta-group",
+        "conference",
+        "fn",
+        "graphic",
+        "inline-graphic",
+        "media",
+        "inline-media",
+        "tex-math",
+        "math",
+        "inline-formula",
+        "disp-formula",
+        "supplementary-material",
+        "related-article",
+        "related-object",
+        "self-uri",
+        "product",
+        "trans-title-group",
+        "article-categories",
+        "pub-date",
+        "volume",
+        "issue",
+        "fpage",
+        "lpage",
+        "elocation-id",
+        "article-id",
+        "book-id",
+        "isbn",
+        "issn",
+        "publisher",
+    }
+)
+_JATS_META = frozenset(
+    {"front", "article-meta", "book-meta", "front-stub", "book-part-meta"}
+)
+
+
+def _jats_clean(text: str) -> str:
+    """空白压成单空格；汉字间折行空格去掉。
+
+    汉字与英文间的作者空格保留（同 DITA
+    清洗口径：JATS 是作者排版源）。
+    """
+    collapsed = " ".join(text.split())
+    out: list[str] = []
+    for index, char in enumerate(collapsed):
+        if char == " " and out and index + 1 < len(collapsed):
+            before, after = out[-1], collapsed[index + 1]
+
+            def cjk(value: str) -> bool:
+                return (
+                    "\u3400" <= value <= "\u9fff"
+                    or "\uf900" <= value <= "\ufaff"
+                    or "\u3040" <= value <= "\u30ff"
+                    or "\uac00" <= value <= "\ud7af"
+                )
+
+            if (
+                (cjk(before) and cjk(after))
+                or after in "，。；：、？！）】」』·…"
+                or before in "（【「『"
+            ):
+                continue
+        out.append(char)
+    return "".join(out)
+
+
+def _jats_inline(node: ElementTree.Element) -> str:
+    """块内行内文字（元数据/公式/嵌套块不进）。"""
+    parts: list[str] = []
+
+    def collect(current: ElementTree.Element) -> None:
+        if current.text:
+            parts.append(current.text)
+        for child in current:
+            tag = _local_tag(child.tag).lower()
+            if (
+                tag in _JATS_SKIP
+                or tag in _JATS_BLOCKS
+                or tag in _JATS_PRE
+                or tag == "tr"
+            ):
+                pass
+            elif tag == "break":
+                parts.append(" ")
+            else:
+                collect(child)
+            if child.tail:
+                parts.append(child.tail)
+
+    collect(node)
+    return _jats_clean("".join(parts))
+
+
+def _jats_cell_text(node: ElementTree.Element) -> str:
+    """表格格文字（格内块以空格连，不丢段）。"""
+    parts = [_jats_inline(node)]
+    for child in node:
+        tag = _local_tag(child.tag).lower()
+        if tag in _JATS_SKIP:
+            continue
+        if tag in _JATS_BLOCKS or tag in _JATS_PRE or _jats_has_block(child):
+            parts.append(_jats_cell_text(child))
+    return _jats_clean(" ".join(part for part in parts if part))
+
+
+def _jats_has_block(node: ElementTree.Element) -> bool:
+    """子树里有没有块/表格行（跳过元数据）。"""
+    for child in node:
+        tag = _local_tag(child.tag).lower()
+        if tag in _JATS_SKIP or tag in _JATS_META:
+            continue
+        if (
+            tag in _JATS_BLOCKS
+            or tag in _JATS_PRE
+            or tag == "tr"
+            or _jats_has_block(child)
+        ):
+            return True
+    return False
+
+
+def _jats_lines(document: Path) -> list[str]:
+    """一份 JATS 论文 → 题名与正文行（坏文件回空）。"""
+    try:
+        data = read_bytes_limited(document, _MAX_JATS_SCAN_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None:
+        return []
+    if _local_tag(root.tag).lower() not in ("article", "book"):
+        return []
+    lines: list[str] = []
+    total = 0
+    has_body = False
+
+    def add(line: str, *, body: bool) -> bool:
+        nonlocal total, has_body
+        if not line:
+            return True
+        if len(lines) >= _MAX_JATS_LINES:
+            return False
+        if total + len(line) > _MAX_JATS_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        has_body = has_body or body
+        return True
+
+    def walk(node: ElementTree.Element) -> bool:
+        tag = _local_tag(node.tag).lower()
+        if tag in _JATS_SKIP:
+            return True
+        if tag in _JATS_META:
+            return meta_lines(node)
+        if tag == "tr":
+            cells = [
+                _jats_cell_text(cell)
+                for cell in node
+                if _local_tag(cell.tag).lower() in ("td", "th")
+            ]
+            return add("\t".join(cell for cell in cells if cell), body=True)
+        if tag in _JATS_PRE:
+            for raw in "".join(node.itertext()).splitlines():
+                if not add(raw.strip(), body=True):
+                    return False
+            return True
+        if tag in _JATS_BLOCKS:
+            if not add(
+                _jats_inline(node),
+                body=tag not in ("title", "subtitle", "label", "term"),
+            ):
+                return False
+            for child in node:
+                child_tag = _local_tag(child.tag).lower()
+                if (
+                    child_tag in _JATS_BLOCKS
+                    or child_tag in _JATS_PRE
+                    or child_tag == "tr"
+                    or _jats_has_block(child)
+                ) and not walk(child):
+                    return False
+            return True
+        if not _jats_has_block(node):
+            return add(_jats_inline(node), body=True)
+        for child in node:
+            if not walk(child):
+                return False
+        return True
+
+    def meta_lines(node: ElementTree.Element) -> bool:
+        for child in node:
+            tag = _local_tag(child.tag).lower()
+            if tag in ("article-meta", "book-meta", "front-stub", "book-part-meta"):
+                if not meta_lines(child):
+                    return False
+            elif tag in ("title-group", "book-title-group"):
+                for sub in child:
+                    if _local_tag(sub.tag).lower() in (
+                        "article-title",
+                        "book-title",
+                        "title",
+                    ) and not add(_jats_inline(sub), body=False):
+                        return False
+            elif tag in ("abstract", "trans-abstract"):
+                for sub in child:
+                    if not walk(sub):
+                        return False
+                if not len(child) and not add(_jats_inline(child), body=True):
+                    return False
+        return True
+
+    for child in root:
+        if not walk(child):
+            break
+    return lines if has_body else []
+
+
+def _expand_jats(document: Path) -> list[tuple[str, str]]:
+    """展开 JATS 期刊论文 → [(text, URL)]。
+
+    与 DITA 同缓存口径（ADR-944）：题名
+    与正文抽成单个纯文本 .txt 进
+    typetype-import-jats 缓存；坏文件/只
+    有题名没有正文回 []，调用方按空包承
+    接。只读本地文件。
+    """
+    if not document.name.lower().endswith(JATS_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-jats")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "期刊论文", _jats_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -23984,6 +24296,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_dita(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(JATS_SUFFIXES):
+            # ADR-944：JATS 期刊论文正文抽
+            # 成单个文本进文本组（占原文在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收（同 DITA）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_jats(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
