@@ -998,6 +998,14 @@ AR_CPIO_SUFFIXES = (
 # 音频资源的 .mdd 不认（无 stdlib 解码或
 # 无文字口径，不引入新依赖、不绕加密）。
 MDICT_SUFFIXES = (".mdx",)
+# StarDict 词典后缀（ADR-937）：.ifo 是
+# StarDict 词典头（同目录同主干 .idx 索
+# 引 + .dict/.dict.dz 释义三件套），装词
+# 条与释义，手写有界解析零依赖抽纯文本。
+# 缺兄弟文件、索引对账不过不认；.idx/
+# .dict/.syn 单独出现不认（无词典头定
+# 类，防与 .ifo 展开重复）。
+STARDICT_SUFFIXES = (".ifo",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1444,6 +1452,15 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 口径展开，抽出的词条占原文件
                 # 位置。
                 for member_kind, member_url in _expand_mdict(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(STARDICT_SUFFIXES):
+                # ADR-937：夹内 StarDict 词典同
+                # 顶层口径展开（兄弟文件同目录
+                # 读取），抽出的词条占原文件位
+                # 置；.idx/.dict/.syn 本身不单独
+                # 收，防重复。
+                for member_kind, member_url in _expand_stardict(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -21299,6 +21316,406 @@ def _expand_mdict(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "词典", _mdict_lines(document))
 
 
+# ---- StarDict 词典展开（ADR-937） ----
+
+# entered 是同步判定：.ifo 头 + .idx 索引
+# + .dict/.dict.dz 释义三件套同目录同主干，
+# 词条、行、字数与扫描字节全封顶（同
+# MDict 10 万条/1600 万字/64MiB），大词
+# 典只取前部词条、不整读。只抽人写的词
+# 条与释义：词典名/说明作卷首行（只有卷
+# 首没有词条释义不冒充），词条序保真不
+# 去重（同电子书章节口径），释义按字段
+# 类型分流（HTML/XDXF/KingSoft/Pango 复
+# 用网页抽取器，纯文本/音标/MediaWiki 原
+# 行），资源清单与图片/音频二进制字段不
+# 进正文；.syn 同义词表在位时同义词作词
+# 条行、共用目标释义。普通文件改扩展名
+# 不冒充：.ifo 首行须是 StarDict 标记、
+# 版本须 2.x/3.x，.idx 长度与 ifo 声明
+# 的 idxfilesize 对账、词条数与 wordcount
+# 对账（封顶截断时只验前部），对不上整
+# 份拒绝不猜。缺 .idx/.dict 兄弟文件整
+# 份不认（压缩包内 .ifo 同理不递归）。
+_MAX_STARDICT_IFO_BYTES = 1 * 1024 * 1024
+_MAX_STARDICT_ENTRIES = 100_000
+_MAX_STARDICT_LINES = 100_000
+_MAX_STARDICT_TEXT_CHARS = 16_000_000
+_MAX_STARDICT_SCAN_BYTES = 64 * 1024 * 1024
+_MAX_STARDICT_ENTRY_BYTES = 4 * 1024 * 1024
+_STARDICT_HTML_TYPES = frozenset("hgkx")
+_STARDICT_TEXT_TYPES = frozenset("mltynw")
+
+
+def _stardict_sibling(document: Path, suffixes: tuple[str, ...]) -> Path | None:
+    """同目录同主干的兄弟文件（后缀大小写两形）。"""
+    base = document.name[: -len(document.suffix)]
+    for suffix in suffixes:
+        for name in (base + suffix, base + suffix.upper()):
+            candidate = document.parent / name
+            try:
+                ensure_regular_file(candidate)
+            except OSError:
+                continue
+            return candidate
+    return None
+
+
+def _stardict_ifo(document: Path) -> dict[str, str] | None:
+    """.ifo 头 → 字段表（标记/版本不对回 None）。"""
+    try:
+        raw = read_bytes_limited(document, _MAX_STARDICT_IFO_BYTES)
+    except OSError:
+        return None
+    text = raw.decode("utf-8", errors="replace")
+    lines = text.splitlines()
+    if not lines or not lines[0].startswith("StarDict's dict ifo file"):
+        return None
+    fields: dict[str, str] = {}
+    for line in lines[1:]:
+        key, sep, value = line.partition("=")
+        if sep and key.strip():
+            fields[key.strip()] = value.strip()
+    version = fields.get("version", "")
+    if not (version.startswith("2.") or version.startswith("3.")):
+        return None
+    return fields
+
+
+def _stardict_int(fields: dict[str, str], key: str) -> int | None:
+    try:
+        return int(fields.get(key, ""))
+    except ValueError:
+        return None
+
+
+def _stardict_idx_entries(
+    idx_path: Path, *, idx_size: int, offset_bits: int, wordcount: int
+) -> list[tuple[str, int, int]] | None:
+    """.idx/.idx.gz → [(词条, 释义偏移, 释义长度)]。
+
+    索引长度与 ifo 声明对账：未压缩形文件
+    大小须恰等、压缩形解压后须恰等（超扫
+    描封顶只读前部、对账跳过）；全读时词
+    条数须恰等 wordcount。坏尾截断保前部，
+    一条都读不出回 None。
+    """
+    width = 8 if offset_bits == 64 else 4
+    budget = _MAX_STARDICT_SCAN_BYTES
+    try:
+        if idx_path.name.lower().endswith(".gz"):
+            with open_regular_file(idx_path, "rb") as raw_file:
+                with gzip.GzipFile(fileobj=raw_file) as stream:
+                    data = stream.read(min(idx_size, budget) + 1)
+        else:
+            if idx_path.stat().st_size != idx_size:
+                return None
+            with open_regular_file(idx_path, "rb") as stream:
+                data = stream.read(min(idx_size, budget) + 1)
+    except (OSError, EOFError):
+        return None
+    full = len(data) == idx_size
+    if len(data) > idx_size:
+        return None
+    entries: list[tuple[str, int, int]] = []
+    pos = 0
+    while pos < len(data) and len(entries) < _MAX_STARDICT_ENTRIES:
+        end = data.find(b"\x00", pos)
+        if end < 0 or end + 1 + width + 4 > len(data):
+            break
+        headword = data[pos:end].decode("utf-8", errors="replace").strip()
+        offset = int.from_bytes(data[end + 1 : end + 1 + width], "big")
+        size = int.from_bytes(data[end + 1 + width : end + 5 + width], "big")
+        pos = end + 5 + width
+        if headword and 0 < size <= _MAX_STARDICT_ENTRY_BYTES:
+            entries.append((headword, offset, size))
+    if not entries:
+        return None
+    if full and pos == len(data) and len(entries) != wordcount:
+        # 全索引读完却与声明词条数对不上：
+        # 不是这份 ifo 的索引，整份拒绝。
+        # （含超大释义条目被跳过时同样对不
+        # 上——那种词典释义单条超 4MiB 极罕
+        # 见，宁可整份不认不猜。）
+        return None
+    return entries
+
+
+def _stardict_field_lines(kind: str, raw: bytes) -> list[str]:
+    """一个释义字段 → 纯文本行（按类型分流）。"""
+    if kind not in _STARDICT_HTML_TYPES and kind not in _STARDICT_TEXT_TYPES:
+        return []
+    text = raw.decode("utf-8", errors="replace").strip()
+    if not text:
+        return []
+    if kind in _STARDICT_HTML_TYPES:
+        raw_lines = _html_fragment_lines(text)
+    else:
+        raw_lines = text.splitlines()
+    lines = []
+    for raw_line in raw_lines:
+        line = " ".join(raw_line.replace("\x00", " ").split())
+        if line:
+            lines.append(line)
+    return lines
+
+
+def _stardict_entry_lines(data: bytes, same_types: str) -> list[str]:
+    """一条释义记录 → 纯文本行。
+
+    sametypesequence 在位时字段类型由它定
+    序：小写字段 NUL 分隔、大写字段 4 字
+    节长度前缀，末字段占余量。缺席时每字
+    段自带类型字节，同分隔口径，末字段可
+    省终止符。资源/二进制/未知类型跳过内
+    容但按规则推进，不拖垮整条。
+    """
+    lines: list[str] = []
+    pos = 0
+    if same_types:
+        for index, kind in enumerate(same_types):
+            last = index == len(same_types) - 1
+            if kind.isupper():
+                if last:
+                    raw, pos = data[pos:], len(data)
+                elif pos + 4 <= len(data):
+                    size = int.from_bytes(data[pos : pos + 4], "big")
+                    raw = data[pos + 4 : pos + 4 + size]
+                    pos += 4 + size
+                else:
+                    break
+            elif last:
+                raw, pos = data[pos:], len(data)
+            else:
+                end = data.find(b"\x00", pos)
+                if end < 0:
+                    break
+                raw, pos = data[pos:end], end + 1
+            lines.extend(_stardict_field_lines(kind, raw))
+            if pos > len(data):
+                break
+        return lines
+    while pos < len(data):
+        kind = chr(data[pos])
+        pos += 1
+        if kind.isupper():
+            if pos + 4 > len(data):
+                break
+            size = int.from_bytes(data[pos : pos + 4], "big")
+            raw = data[pos + 4 : pos + 4 + size]
+            pos += 4 + size
+        else:
+            end = data.find(b"\x00", pos)
+            if end < 0:
+                raw, pos = data[pos:], len(data)
+            else:
+                raw, pos = data[pos:end], end + 1
+        lines.extend(_stardict_field_lines(kind, raw))
+        if pos > len(data):
+            break
+    return lines
+
+
+def _stardict_synonyms(document: Path, syn_count: int | None) -> list[tuple[str, int]]:
+    """.syn 同义词表 → [(同义词, 目标词条序号)]。
+
+    缺席/坏表回空不拖垮整份；全读时条数
+    与 ifo 声明的 synwordcount 对账，对
+    不上整表不用。
+    """
+    syn_path = _stardict_sibling(document, (".syn",))
+    if syn_path is None:
+        return []
+    try:
+        if syn_path.stat().st_size > _MAX_STARDICT_SCAN_BYTES:
+            return []
+        data = read_bytes_limited(syn_path, _MAX_STARDICT_SCAN_BYTES)
+    except OSError:
+        return []
+    synonyms: list[tuple[str, int]] = []
+    pos = 0
+    while pos < len(data) and len(synonyms) < _MAX_STARDICT_ENTRIES:
+        end = data.find(b"\x00", pos)
+        if end < 0 or end + 5 > len(data):
+            break
+        word = data[pos:end].decode("utf-8", errors="replace").strip()
+        target = int.from_bytes(data[end + 1 : end + 5], "big")
+        pos = end + 5
+        if word:
+            synonyms.append((word, target))
+    if syn_count is not None and pos == len(data) and len(synonyms) != syn_count:
+        return []
+    return synonyms
+
+
+def _stardict_lines(document: Path) -> list[str]:
+    """一份 StarDict 词典 → 词条与释义行（坏文件回空）。"""
+    fields = _stardict_ifo(document)
+    if fields is None:
+        return []
+    wordcount = _stardict_int(fields, "wordcount")
+    idx_size = _stardict_int(fields, "idxfilesize")
+    if not wordcount or wordcount <= 0 or not idx_size or idx_size <= 0:
+        return []
+    offset_bits = _stardict_int(fields, "idxoffsetbits") or 32
+    if offset_bits not in (32, 64):
+        return []
+    idx_path = _stardict_sibling(document, (".idx", ".idx.gz"))
+    dict_path = _stardict_sibling(document, (".dict", ".dict.dz", ".dict.gz"))
+    if idx_path is None or dict_path is None:
+        return []
+    entries = _stardict_idx_entries(
+        idx_path, idx_size=idx_size, offset_bits=offset_bits, wordcount=wordcount
+    )
+    if entries is None:
+        return []
+    same_types = fields.get("sametypesequence", "").strip()
+
+    # 释义数据面：未压缩形 seek 逐条读；
+    # dictzip/gzip 形顺序解压拼到覆盖已收
+    # 词条为止（扫描封顶），超出的词条跳
+    # 过、保前部。
+    dict_stream = None
+    dict_blob = b""
+    budget = _MAX_STARDICT_SCAN_BYTES
+    if dict_path.name.lower().endswith((".dz", ".gz")):
+        needed = max(offset + size for _word, offset, size in entries)
+        try:
+            with open_regular_file(dict_path, "rb") as raw_file:
+                with gzip.GzipFile(fileobj=raw_file) as stream:
+                    dict_blob = stream.read(min(needed, budget))
+        except (OSError, EOFError):
+            return []
+        if not dict_blob:
+            return []
+    else:
+        try:
+            dict_stream = open_regular_file(dict_path, "rb")
+        except OSError:
+            return []
+
+    def entry_data(offset: int, size: int) -> bytes | None:
+        if dict_stream is not None:
+            try:
+                dict_stream.seek(offset)
+                data = dict_stream.read(size)
+            except OSError:
+                return None
+            return data if len(data) == size else None
+        if offset + size > len(dict_blob):
+            return None
+        return dict_blob[offset : offset + size]
+
+    lines: list[str] = []
+    total = 0
+    has_entry = False
+    definitions: dict[int, list[str]] = {}
+
+    def add(line: str) -> bool:
+        nonlocal total
+        if len(lines) >= _MAX_STARDICT_LINES:
+            return False
+        if total + len(line) > _MAX_STARDICT_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        return True
+
+    try:
+        front = 0
+        for key in ("bookname", "description"):
+            value = fields.get(key, "").strip()
+            if value:
+                for line in _stardict_field_lines("h", value.encode("utf-8")):
+                    if front >= 100 or not add(line):
+                        break
+                    front += 1
+        scanned = 0
+        for index, (headword, offset, size) in enumerate(entries):
+            if scanned > budget:
+                break
+            scanned += size
+            data = entry_data(offset, size)
+            if data is None:
+                continue
+            definition = _stardict_entry_lines(data, same_types)
+            if not definition:
+                continue
+            definitions[index] = definition
+            if not add(headword):
+                break
+            stop = False
+            for line in definition:
+                if not add(line):
+                    stop = True
+                    break
+                has_entry = True
+            if stop:
+                break
+        if has_entry:
+            # 同义词殿后：同义词作词条行、共
+            # 用目标释义；目标不在已收词条内
+            # （封顶外/坏序号）跳过。
+            for word, target in _stardict_synonyms(
+                document, _stardict_int(fields, "synwordcount")
+            ):
+                definition = definitions.get(target)
+                if not definition:
+                    continue
+                if not add(word):
+                    break
+                stop = False
+                for line in definition:
+                    if not add(line):
+                        stop = True
+                        break
+                if stop:
+                    break
+    finally:
+        if dict_stream is not None:
+            dict_stream.close()
+    return lines if has_entry else []
+
+
+def _stardict_cache_dir(document: Path) -> Path | None:
+    """三件套共同作键的缓存目录（任一变即新缓存）。"""
+    parts = [document]
+    for suffixes in ((".idx", ".idx.gz"), (".dict", ".dict.dz", ".dict.gz"), (".syn",)):
+        sibling = _stardict_sibling(document, suffixes)
+        if sibling is not None:
+            parts.append(sibling)
+    key_parts = []
+    for part in parts:
+        try:
+            info = part.stat()
+        except OSError:
+            return None
+        key_parts.append(f"{part.resolve()}|{info.st_mtime_ns}|{info.st_size}")
+    key = hashlib.sha256("\n".join(key_parts).encode("utf-8")).hexdigest()[:32]
+    return Path(tempfile.gettempdir()) / "typetype-import-stardict" / key
+
+
+def _expand_stardict(document: Path) -> list[tuple[str, str]]:
+    """展开 StarDict 词典 → [(text, URL)]。
+
+    与 MDict 同缓存口径（ADR-937）：词条
+    与释义抽成单个纯文本 .txt 进
+    typetype-import-stardict 缓存（键含三
+    件套）；缺兄弟文件/对账不过/只有词条
+    没有释义回 []，调用方按空包承接。只
+    读本地文件。
+    """
+    if document.suffix.lower() not in STARDICT_SUFFIXES:
+        return []
+    cache = _stardict_cache_dir(document)
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "词典", _stardict_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -21878,6 +22295,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_mdict(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(STARDICT_SUFFIXES):
+            # ADR-937：StarDict 词典词条与释
+            # 义抽成单个文本进文本组（占词典
+            # 头在队列中的位置，兄弟文件同目
+            # 录读取）；不存在的无从展开、不
+            # 按后缀照收（同 MDict）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_stardict(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

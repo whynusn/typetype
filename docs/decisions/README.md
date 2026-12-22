@@ -953,6 +953,7 @@
 | 934 | [ar/cpio 归档成员导入](./934-ar-cpio-import.md) | 2026-12-22 | accepted |
 | 935 | [compress .Z 与 LZMA-Alone 压缩导入](./935-compress-lzma-import.md) | 2026-12-22 | accepted |
 | 936 | [MDict 词典 .mdx 导入](./936-mdict-import.md) | 2026-12-22 | accepted |
+| 937 | [StarDict 词典 .ifo 导入](./937-stardict-import.md) | 2026-12-22 | accepted |
 
 ---
 
