@@ -990,6 +990,14 @@ AR_CPIO_SUFFIXES = (
     ".cpio.z",
     ".cpio.lzma",
 )
+# MDict 词典后缀（ADR-936）：.mdx 是 MDict
+# 电子词典容器（UTF-16 XML 头 + 词条索引块
+# + 释义记录块，zlib/无压缩），装词条与
+# HTML 释义，手写有界解析零依赖抽纯文本。
+# 加密词典、LZO 块、v3.0 分块布局与装图片/
+# 音频资源的 .mdd 不认（无 stdlib 解码或
+# 无文字口径，不引入新依赖、不绕加密）。
+MDICT_SUFFIXES = (".mdx",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1429,6 +1437,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 口径展开，成员占归档在夹内排序
                 # 中的位置，扫描共用预算。
                 for member_kind, member_url in _expand_ar_cpio(path, budget):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(MDICT_SUFFIXES):
+                # ADR-936：夹内 MDict 词典同顶层
+                # 口径展开，抽出的词条占原文件
+                # 位置。
+                for member_kind, member_url in _expand_mdict(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -20848,6 +20863,442 @@ def _expand_platform(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "平台条目", _platform_lines(document))
 
 
+# ---- MDict 词典展开（ADR-936） ----
+
+# entered 是同步判定：只 seek 读头/索引/
+# 块，词条、行、字数与解压扫描字节全封
+# 顶（同设计稿 10 万条/1600 万字，解压扫
+# 描同压缩包 64MiB），大词典只取前部词
+# 条、不整读文件。只抽人写的词条与释义：
+# 词典名/说明作卷首行（只有卷首没有词条
+# 释义不冒充），词条序保真不去重（同电子
+# 书章节口径），释义 HTML 复用网页抽取器
+# （script/style/链接地址不进正文），
+# @@@LINK 跳转条（释义只是指向另一词条）
+# 与 StyleSheet 样式标记（`1` 一类）不进
+# 正文。加密词典整份不认（不绕加密），
+# LZO/加密块跳过该块（其余块照抽），
+# v3.0 分块布局与 .mdd 资源包不认。普通
+# 文件改扩展名不冒充：头须是带版本号的
+# Dictionary XML，索引对账（块数/词条数/
+# 压缩总量）不过整份拒绝。
+_MAX_MDICT_HEADER_BYTES = 16 * 1024 * 1024
+_MAX_MDICT_ENTRIES = 100_000
+_MAX_MDICT_LINES = 100_000
+_MAX_MDICT_TEXT_CHARS = 16_000_000
+_MAX_MDICT_SCAN_BYTES = 64 * 1024 * 1024
+_MDICT_ATTR = re.compile(r'([A-Za-z]+)\s*=\s*"([^"]*)"')
+_MDICT_STYLE_MARKER = re.compile(r"`\d+`")
+_MDICT_CODECS = {
+    "UTF-8": "utf-8",
+    "UTF8": "utf-8",
+    "UTF-16": "utf-16-le",
+    "UTF16": "utf-16-le",
+    "GBK": "gb18030",
+    "GB2312": "gb18030",
+    "GB18030": "gb18030",
+    "BIG5": "big5",
+}
+
+
+def _mdict_block_data(block: bytes, decomp_size: int) -> bytes | None:
+    """一块（4 字节类型标记 + 可选 adler）→ 解压字节。
+
+    类型标记小端低半字节：0 无压缩、1 LZO、
+    2 zlib；高半字节非 0 是加密块。LZO 无
+    stdlib 解码、加密块不绕，均回 None 跳
+    过该块。adler 段有无两形都试，以解压
+    长度恰等于声明大小对账（写出方变体
+    不靠猜）。
+    """
+    if len(block) < 4 or decomp_size < 0:
+        return None
+    info = int.from_bytes(block[:4], "little")
+    if info & 0xF0:
+        return None
+    kind = info & 0x0F
+    if kind == 0:
+        for start in (8, 4):
+            if len(block) - start == decomp_size:
+                return block[start:]
+        return None
+    if kind != 2:
+        return None
+    for start in (8, 4):
+        if start >= len(block):
+            continue
+        try:
+            data = zlib.decompressobj().decompress(block[start:], decomp_size + 1)
+        except zlib.error:
+            continue
+        if len(data) == decomp_size:
+            return data
+    return None
+
+
+def _mdict_key_block_infos(
+    info: bytes,
+    *,
+    width: int,
+    version2: bool,
+    utf16: bool,
+    num_blocks: int,
+    num_entries: int,
+    total_comp: int,
+) -> list[tuple[int, int, int]] | None:
+    """词条索引 → [(块内词条数, 压缩大小, 解压大小)]。
+
+    每条：词条数 + 首词长度/首词 + 尾词长
+    度/尾词 + 压缩/解压大小。首尾词长度的
+    单位写出方有变体（字符数不含终止符 /
+    字节数不含终止符 / 字节数含终止符），
+    三种跳过口径逐一试，以块数、词条总数、
+    压缩总量与索引长度恰好对账为准，任一
+    不符整份拒绝不猜。
+    """
+    term = 2 if utf16 else 1
+    size_width = 2 if version2 else 1
+
+    def skip(stored: int, rule: int) -> int:
+        if rule == 0:
+            return (stored + 1) * term
+        if rule == 1:
+            return stored + term
+        return stored
+
+    for rule in (0, 1, 2):
+        blocks: list[tuple[int, int, int]] = []
+        pos = 0
+        ok = True
+        while pos < len(info):
+            if pos + width > len(info):
+                ok = False
+                break
+            count = int.from_bytes(info[pos : pos + width], "big")
+            pos += width
+            for _ in range(2):
+                if pos + size_width > len(info):
+                    ok = False
+                    break
+                stored = int.from_bytes(info[pos : pos + size_width], "big")
+                pos += size_width + skip(stored, rule)
+                if pos > len(info):
+                    ok = False
+                    break
+            if not ok or pos + 2 * width > len(info):
+                ok = False
+                break
+            comp = int.from_bytes(info[pos : pos + width], "big")
+            decomp = int.from_bytes(info[pos + width : pos + 2 * width], "big")
+            pos += 2 * width
+            blocks.append((count, comp, decomp))
+        if not ok or pos != len(info):
+            continue
+        if len(blocks) != num_blocks:
+            continue
+        if sum(item[0] for item in blocks) != num_entries:
+            continue
+        if sum(item[1] for item in blocks) != total_comp:
+            continue
+        return blocks
+    return None
+
+
+def _mdict_split_keys(
+    block: bytes, *, width: int, codec: str, utf16: bool, want: int
+) -> list[tuple[int, str]]:
+    """词条块 → [(释义偏移, 词条)]（坏尾截断保前部）。"""
+    entries: list[tuple[int, str]] = []
+    pos = 0
+    while len(entries) < want and pos + width <= len(block):
+        offset = int.from_bytes(block[pos : pos + width], "big")
+        pos += width
+        if utf16:
+            end = pos
+            while end + 2 <= len(block) and block[end : end + 2] != b"\x00\x00":
+                end += 2
+            if end + 2 > len(block):
+                break
+            raw = block[pos:end]
+            pos = end + 2
+        else:
+            end = block.find(b"\x00", pos)
+            if end < 0:
+                break
+            raw = block[pos:end]
+            pos = end + 1
+        headword = raw.decode(codec, errors="replace").strip()
+        headword = headword.replace("\x00", " ").strip()
+        if headword:
+            entries.append((offset, headword))
+    return entries
+
+
+def _mdict_definition_lines(text: str) -> list[str]:
+    """一条释义 → 纯文本行（HTML 复用网页抽取器）。"""
+    text = _MDICT_STYLE_MARKER.sub("", text).strip()
+    if not text or text.startswith("@@@LINK="):
+        return []
+    if "<" in text:
+        raw_lines = _html_fragment_lines(text)
+    else:
+        raw_lines = text.splitlines()
+    lines = []
+    for raw in raw_lines:
+        line = " ".join(raw.replace("\x00", " ").split())
+        if line:
+            lines.append(line)
+    return lines
+
+
+def _mdict_lines(document: Path) -> list[str]:
+    """一份 MDict 词典 → 词条与释义行（坏文件回空）。"""
+    try:
+        raw_file = open_regular_file(document, "rb")
+    except OSError:
+        return []
+    with raw_file as stream:
+        try:
+            file_size = os.fstat(stream.fileno()).st_size
+        except OSError:
+            return []
+
+        def read_exact(size: int) -> bytes | None:
+            if size < 0 or stream.tell() + size > file_size:
+                return None
+            data = stream.read(size)
+            return data if len(data) == size else None
+
+        def read_numbers(width: int, count: int) -> list[int] | None:
+            data = read_exact(width * count)
+            if data is None:
+                return None
+            return [
+                int.from_bytes(data[i * width : (i + 1) * width], "big")
+                for i in range(count)
+            ]
+
+        head = read_exact(4)
+        if head is None:
+            return []
+        header_size = int.from_bytes(head, "big")
+        if not 0 < header_size <= _MAX_MDICT_HEADER_BYTES:
+            return []
+        header_bytes = read_exact(header_size)
+        if header_bytes is None or read_exact(4) is None:
+            return []
+        header_text = header_bytes.decode("utf-16-le", errors="replace")
+        if "<Dictionary" not in header_text:
+            return []
+        attrs = {
+            name: _html_unescape(value)
+            for name, value in _MDICT_ATTR.findall(header_text)
+        }
+        version = attrs.get("GeneratedByEngineVersion", "")
+        if version.startswith("1."):
+            width, version2 = 4, False
+        elif version.startswith("2."):
+            width, version2 = 8, True
+        else:
+            # v3.0 是另一套分块布局、未知版本
+            # 不猜，整份不认。
+            return []
+        if attrs.get("Encrypted", "0").strip().lower() not in (
+            "",
+            "0",
+            "no",
+            "false",
+        ):
+            return []
+        encoding = attrs.get("Encoding", "UTF-8").strip().upper()
+        codec = _MDICT_CODECS.get(encoding, "utf-8")
+        utf16 = codec == "utf-16-le"
+
+        if version2:
+            preamble = read_numbers(8, 5)
+            if preamble is None or read_exact(4) is None:
+                return []
+            num_blocks, num_entries, info_decomp, info_comp, blocks_size = preamble
+        else:
+            preamble = read_numbers(4, 4)
+            if preamble is None:
+                return []
+            num_blocks, num_entries, info_comp, blocks_size = preamble
+            info_decomp = info_comp
+        if not 0 < num_blocks <= 1_000_000:
+            return []
+        if not 0 < num_entries <= 100_000_000:
+            return []
+        if not 0 < info_comp <= _MAX_MDICT_SCAN_BYTES:
+            return []
+        if not 0 < info_decomp <= _MAX_MDICT_SCAN_BYTES:
+            return []
+        info_bytes = read_exact(info_comp)
+        if info_bytes is None:
+            return []
+        if version2:
+            info_data = _mdict_block_data(info_bytes, info_decomp)
+            if info_data is None:
+                return []
+        else:
+            info_data = info_bytes
+        block_infos = _mdict_key_block_infos(
+            info_data,
+            width=width,
+            version2=version2,
+            utf16=utf16,
+            num_blocks=num_blocks,
+            num_entries=num_entries,
+            total_comp=blocks_size,
+        )
+        if block_infos is None:
+            return []
+
+        # 词条块：多收一条作释义终点哨兵，
+        # 封顶后其余块只 seek 跳过不读。
+        entries: list[tuple[int, str]] = []
+        budget = _MAX_MDICT_SCAN_BYTES
+        blocks_start = stream.tell()
+        for block_entries, comp, decomp in block_infos:
+            if len(entries) > _MAX_MDICT_ENTRIES or budget <= 0:
+                break
+            if comp > budget + 8 or decomp > budget:
+                break
+            block = read_exact(comp)
+            if block is None:
+                break
+            budget -= decomp
+            data = _mdict_block_data(block, decomp)
+            if data is None:
+                continue
+            entries.extend(
+                _mdict_split_keys(
+                    data,
+                    width=width,
+                    codec=codec,
+                    utf16=utf16,
+                    want=_MAX_MDICT_ENTRIES + 1 - len(entries),
+                )
+            )
+        if not entries:
+            return []
+        sentinel = None
+        if len(entries) > _MAX_MDICT_ENTRIES:
+            sentinel = entries[_MAX_MDICT_ENTRIES][0]
+            entries = entries[:_MAX_MDICT_ENTRIES]
+        needed = max(offset for offset, _ in entries)
+        if sentinel is not None:
+            needed = max(needed, sentinel)
+        else:
+            needed += _MAX_MDICT_SCAN_BYTES
+
+        # 释义记录段：块序解压拼流，拼到够
+        # 覆盖已收词条为止；坏块/LZO 块之后
+        # 的释义不可达，保前部。
+        stream.seek(blocks_start + blocks_size)
+        record_preamble = read_numbers(width, 4)
+        if record_preamble is None:
+            return []
+        num_record_blocks, _record_entries, record_info_size, _size = record_preamble
+        if not 0 < num_record_blocks <= 1_000_000:
+            return []
+        if record_info_size != num_record_blocks * width * 2:
+            return []
+        record_infos = read_numbers(width, num_record_blocks * 2)
+        if record_infos is None:
+            return []
+        record_stream = bytearray()
+        for index in range(num_record_blocks):
+            if len(record_stream) >= needed or budget <= 0:
+                break
+            comp = record_infos[2 * index]
+            decomp = record_infos[2 * index + 1]
+            if comp > budget + 8 or decomp > budget:
+                break
+            block = read_exact(comp)
+            if block is None:
+                break
+            budget -= decomp
+            data = _mdict_block_data(block, decomp)
+            if data is None:
+                break
+            record_stream.extend(data)
+        if not record_stream:
+            return []
+
+    lines: list[str] = []
+    total = 0
+    has_entry = False
+
+    def add(line: str) -> bool:
+        nonlocal total
+        if len(lines) >= _MAX_MDICT_LINES:
+            return False
+        if total + len(line) > _MAX_MDICT_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        return True
+
+    front = 0
+    for key in ("Title", "Description"):
+        value = attrs.get(key, "").strip()
+        if value:
+            for line in _mdict_definition_lines(value):
+                if front >= 100 or not add(line):
+                    break
+                front += 1
+    offsets = [offset for offset, _ in entries]
+    for index, (offset, headword) in enumerate(entries):
+        if index + 1 < len(offsets):
+            end = offsets[index + 1]
+        elif sentinel is not None:
+            end = sentinel
+        else:
+            end = len(record_stream)
+        if offset >= end or offset >= len(record_stream):
+            continue
+        raw = bytes(record_stream[offset : min(end, len(record_stream))])
+        if utf16:
+            raw = raw.removesuffix(b"\x00\x00")
+        else:
+            raw = raw.removesuffix(b"\x00")
+        definition = _mdict_definition_lines(raw.decode(codec, errors="replace"))
+        if not definition:
+            continue
+        if not add(headword):
+            break
+        stop = False
+        for line in definition:
+            if not add(line):
+                stop = True
+                break
+            has_entry = True
+        if stop:
+            break
+    return lines if has_entry else []
+
+
+def _expand_mdict(document: Path) -> list[tuple[str, str]]:
+    """展开 MDict 词典 → [(text, URL)]。
+
+    与平台条目同缓存口径（ADR-936）：词
+    条与释义抽成单个纯文本 .txt 进
+    typetype-import-mdict 缓存；加密/LZO/
+    v3.0 词典与只有词条没有释义回 []，调
+    用方按空包承接。只读本地文件。
+    """
+    if document.suffix.lower() not in MDICT_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-mdict")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "词典", _mdict_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -21418,6 +21869,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
                 accept(kind, expanded_url, expanded=True)
                 if all_full():
                     break
+            continue
+        if mode is not None and path.lower().endswith(MDICT_SUFFIXES):
+            # ADR-936：MDict 词典词条与释义抽成
+            # 单个文本进文本组（占词典在队列中
+            # 的位置）；不存在的无从展开、不按
+            # 后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_mdict(Path(path)):
+                accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
             # ADR-868：单文件压缩与压缩包同口径展开
