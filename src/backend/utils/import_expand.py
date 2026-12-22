@@ -457,8 +457,8 @@ _MAX_SCAN_ENTRIES = 4096
 _MAX_DEPTH = 4
 # 压缩包后缀（ADR-865/866）：.zip 与 tar 家族
 # （stdlib zipfile/tarfile 零依赖，tar 的 gz/bz2/xz
-# 压缩层 tarfile 透明解；.7z/.rar/.tar.zst 无
-# stdlib 解码，不引入新依赖）。续 ADR-928：同容
+# 压缩层 tarfile 透明解；.rar/.tar.zst 无
+# stdlib 解码，不引入新依赖，.7z 见 ADR-933）。续 ADR-928：同容
 # 器的包变体全路认——zip 形 .zipx/.jar/.war/
 # .ear/.aar/.apk/.ipa/.whl/.egg/.nupkg/.vsix/
 # .xpi/.crx/.oxt/.appx/.msix/.alfredworkflow
@@ -955,6 +955,16 @@ CAB_SUFFIXES = (".cab",)
 # 组件包只展开一层，Scripts/安装元数据从不
 # 读、不执行；.msi/.dmg/.snap 专有容器不认。
 XAR_SUFFIXES = (".pkg", ".xar")
+# 7z 后缀（ADR-933）：.7z 是通用归档容器
+# （签名头 + 明文/编码头 + folder coder 图，
+# solid 包多文件共一 folder），装 README/许可
+# 文本与字体，手写有界头解析 + stdlib
+# lzma/bz2/zlib 解 Copy/LZMA/LZMA2/BZip2/
+# Deflate folder 收文本/字体/快照成员。
+# BCJ/Delta/PPMD/AES/ZSTD folder 无 stdlib
+# 解码跳过（加密包因此无可收成员）；.msi/
+# .dmg/.snap 专有容器不认。
+SEVENZIP_SUFFIXES = (".7z",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1379,6 +1389,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 成员占包在夹内排序中的位置，扫描
                 # 共用预算。
                 for member_kind, member_url in _expand_xar(path, budget):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(SEVENZIP_SUFFIXES):
+                # ADR-933：夹内 7z 包同顶层口径展开，
+                # 成员占包在夹内排序中的位置，扫描
+                # 共用预算。
+                for member_kind, member_url in _expand_7z(path, budget):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -2860,6 +2877,930 @@ def _expand_xar(package: Path, budget: list[int]) -> list[tuple[str, str]]:
                 cache, _xar_members(raw, 0, file_size, budget)
             )
         except (OSError, EOFError, lzma.LZMAError, zlib.error):
+            return []
+    if not extracted:
+        return []
+    extracted.sort(
+        key=lambda item: (len(item[1]) - 1, natural_sort_key("/".join(item[1])))
+    )
+    return [(kind, cache.joinpath(*parts).as_uri()) for kind, parts in extracted]
+
+
+# ---- 7z 包展开（ADR-933） ----
+
+# 成员深度同压缩包（至多 4 层子目录）；其余成员
+# 口径（隐藏段/越界/链接）与压缩包一致。
+_7Z_MAX_DEPTH = _MAX_DEPTH
+# 头（明文或编码头解出）封顶：目录表本身不该比
+# 成员还大，超限整包不认，防头炸弹拖死同步分类。
+_7Z_HEADER_MAX_BYTES = 64 * 1024 * 1024
+# folder 解压扫描封顶同系统包/Cabinet：solid 包
+# 顺序解压跳过非收区间也要解过，超限整 folder
+# 不认，防解压炸弹拖死同步分类。
+_7Z_MAX_SCAN_BYTES = _PACKAGE_MAX_SCAN_BYTES
+# LZMA 字典封顶：头里声明的字典可达 GiB 级，
+# 按声明分配会 OOM；钳到 256MiB，距离超钳后
+# 字典的 folder 解码失败单独丢弃、不冒充。
+_7Z_DICT_MAX = 256 * 1024 * 1024
+_7Z_MAGIC = b"7z\xbc\xaf'\x1c"
+# 认的 coder：Copy/LZMA/LZMA2/BZip2/Deflate 都是
+# stdlib 可解；BCJ/Delta/PPMD/AES/ZSTD 等 folder
+# 跳过（同 Cabinet 的 Quantum/LZX 口径），其余
+# folder 照常。加密包因此整包无可收成员。
+_7Z_CODER_COPY = b"\x00"
+_7Z_CODER_LZMA = b"\x03\x01\x01"
+_7Z_CODER_LZMA2 = b"\x21"
+_7Z_CODER_BZIP2 = b"\x04\x02\x02"
+_7Z_CODER_DEFLATE = b"\x04\x01\x08"
+
+
+class _7zCursor:
+    """头字节游标：变长 UINT64/位向量/CRC 向量。
+
+    一切读取越界回 None（结构损坏整包不认），
+    计数先与剩余字节对账再分配，防毒化头用
+    巨计数骗内存。
+    """
+
+    def __init__(self, data: bytes) -> None:
+        self._data = data
+        self._pos = 0
+
+    def remaining(self) -> int:
+        return len(self._data) - self._pos
+
+    def byte(self) -> int | None:
+        if self._pos >= len(self._data):
+            return None
+        value = self._data[self._pos]
+        self._pos += 1
+        return value
+
+    def take(self, count: int) -> bytes | None:
+        if count < 0 or count > self.remaining():
+            return None
+        value = self._data[self._pos : self._pos + count]
+        self._pos += count
+        return value
+
+    def u64(self) -> int | None:
+        """7z 变长 UINT64：首字节高位 1 的个数定长。"""
+        first = self.byte()
+        if first is None:
+            return None
+        mask = 0x80
+        value = 0
+        for index in range(8):
+            if not first & mask:
+                value |= (first & (mask - 1)) << (8 * index)
+                return value
+            extra = self.byte()
+            if extra is None:
+                return None
+            value |= extra << (8 * index)
+            mask >>= 1
+        return value
+
+    def bool_vector(self, count: int) -> list[bool] | None:
+        """MSB 在前的位向量（EmptyStream/属性定义等）。"""
+        if count < 0 or count > self.remaining() * 8:
+            return None
+        raw = self.take((count + 7) // 8)
+        if raw is None:
+            return None
+        return [bool(raw[index // 8] & (0x80 >> (index % 8))) for index in range(count)]
+
+    def crc_vector(self, count: int) -> list[bool] | None:
+        """CRC 向量 → 逐项是否定义（值本身不验、跳过）。
+
+        成员内容真伪由解码长度对账与下游文本解析
+        承接，同 zip 口径不逐成员验 CRC。
+        """
+        all_defined = self.byte()
+        if all_defined is None or all_defined > 1:
+            return None
+        if all_defined:
+            defined = [True] * count
+        else:
+            defined = self.bool_vector(count)
+            if defined is None:
+                return None
+        if self.take(4 * sum(defined)) is None:
+            return None
+        return defined
+
+
+def _7z_parse_folder(cursor: _7zCursor):
+    """一个 Folder（coder 图）→ dict 或 None。
+
+    coder 列表 + bind pair 连边 + packed 流入边
+    原样保留，解码时按图走（不假设列表序就是
+    解码序）；复杂 coder（多入多出，如 BCJ2）
+    结构照解析、解码时整 folder 跳过。
+    """
+    num_coders = cursor.u64()
+    if num_coders is None or not 1 <= num_coders <= 16:
+        return None
+    coders = []
+    total_in = 0
+    total_out = 0
+    for _ in range(num_coders):
+        main = cursor.byte()
+        if main is None or main & 0xC0:
+            return None
+        coder_id = cursor.take(main & 0x0F)
+        if not coder_id:
+            return None
+        num_in = 1
+        num_out = 1
+        if main & 0x10:  # complex coder
+            num_in = cursor.u64()
+            num_out = cursor.u64()
+            if (
+                num_in is None
+                or num_out is None
+                or not 1 <= num_in <= 16
+                or not 1 <= num_out <= 16
+            ):
+                return None
+        props = b""
+        if main & 0x20:  # has attributes
+            props_size = cursor.u64()
+            if props_size is None or props_size > 1024 * 1024:
+                return None
+            props = cursor.take(props_size)
+            if props is None:
+                return None
+        coders.append((coder_id, num_in, num_out, props))
+        total_in += num_in
+        total_out += num_out
+    if total_out < 1 or total_in < total_out:
+        return None
+    bind_pairs = []
+    bound_in = set()
+    bound_out = set()
+    for _ in range(total_out - 1):
+        in_index = cursor.u64()
+        out_index = cursor.u64()
+        if (
+            in_index is None
+            or out_index is None
+            or in_index >= total_in
+            or out_index >= total_out
+            or in_index in bound_in
+            or out_index in bound_out
+        ):
+            return None
+        bound_in.add(in_index)
+        bound_out.add(out_index)
+        bind_pairs.append((in_index, out_index))
+    num_packed = total_in - (total_out - 1)
+    if num_packed < 1:
+        return None
+    if num_packed == 1:
+        packed_in = [index for index in range(total_in) if index not in bound_in]
+        if len(packed_in) != 1:
+            return None
+    else:
+        packed_in = []
+        for _ in range(num_packed):
+            in_index = cursor.u64()
+            if (
+                in_index is None
+                or in_index >= total_in
+                or in_index in bound_in
+                or in_index in packed_in
+            ):
+                return None
+            packed_in.append(in_index)
+    unbound_out = [index for index in range(total_out) if index not in bound_out]
+    if len(unbound_out) != 1:
+        return None
+    return {
+        "coders": coders,
+        "bind": bind_pairs,
+        "packed_in": packed_in,
+        "out_sizes": [],
+        "unpack_size": 0,
+        "digest_defined": False,
+        "unbound_out": unbound_out[0],
+    }
+
+
+def _7z_parse_streams_info(cursor: _7zCursor):
+    """StreamsInfo → (pack_pos, pack_sizes, folders)。
+
+    PackInfo/UnpackInfo/SubStreamsInfo 三段按格式
+    序出现；SubStreamsInfo 的子流数/大小只作结构
+    消费（成员归属按 FilesInfo 大小与 folder 解压
+    总长对账推导，不依赖它），其 CRC 向量项数按
+    格式口径（单子流且 folder 已有 digest 的不
+    重复计）消费。结构不合口径回 None。
+    """
+    pack_pos = 0
+    pack_sizes: list[int] = []
+    folders: list[dict] = []
+    while True:
+        section = cursor.byte()
+        if section is None:
+            return None
+        if section == 0x00:  # kEnd
+            return pack_pos, pack_sizes, folders
+        if section == 0x06:  # kPackInfo
+            pack_pos = cursor.u64()
+            num_pack = cursor.u64()
+            if pack_pos is None or num_pack is None or num_pack > cursor.remaining():
+                return None
+            while True:
+                item = cursor.byte()
+                if item is None:
+                    return None
+                if item == 0x00:
+                    break
+                if item == 0x09:  # kSize
+                    pack_sizes = []
+                    for _ in range(num_pack):
+                        size = cursor.u64()
+                        if size is None:
+                            return None
+                        pack_sizes.append(size)
+                elif item == 0x0A:  # kCRC
+                    if cursor.crc_vector(num_pack) is None:
+                        return None
+                else:
+                    return None
+            if len(pack_sizes) != num_pack:
+                return None
+        elif section == 0x07:  # kUnpackInfo
+            if cursor.byte() != 0x0B:  # kFolder
+                return None
+            num_folders = cursor.u64()
+            if num_folders is None or num_folders > cursor.remaining():
+                return None
+            external = cursor.byte()
+            if external != 0:  # folder 定义在别处，不认
+                return None
+            folders = []
+            for _ in range(num_folders):
+                folder = _7z_parse_folder(cursor)
+                if folder is None:
+                    return None
+                folders.append(folder)
+            if cursor.byte() != 0x0C:  # kCodersUnpackSize
+                return None
+            for folder in folders:
+                out_sizes = []
+                for _coder_id, _num_in, num_out, _props in folder["coders"]:
+                    for _ in range(num_out):
+                        size = cursor.u64()
+                        if size is None:
+                            return None
+                        out_sizes.append(size)
+                folder["out_sizes"] = out_sizes
+                folder["unpack_size"] = out_sizes[folder["unbound_out"]]
+            while True:
+                item = cursor.byte()
+                if item is None:
+                    return None
+                if item == 0x00:
+                    break
+                if item == 0x0A:  # kCRC（folder digest）
+                    defined = cursor.crc_vector(num_folders)
+                    if defined is None:
+                        return None
+                    for folder, flag in zip(folders, defined):
+                        folder["digest_defined"] = flag
+                else:
+                    return None
+        elif section == 0x08:  # kSubStreamsInfo
+            num_unpack = [1] * len(folders)
+            while True:
+                item = cursor.byte()
+                if item is None:
+                    return None
+                if item == 0x00:
+                    break
+                if item == 0x0D:  # kNumUnpackStream
+                    num_unpack = []
+                    for _ in folders:
+                        count = cursor.u64()
+                        if count is None or count > cursor.remaining() + 1:
+                            return None
+                        num_unpack.append(count)
+                elif item == 0x09:  # kSize（每 folder 末子流由总长推）
+                    for count in num_unpack:
+                        for _ in range(max(count - 1, 0)):
+                            if cursor.u64() is None:
+                                return None
+                elif item == 0x0A:  # kCRC
+                    num_digests = sum(
+                        count
+                        for count, folder in zip(num_unpack, folders)
+                        if count != 1 or not folder["digest_defined"]
+                    )
+                    if cursor.crc_vector(num_digests) is None:
+                        return None
+                else:
+                    return None
+        else:
+            return None
+
+
+def _7z_parse_files_info(cursor: _7zCursor):
+    """FilesInfo → 文件表 list[dict] 或 None。
+
+    属性逐项带大小，先整段收集再解释（序不定）；
+    名字 UTF-16LE、external 名字（存 packed 流里）
+    不认；EmptyStream/EmptyFile/Anti 三位向量分
+    目录/空文件/反条目；Size 只给有流文件。
+    """
+    num_files = cursor.u64()
+    if num_files is None or num_files > cursor.remaining():
+        return None
+    props: dict[int, bytes] = {}
+    while True:
+        prop_id = cursor.byte()
+        if prop_id is None:
+            return None
+        if prop_id == 0x00:  # kEnd（kDummy 填充同在此收尾）
+            break
+        size = cursor.u64()
+        if size is None:
+            return None
+        blob = cursor.take(size)
+        if blob is None:
+            return None
+        props[prop_id] = blob
+    name_blob = props.get(0x11)  # kName
+    if name_blob is None or not name_blob or name_blob[0] != 0:
+        return None
+    names = name_blob[1:].decode("utf-16-le", "replace").split("\x00")
+    if len(names) < num_files:
+        return None
+    names = names[:num_files]
+
+    def bits(prop_id: int, count: int) -> list[bool] | None:
+        blob = props.get(prop_id)
+        if blob is None:
+            return [False] * count
+        sub = _7zCursor(blob)
+        vector = sub.bool_vector(count)
+        if vector is None or sub.remaining():
+            return None
+        return vector
+
+    empty_stream = bits(0x0E, num_files)  # kEmptyStream
+    if empty_stream is None:
+        return None
+    num_empty = sum(empty_stream)
+    empty_file = bits(0x0F, num_empty)  # kEmptyFile
+    anti = bits(0x10, num_empty)  # kAnti
+    if empty_file is None or anti is None:
+        return None
+    sizes: list[int] = []
+    if num_files > num_empty:
+        size_blob = props.get(0x09)  # kSize
+        if size_blob is None:
+            return None
+        sub = _7zCursor(size_blob)
+        for _ in range(num_files - num_empty):
+            size = sub.u64()
+            if size is None:
+                return None
+            sizes.append(size)
+        if sub.remaining():
+            return None
+    attribs: list[int] = [0] * num_files
+    attrib_blob = props.get(0x15)  # kWinAttrib
+    if attrib_blob is not None:
+        sub = _7zCursor(attrib_blob)
+        all_defined = sub.byte()
+        if all_defined is None or all_defined > 1:
+            return None
+        if all_defined:
+            defined = [True] * num_files
+        else:
+            defined = sub.bool_vector(num_files)
+            if defined is None:
+                return None
+        for index, flag in enumerate(defined):
+            if flag:
+                raw = sub.take(4)
+                if raw is None:
+                    return None
+                attribs[index] = struct.unpack("<I", raw)[0]
+        if sub.remaining():
+            return None
+    files = []
+    size_index = 0
+    empty_index = 0
+    for index in range(num_files):
+        entry = {
+            "name": names[index],
+            "has_stream": not empty_stream[index],
+            "is_empty_file": False,
+            "is_anti": False,
+            "size": 0,
+            "attrib": attribs[index],
+        }
+        if empty_stream[index]:
+            entry["is_empty_file"] = empty_file[empty_index]
+            entry["is_anti"] = anti[empty_index]
+            empty_index += 1
+        else:
+            entry["size"] = sizes[size_index]
+            size_index += 1
+        files.append(entry)
+    return files
+
+
+def _7z_coder_decoder(coder_id: bytes, props: bytes):
+    """coder → 增量解码器（feed/finish）或 None 不认。
+
+    LZMA 字典按声明钳封顶（见 _7Z_DICT_MAX）；
+    props 形状不合口径回 None，整 folder 跳过。
+    """
+    if coder_id == _7Z_CODER_COPY:
+        return _7zCopyDecoder()
+    if coder_id == _7Z_CODER_LZMA:
+        if len(props) != 5 or props[0] >= 225:
+            return None
+        lc = props[0] % 9
+        lp = (props[0] // 9) % 5
+        pb = props[0] // 45
+        if lc + lp > 4:
+            return None
+        dict_size = struct.unpack_from("<I", props, 1)[0]
+        dict_size = min(max(dict_size, 4096), _7Z_DICT_MAX)
+        return _7zLzmaDecoder(
+            [
+                {
+                    "id": lzma.FILTER_LZMA1,
+                    "dict_size": dict_size,
+                    "lc": lc,
+                    "lp": lp,
+                    "pb": pb,
+                }
+            ]
+        )
+    if coder_id == _7Z_CODER_LZMA2:
+        if len(props) != 1 or props[0] > 40:
+            return None
+        if props[0] == 40:
+            dict_size = _7Z_DICT_MAX
+        else:
+            dict_size = (2 | (props[0] & 1)) << (props[0] // 2 + 11)
+            dict_size = min(dict_size, _7Z_DICT_MAX)
+        return _7zLzmaDecoder([{"id": lzma.FILTER_LZMA2, "dict_size": dict_size}])
+    if coder_id == _7Z_CODER_BZIP2:
+        return _7zBz2Decoder()
+    if coder_id == _7Z_CODER_DEFLATE:
+        return _7zDeflateDecoder()
+    return None
+
+
+class _7zCopyDecoder:
+    def feed(self, chunk: bytes) -> list[bytes]:
+        return [chunk] if chunk else []
+
+    def finish(self) -> list[bytes]:
+        return []
+
+
+class _7zLzmaDecoder:
+    """raw LZMA1/LZMA2 增量解码（无结束标记也认）。"""
+
+    def __init__(self, filters) -> None:
+        self._decoder = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=filters)
+
+    def feed(self, chunk: bytes) -> list[bytes]:
+        out = []
+        data = chunk
+        while not self._decoder.eof:
+            piece = self._decoder.decompress(data, 1024 * 1024)
+            if piece:
+                out.append(piece)
+            if self._decoder.needs_input:
+                break
+            data = b""
+        return out
+
+    def finish(self) -> list[bytes]:
+        return []
+
+
+class _7zBz2Decoder:
+    def __init__(self) -> None:
+        self._decoder = bz2.BZ2Decompressor()
+
+    def feed(self, chunk: bytes) -> list[bytes]:
+        out = []
+        data = chunk
+        while not self._decoder.eof:
+            piece = self._decoder.decompress(data, 1024 * 1024)
+            if piece:
+                out.append(piece)
+            if self._decoder.needs_input:
+                break
+            data = b""
+        return out
+
+    def finish(self) -> list[bytes]:
+        return []
+
+
+class _7zDeflateDecoder:
+    def __init__(self) -> None:
+        self._decoder = zlib.decompressobj(-15)
+
+    def feed(self, chunk: bytes) -> list[bytes]:
+        out = []
+        data = chunk
+        while data:
+            piece = self._decoder.decompress(data, 1024 * 1024)
+            if piece:
+                out.append(piece)
+            data = self._decoder.unconsumed_tail
+            if not piece and not data:
+                break
+        return out
+
+    def finish(self) -> list[bytes]:
+        piece = self._decoder.flush()
+        return [piece] if piece else []
+
+
+def _7z_folder_chain(folder):
+    """folder coder 图 → 解码序 decoder 列表或 None。
+
+    只认单入单出 coder 的线性链：packed 入边起步，
+    沿 bind pair 走到未绑定出边，须覆盖全部 coder；
+    复杂 coder/未知 coder/props 不合口径回 None
+    （整 folder 跳过，其余 folder 照常）。
+    """
+    coders = folder["coders"]
+    if any(num_in != 1 or num_out != 1 for _id, num_in, num_out, _p in coders):
+        return None
+    if len(folder["packed_in"]) != 1:
+        return None
+    # 单入单出时入/出流序号即 coder 序号。
+    next_coder = {out_index: in_index for in_index, out_index in folder["bind"]}
+    chain = []
+    index = folder["packed_in"][0]
+    seen = set()
+    while True:
+        if index in seen or index >= len(coders):
+            return None
+        seen.add(index)
+        coder_id, _num_in, _num_out, props = coders[index]
+        decoder = _7z_coder_decoder(coder_id, props)
+        if decoder is None:
+            return None
+        chain.append(decoder)
+        if index == folder["unbound_out"]:
+            break
+        index = next_coder.get(index)
+        if index is None:
+            return None
+    if len(chain) != len(coders):
+        return None
+    return chain
+
+
+def _7z_packed_sections(streams, file_size: int):
+    """StreamsInfo → 每 folder 的 packed 段表或 None。
+
+    packed 流按 folder 序顺序分配，段界以文件
+    总长定界；流数与 folder 需求对不上回 None。
+    """
+    pack_pos, pack_sizes, folders = streams
+    sections = []
+    offset = 32 + pack_pos
+    index = 0
+    for folder in folders:
+        folder_sections = []
+        for _ in folder["packed_in"]:
+            if index >= len(pack_sizes):
+                return None
+            size = pack_sizes[index]
+            index += 1
+            if offset + size > file_size:
+                return None
+            folder_sections.append((offset, size))
+            offset += size
+        sections.append(folder_sections)
+    if index != len(pack_sizes):
+        return None
+    return sections
+
+
+def _7z_folder_slices(raw, folder, sections, needs, scan):
+    """解压一个 folder → {parts: bytes} 或 None/{ }。
+
+    needs 为 [(parts, uoff, size)]，只解到最远需求
+    区间为止、只留需求切片（内存有界，同 Cabinet
+    口径）；解压总长超 folder 声明、解码失败回
+    None 整 folder 不认，不拿错位内容冒充；未知
+    coder 回 {}（该 folder 成员不收、其余照常）。
+    需求区间超出实际解压总长的成员单独丢弃。
+    """
+    chain = _7z_folder_chain(folder)
+    if chain is None:
+        return {}
+    slices = {parts: bytearray() for parts, _uoff, _size in needs}
+    needed_end = max((uoff + size for _p, uoff, size in needs), default=0)
+    stream_pos = 0
+
+    def absorb(chunks) -> bool:
+        nonlocal stream_pos
+        for block in chunks:
+            block_end = stream_pos + len(block)
+            if block_end > folder["unpack_size"]:
+                return False
+            scan[0] -= len(block)
+            if scan[0] < 0:
+                return False
+            for parts, uoff, size in needs:
+                start = max(uoff, stream_pos)
+                end = min(uoff + size, block_end)
+                if start < end:
+                    slices[parts] += block[start - stream_pos : end - stream_pos]
+            stream_pos = block_end
+        return True
+
+    try:
+        for start, size in sections:
+            remaining = size
+            raw.seek(start)
+            while remaining > 0 and stream_pos < needed_end:
+                chunk = raw.read(min(1024 * 1024, remaining))
+                if not chunk:
+                    return None
+                remaining -= len(chunk)
+                chunks = [chunk]
+                for decoder in chain:
+                    chunks = [piece for item in chunks for piece in decoder.feed(item)]
+                if not absorb(chunks):
+                    return None
+        if stream_pos < needed_end:
+            chunks = chain[0].finish()
+            for decoder in chain[1:]:
+                chunks = [
+                    piece for item in chunks for piece in decoder.feed(item)
+                ] + decoder.finish()
+            if not absorb(chunks):
+                return None
+    except (OSError, EOFError, lzma.LZMAError, zlib.error):
+        return None
+    return {
+        parts: bytes(data)
+        for (parts, _uoff, size), data in zip(
+            needs, (slices[parts] for parts, _u, _s in needs)
+        )
+        if len(data) == size
+    }
+
+
+def _7z_parse_header(data: bytes, raw, file_size: int, encoded_ok: bool):
+    """头字节 → (streams, files) 或 None。
+
+    明文头（kHeader）与编码头（kEncodedHeader：
+    头本身是 packed 流，解出后递归一层）两形；
+    ArchiveProperties/AdditionalStreamsInfo 只
+    消费结构不取义。streams/files 可缺省（空包/
+    纯目录包），由调用方按无可收成员承接。
+    """
+    cursor = _7zCursor(data)
+    head_id = cursor.byte()
+    if head_id == 0x17:  # kEncodedHeader
+        if not encoded_ok:
+            return None
+        streams = _7z_parse_streams_info(cursor)
+        if streams is None:
+            return None
+        sections = _7z_packed_sections(streams, file_size)
+        if sections is None:
+            return None
+        total = sum(folder["unpack_size"] for folder in streams[2])
+        if total > _7Z_HEADER_MAX_BYTES:
+            return None
+        scan = [_7Z_HEADER_MAX_BYTES]
+        decoded = bytearray()
+        for folder, folder_sections in zip(streams[2], sections):
+            needs = [(("header",), 0, folder["unpack_size"])]
+            slices = _7z_folder_slices(raw, folder, folder_sections, needs, scan)
+            if not slices or len(slices[("header",)]) != folder["unpack_size"]:
+                return None
+            decoded += slices[("header",)]
+        return _7z_parse_header(bytes(decoded), raw, file_size, False)
+    if head_id != 0x01:  # kHeader
+        return None
+    streams = (0, [], [])
+    files: list[dict] = []
+    while True:
+        section = cursor.byte()
+        if section is None:
+            return None
+        if section == 0x00:  # kEnd
+            return streams, files
+        if section == 0x02:  # kArchiveProperties
+            while True:
+                prop_id = cursor.byte()
+                if prop_id is None:
+                    return None
+                if prop_id == 0x00:
+                    break
+                size = cursor.u64()
+                if size is None or cursor.take(size) is None:
+                    return None
+        elif section == 0x03:  # kAdditionalStreamsInfo
+            if _7z_parse_streams_info(cursor) is None:
+                return None
+        elif section == 0x04:  # kMainStreamsInfo
+            parsed = _7z_parse_streams_info(cursor)
+            if parsed is None:
+                return None
+            streams = parsed
+        elif section == 0x05:  # kFilesInfo
+            parsed_files = _7z_parse_files_info(cursor)
+            if parsed_files is None:
+                return None
+            files = parsed_files
+        else:
+            return None
+
+
+def _7z_parse(raw, file_size: int):
+    """签名头 + NextHeader → (streams, files) 或 None。
+
+    7z 魔数守卫（普通文件/zip 改后缀不冒充，自解压
+    前缀形不认）；StartHeader/NextHeader 两处 CRC
+    逐字对账，头长封顶、packed 段以文件总长定界。
+    """
+    if file_size < 32:
+        return None
+    raw.seek(0)
+    signature = raw.read(32)
+    if len(signature) < 32 or signature[:6] != _7Z_MAGIC:
+        return None
+    if signature[6] != 0:  # 主版本号格式定死 0
+        return None
+    start_crc = struct.unpack_from("<I", signature, 8)[0]
+    if zlib.crc32(signature[12:32]) & 0xFFFFFFFF != start_crc:
+        return None
+    next_offset, next_size = struct.unpack_from("<QQ", signature, 12)
+    next_crc = struct.unpack_from("<I", signature, 28)[0]
+    if next_size > _7Z_HEADER_MAX_BYTES:
+        return None
+    header_start = 32 + next_offset
+    if header_start + next_size > file_size:
+        return None
+    raw.seek(header_start)
+    header = raw.read(next_size)
+    if len(header) != next_size:
+        return None
+    if zlib.crc32(header) & 0xFFFFFFFF != next_crc:
+        return None
+    parsed = _7z_parse_header(header, raw, file_size, True)
+    if parsed is None:
+        return None
+    streams, files = parsed
+    if _7z_packed_sections(streams, file_size) is None:
+        return None
+    return streams, files
+
+
+def _expand_7z(package: Path, budget: list[int]) -> list[tuple[str, str]]:
+    """展开一个 .7z → [(kind, file_url)]。
+
+    与压缩包同口径（ADR-865/866/929/930/931/932）：
+    只收文本/字体/快照普通文件成员，缓存/封顶/
+    排序复用；solid 包按 folder 顺序解压只留需求
+    切片，嵌套包不递归、包内代码从不执行。坏包、
+    未知/加密 coder、无可收成员回 []，调用方按
+    空包口径承接。
+    """
+    cache = _zip_cache_dir(package, "typetype-import-7z")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        raw = open_regular_file(package, "rb")
+    except OSError:
+        return []
+    with raw:
+        try:
+            file_size = os.fstat(raw.fileno()).st_size
+            parsed = _7z_parse(raw, file_size)
+            if parsed is None:
+                return []
+            streams, files = parsed
+            folders = streams[2]
+            sections = _7z_packed_sections(streams, file_size)
+            if sections is None:
+                return []
+            # 成员归属预推：有流文件按序填 folder，
+            # 累计大小须与 folder 解压总长逐字对账，
+            # 对不上是结构损坏整包不认。
+            placement: list[tuple[int, int] | None] = []
+            folder_index = 0
+            folder_offset = 0
+            for entry in files:
+                if not entry["has_stream"]:
+                    placement.append(None)
+                    continue
+                size = entry["size"]
+                while (
+                    folder_index < len(folders)
+                    and folder_offset == folders[folder_index]["unpack_size"]
+                    and size > 0
+                ):
+                    folder_index += 1
+                    folder_offset = 0
+                if folder_index >= len(folders):
+                    if size == 0:
+                        placement.append(None)
+                        continue
+                    return []
+                if folder_offset + size > folders[folder_index]["unpack_size"]:
+                    return []
+                placement.append((folder_index, folder_offset))
+                folder_offset += size
+                if folder_offset == folders[folder_index]["unpack_size"]:
+                    folder_index += 1
+                    folder_offset = 0
+            if any(folder["unpack_size"] > 0 for folder in folders[folder_index:]):
+                return []
+            wanted = {}
+            for entry, place in zip(files, placement):
+                if budget[0] <= 0:
+                    break
+                budget[0] -= 1
+                if entry["is_anti"]:
+                    continue
+                attrib = entry["attrib"]
+                if attrib & 0x16:  # 隐藏/系统/目录属性
+                    continue
+                unix_type = (attrib >> 16) & 0o170000
+                if unix_type not in (0, 0o100000):
+                    continue  # 链接/设备/FIFO/目录（unix 模式高位）
+                parts = _archive_member_rel(entry["name"], _7Z_MAX_DEPTH)
+                if parts is None:
+                    continue
+                kind = _kind_for_name(parts[-1])
+                if not kind or entry["size"] > _MAX_ZIP_MEMBER_BYTES:
+                    continue
+                if not entry["has_stream"] and not entry["is_empty_file"]:
+                    continue  # 目录条目
+                wanted[parts] = (kind, place, entry["size"])
+            if not wanted:
+                return []
+            # 总量封顶在解压前按排序序裁剪（同
+            # Cabinet 口径），切片驻留内存有界。
+            ordered = sorted(
+                wanted.items(),
+                key=lambda item: (
+                    len(item[0]) - 1,
+                    natural_sort_key("/".join(item[0])),
+                ),
+            )
+            kept = {}
+            total = 0
+            for parts, entry in ordered:
+                if total + entry[2] > _MAX_ZIP_TOTAL_BYTES:
+                    continue
+                total += entry[2]
+                kept[parts] = entry
+            needs_by_folder: dict[int, list] = {}
+            collected: dict[tuple[str, ...], bytes] = {}
+            for parts, (_kind, place, size) in kept.items():
+                if place is None:
+                    collected[parts] = b""
+                else:
+                    needs_by_folder.setdefault(place[0], []).append(
+                        (parts, place[1], size)
+                    )
+            scan = [_7Z_MAX_SCAN_BYTES]
+            for index, needs in needs_by_folder.items():
+                slices = _7z_folder_slices(
+                    raw, folders[index], sections[index], needs, scan
+                )
+                if slices:
+                    collected.update(slices)
+            members = [
+                (
+                    parts,
+                    kept[parts][0],
+                    kept[parts][2],
+                    lambda data=collected[parts]: io.BytesIO(data),
+                )
+                for parts, _entry in ordered
+                if parts in collected
+            ]
+            extracted = _extract_archive_members(cache, members)
+        except OSError:
             return []
     if not extracted:
         return []
@@ -20089,6 +21030,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_xar(Path(path), budget):
+                accept(kind, expanded_url, expanded=True)
+                if all_full():
+                    break
+            continue
+        if mode is not None and path.lower().endswith(SEVENZIP_SUFFIXES):
+            # ADR-933：7z 包与压缩包同口径展开（缓存
+            # 成员占包在队列中的位置）；不存在的包无
+            # 从展开、不按后缀照收（同压缩包）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_7z(Path(path), budget):
                 accept(kind, expanded_url, expanded=True)
                 if all_full():
                     break

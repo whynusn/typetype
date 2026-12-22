@@ -949,6 +949,7 @@
 | 930 | [ISO 镜像成员导入](./930-iso-image-import.md) | 2026-12-22 | accepted |
 | 931 | [Cabinet 包成员导入](./931-cabinet-import.md) | 2026-12-22 | accepted |
 | 932 | [XAR 包成员导入](./932-xar-import.md) | 2026-12-22 | accepted |
+| 933 | [7z 包成员导入](./933-7z-import.md) | 2026-12-22 | accepted |
 
 ---
 
