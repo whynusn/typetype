@@ -1027,6 +1027,17 @@ DSL_SUFFIXES = (".dsl", ".dsl.dz")
 # 后缀，靠兄弟文件与索引行形双重对账
 # 才认）。
 DICTD_SUFFIXES = (".index",)
+# XDXF 词典后缀（ADR-940）：.xdxf 是
+# XML 词典交换格式（GoldenDict 经典
+# 词典格式，lexicon 装 ar 词条、k 词
+# 头、def 释义，visual/logical 两形），
+# .xdxf.dz 是其 dictzip 压缩形，stdlib
+# ElementTree 有界解析零依赖抽纯文本。
+# 判定一律 name.lower().endswith
+# （.xdxf.dz 的 suffix 是 .dz）；根不是
+# xdxf 不认，缩略语全称表与 description
+# 元数据不进正文。
+XDXF_SUFFIXES = (".xdxf", ".xdxf.dz")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1498,6 +1509,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # .dict/.dict.dz 本身不单独收，
                 # 防重复。
                 for member_kind, member_url in _expand_dictd(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(XDXF_SUFFIXES):
+                # ADR-940：夹内 XDXF 词典同顶层
+                # 口径展开，抽出的词条占原文件
+                # 位置。
+                for member_kind, member_url in _expand_xdxf(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -22287,6 +22305,185 @@ def _expand_dictd(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "词典", _dictd_lines(document))
 
 
+# ---- XDXF 词典展开（ADR-940） ----
+
+# entered 是同步判定：词条、行、字数与
+# 扫描字节全封顶（同 dictd/DSL 10 万条/
+# 1600 万字/64MiB），大词典只取前部词
+# 条。XML 整份解析，超封顶整份拒绝不猜
+# （同大纲口径，截断的 XML 无从解析）；
+# 根不是 xdxf、ENTITY 声明拒绝（同大
+# 纲口径防实体膨胀）。visual 形释义直
+# 接装在 def 里（br 分行、ex 例句独
+# 行），logical 形 def 里装 dtrn 译文/
+# ex 例句（ex_orig/ex_transl 分行）/sr
+# 参见等结构行；tr 音标/gr 语法/kref·
+# iref 参见/co 注释/abb 缩略/opt 可选
+# 部分等行内标记剥掉留文字，iref 的
+# href 不进正文。full_name 作卷首行，
+# description 与 abbreviations 缩略语
+# 全称表是元数据不进正文。词条序保真
+# 不去重，多 k 同义词词头共用释义；只
+# 有词头没有释义不冒充，整份回空（同
+# MDict/StarDict/DSL/dictd）。
+_MAX_XDXF_ENTRIES = 100_000
+_MAX_XDXF_LINES = 100_000
+_MAX_XDXF_TEXT_CHARS = 16_000_000
+_MAX_XDXF_SCAN_BYTES = 64 * 1024 * 1024
+_XDXF_LINE_TAGS = frozenset(
+    {"def", "dtrn", "ex", "ex_orig", "ex_transl", "blockquote", "sr"}
+)
+
+
+def _xdxf_read(document: Path) -> bytes | None:
+    """有界读 XDXF 全文（.xdxf.dz 走 gzip 解压）。
+
+    超封顶/损坏回 None 整份拒绝：XML 截
+    断无从解析，不保前部（同大纲口径）。
+    """
+    if not document.name.lower().endswith(".xdxf.dz"):
+        try:
+            return read_bytes_limited(document, _MAX_XDXF_SCAN_BYTES)
+        except OSError:
+            return None
+    chunks: list[bytes] = []
+    total = 0
+    try:
+        with open_regular_file(document, "rb") as raw_file:
+            stream = gzip.GzipFile(fileobj=raw_file)
+            try:
+                while total <= _MAX_XDXF_SCAN_BYTES:
+                    chunk = stream.read(
+                        min(1024 * 1024, _MAX_XDXF_SCAN_BYTES + 1 - total)
+                    )
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    total += len(chunk)
+            finally:
+                stream.close()
+    except (OSError, EOFError, zlib.error):
+        return None
+    if total > _MAX_XDXF_SCAN_BYTES:
+        return None
+    return b"".join(chunks)
+
+
+def _xdxf_def_lines(definition: ElementTree.Element) -> list[str]:
+    """一个 def → 释义行（结构标签分行、行内标记留文字）。"""
+    lines: list[str] = []
+    parts: list[str] = []
+
+    def flush() -> None:
+        cleaned = " ".join("".join(parts).split())
+        parts.clear()
+        if cleaned:
+            lines.append(cleaned)
+
+    def walk(node: ElementTree.Element, is_root: bool = False) -> None:
+        tag = _local_tag(node.tag).lower()
+        if tag == "br":
+            flush()
+            return
+        own_line = tag in _XDXF_LINE_TAGS and not is_root
+        if own_line:
+            flush()
+        if node.text:
+            parts.append(node.text)
+        for child in node:
+            walk(child)
+            if child.tail:
+                parts.append(child.tail)
+        if own_line:
+            flush()
+
+    walk(definition, is_root=True)
+    flush()
+    return lines
+
+
+def _xdxf_lines(document: Path) -> list[str]:
+    """一份 XDXF 词典 → 词条与释义行（坏文件回空）。"""
+    data = _xdxf_read(document)
+    if data is None:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None or _local_tag(root.tag).lower() != "xdxf":
+        return []
+    lines: list[str] = []
+    total = 0
+    has_entry = False
+
+    def add(line: str) -> bool:
+        nonlocal total
+        if len(lines) >= _MAX_XDXF_LINES:
+            return False
+        if total + len(line) > _MAX_XDXF_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        return True
+
+    lexicon = None
+    for child in root:
+        tag = _local_tag(child.tag).lower()
+        if tag == "full_name":
+            name = " ".join("".join(child.itertext()).split())
+            if name:
+                add(name)
+        elif tag == "lexicon":
+            lexicon = child
+    container = lexicon if lexicon is not None else root
+    entries = 0
+    for article in container:
+        if _local_tag(article.tag).lower() != "ar":
+            continue
+        if entries >= _MAX_XDXF_ENTRIES:
+            break
+        headwords: list[str] = []
+        definitions: list[str] = []
+        for child in article:
+            tag = _local_tag(child.tag).lower()
+            if tag == "k":
+                headword = " ".join("".join(child.itertext()).split())
+                if headword:
+                    headwords.append(headword)
+            elif tag == "def":
+                definitions.extend(_xdxf_def_lines(child))
+        if not headwords or not definitions:
+            continue
+        stop = False
+        for line in headwords + definitions:
+            if not add(line):
+                stop = True
+                break
+            has_entry = True
+        entries += 1
+        if stop:
+            break
+    return lines if has_entry else []
+
+
+def _expand_xdxf(document: Path) -> list[tuple[str, str]]:
+    """展开 XDXF 词典 → [(text, URL)]。
+
+    与 dictd 同缓存口径（ADR-940）：词条
+    与释义抽成单个纯文本 .txt 进
+    typetype-import-xdxf 缓存；坏文件/只
+    有词头没有释义回 []，调用方按空包承
+    接。只读本地文件。
+    """
+    if not document.name.lower().endswith(XDXF_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-xdxf")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "词典", _xdxf_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -22898,6 +23095,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_dictd(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(XDXF_SUFFIXES):
+            # ADR-940：XDXF 词典词条与释义抽
+            # 成单个文本进文本组（占词典在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收（同 dictd）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_xdxf(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
