@@ -962,6 +962,7 @@
 | 943 | [DITA 技术文档 .dita/.ditamap 导入](./943-dita-import.md) | 2026-12-23 | accepted |
 | 944 | [JATS 期刊论文 .nxml 导入](./944-jats-import.md) | 2026-12-23 | accepted |
 | 945 | [DocBook 文档 .dbk 导入](./945-docbook-import.md) | 2026-12-23 | accepted |
+| 946 | [AbiWord 文档 .abw/.zabw 导入](./946-abiword-import.md) | 2026-12-23 | accepted |
 
 ---
 

@@ -1098,6 +1098,19 @@ JATS_SUFFIXES = (".nxml",)
 # 与其它 XML 导入冲突，不在此列，
 # 只认专用扩展名 .dbk。
 DOCBOOK_SUFFIXES = (".dbk",)
+# AbiWord 文档后缀（ADR-946）：.abw
+# 是 AbiWord 字处理器的原生 XML 文档
+# （abiword 根、metadata 元数据、
+# section 里的 p/c 段落与字符运行），
+# .zabw 是其 gzip 压缩形；stdlib
+# ElementTree 有界解析零依赖抽纯文
+# 本。判定一律 name.lower().endswith；
+# 根不是 abiword 不认，metadata 只
+# 取 dc.title 作卷首、作者等元数据不
+# 进正文，styles/lists/data 图片数
+# 据不进正文。.xml 已走结构化口径
+# （ADR-926），只认专用扩展名。
+ABIWORD_SUFFIXES = (".abw", ".zabw")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1611,6 +1624,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的正文
                 # 占原文件位置。
                 for member_kind, member_url in _expand_docbook(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(ABIWORD_SUFFIXES):
+                # ADR-946：夹内 AbiWord 文档
+                # 同顶层口径展开，抽出的正文
+                # 占原文件位置。
+                for member_kind, member_url in _expand_abiword(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -24003,6 +24023,239 @@ def _expand_docbook(document: Path) -> list[tuple[str, str]]:
     )
 
 
+# ---- AbiWord 文档展开（ADR-946） ----
+
+# entered 是同步判定：行、字数与扫描字
+# 节全封顶（同 DocBook 10 万行/1600 万
+# 字/64MiB），大文档只取前部。XML 整份
+# 解析，超封顶整份拒绝不猜；.zabw 先
+# gzip 有界解压（解出超封顶整份拒绝，
+# 防解压膨胀）。根不是 abiword、ENTITY
+# 声明拒绝（同大纲口径防实体膨胀）。
+# metadata 只取 dc.title 作卷首，
+# dc.creator 等作者元数据不进正文；
+# styles/lists/pagesize/data（图片
+# base64）/history 不进正文。正文按文
+# 档序走 section 里的 p 段落（c 字符
+# 运行、a 链接只留链文、br 断行），表
+# 格 table 的 cell 按 props 的
+# top-attach 分行、格内段落空格连、行
+# 内格以制表符连；footnote/endnote
+# 脚注尾注、field 页码域、bookmark
+# 书签、image/math 图与公式不进正文；
+# 页眉页脚 section 不进正文。汉字间折
+# 行空格去掉而作者空格保留（复用
+# DocBook 清洗单点）。只有题名没有正文
+# 段落不认；块序保真不去重。
+_MAX_ABIWORD_LINES = 100_000
+_MAX_ABIWORD_TEXT_CHARS = 16_000_000
+_MAX_ABIWORD_SCAN_BYTES = 64 * 1024 * 1024
+_ABIWORD_SKIP = frozenset(
+    {
+        "styles",
+        "lists",
+        "pagesize",
+        "data",
+        "history",
+        "footnote",
+        "endnote",
+        "field",
+        "bookmark",
+        "image",
+        "math",
+        "embed",
+        "revision",
+        "metadata",
+    }
+)
+
+
+def _abiword_inline(node: ElementTree.Element) -> str:
+    """段内行内文字（脚注/域/嵌套表不进，br 断行）。"""
+    parts: list[str] = []
+
+    def collect(current: ElementTree.Element) -> None:
+        if current.text:
+            parts.append(current.text)
+        for child in current:
+            tag = _local_tag(child.tag).lower()
+            if tag == "br":
+                parts.append("\n")
+            elif tag in _ABIWORD_SKIP or tag in ("table", "cell", "p"):
+                pass
+            else:
+                collect(child)
+            if child.tail:
+                parts.append(child.tail)
+
+    collect(node)
+    lines = [_docbook_clean(part) for part in "".join(parts).split("\n")]
+    return "\n".join(line for line in lines if line)
+
+
+def _abiword_cell_text(node: ElementTree.Element) -> str:
+    """表格格文字（格内段落/嵌套表行空格连，不丢段）。"""
+    parts: list[str] = []
+    for child in node:
+        tag = _local_tag(child.tag).lower()
+        if tag in _ABIWORD_SKIP:
+            continue
+        if tag == "p":
+            parts.append(_abiword_inline(child).replace("\n", " "))
+        elif tag == "table":
+            parts.extend(_abiword_table_rows(child))
+        elif _abiword_has_block(child):
+            parts.append(_abiword_cell_text(child))
+    if not parts:
+        parts.append(_abiword_inline(node).replace("\n", " "))
+    return _docbook_clean(" ".join(part for part in parts if part))
+
+
+def _abiword_top_attach(cell: ElementTree.Element) -> int | None:
+    """cell 的行号（props 的 top-attach；没有回 None）。"""
+    for part in cell.get("props", "").split(";"):
+        key, sep, value = part.partition(":")
+        if sep and key.strip() == "top-attach":
+            try:
+                return int(value.strip())
+            except ValueError:
+                return None
+    return None
+
+
+def _abiword_table_rows(node: ElementTree.Element) -> list[str]:
+    """表格 → 行文本（同 top-attach 的格制表符连）。"""
+    rows: list[str] = []
+    current: list[str] = []
+    current_top: int | None = None
+    for cell in node:
+        if _local_tag(cell.tag).lower() != "cell":
+            continue
+        top = _abiword_top_attach(cell)
+        if current and (top is None or top != current_top):
+            rows.append("\t".join(part for part in current if part))
+            current = []
+        current_top = top
+        current.append(_abiword_cell_text(cell))
+    if current:
+        rows.append("\t".join(part for part in current if part))
+    return [row for row in rows if row]
+
+
+def _abiword_has_block(node: ElementTree.Element) -> bool:
+    """子树里有没有段落/表格（跳过元数据与脚注）。"""
+    for child in node:
+        tag = _local_tag(child.tag).lower()
+        if tag in _ABIWORD_SKIP:
+            continue
+        if tag in ("p", "table") or _abiword_has_block(child):
+            return True
+    return False
+
+
+def _abiword_lines(document: Path) -> list[str]:
+    """一份 AbiWord 文档 → 题名与正文行（坏文件回空）。"""
+    try:
+        data = read_bytes_limited(document, _MAX_ABIWORD_SCAN_BYTES)
+    except OSError:
+        return []
+    if document.name.lower().endswith(".zabw"):
+        try:
+            with gzip.GzipFile(fileobj=io.BytesIO(data)) as source:
+                data = source.read(_MAX_ABIWORD_SCAN_BYTES + 1)
+        except (OSError, EOFError, zlib.error):
+            return []
+        if len(data) > _MAX_ABIWORD_SCAN_BYTES:
+            return []
+    root = _parse_outline_xml(data)
+    if root is None or _local_tag(root.tag).lower() != "abiword":
+        return []
+    lines: list[str] = []
+    total = 0
+    has_body = False
+
+    def add(line: str, *, body: bool) -> bool:
+        nonlocal total, has_body
+        if not line:
+            return True
+        if len(lines) >= _MAX_ABIWORD_LINES:
+            return False
+        if total + len(line) > _MAX_ABIWORD_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        has_body = has_body or body
+        return True
+
+    for child in root:
+        if _local_tag(child.tag).lower() != "metadata":
+            continue
+        for entry in child:
+            if _local_tag(entry.tag).lower() == "m" and (
+                entry.get("key", "").strip().lower() == "dc.title"
+            ):
+                add(_docbook_clean("".join(entry.itertext())), body=False)
+
+    def walk(node: ElementTree.Element) -> bool:
+        tag = _local_tag(node.tag).lower()
+        if tag in _ABIWORD_SKIP:
+            return True
+        if tag == "section" and node.get("type", "").strip().lower() in (
+            "header",
+            "footer",
+            "hdrftr",
+        ):
+            return True
+        if tag == "table":
+            for row in _abiword_table_rows(node):
+                if not add(row, body=True):
+                    return False
+            return True
+        if tag == "p":
+            for line in _abiword_inline(node).splitlines():
+                if not add(line, body=True):
+                    return False
+            for child in node:
+                if _local_tag(child.tag).lower() == "table" and not walk(child):
+                    return False
+            return True
+        if not _abiword_has_block(node):
+            if tag == "section":
+                return True
+            return add(_abiword_inline(node).replace("\n", " "), body=True)
+        for child in node:
+            if not walk(child):
+                return False
+        return True
+
+    for child in root:
+        if not walk(child):
+            break
+    return lines if has_body else []
+
+
+def _expand_abiword(document: Path) -> list[tuple[str, str]]:
+    """展开 AbiWord 文档 → [(text, URL)]。
+
+    与 DocBook 同缓存口径（ADR-946）：题
+    名与正文抽成单个纯文本 .txt 进
+    typetype-import-abiword 缓存；坏文
+    件/只有题名没有正文回 []，调用方按
+    空包承接。只读本地文件。
+    """
+    if not document.name.lower().endswith(ABIWORD_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-abiword")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(
+        document, cache, "AbiWord 文档", _abiword_lines(document)
+    )
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -24674,6 +24927,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_docbook(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(ABIWORD_SUFFIXES):
+            # ADR-946：AbiWord 文档正文抽
+            # 成单个文本进文本组（占原文在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收（同 DocBook）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_abiword(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
