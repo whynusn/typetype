@@ -930,7 +930,7 @@ PLATFORM_SUFFIXES = (
 # tarfile/gzip/lzma/bz2 + 手写有界 ar/cpio 解析
 # 零依赖收文本/字体/快照成员。控制段/签名/安装
 # 脚本从不读、不执行；zstd 载荷无 stdlib 解码
-# 不认；.msi/.dmg/.pkg/.snap 专有容器不认。
+# 不认；.msi/.dmg/.snap 专有容器不认。
 PACKAGE_SUFFIXES = (".deb", ".rpm")
 # ISO 镜像后缀（ADR-930）：.iso 是 ISO9660 容器
 # （主卷 8.3 名 + Rock Ridge 长名，或 Joliet
@@ -945,8 +945,16 @@ ISO_SUFFIXES = (".iso",)
 # 有界 CFHEADER/CFFOLDER/CFFILE/CFDATA 解析零
 # 依赖收文本/字体/快照成员。Quantum/LZX folder
 # 无 stdlib 解码不认，跨柜续接文件不收半截；
-# .msi/.dmg/.pkg/.snap 专有容器不认。
+# .msi/.dmg/.snap 专有容器不认。
 CAB_SUFFIXES = (".cab",)
+# XAR 后缀（ADR-932）：.pkg 是 macOS 安装包、
+# .xar 是其通用归档形，都是 xar! 头 + zlib
+# 压缩 XML TOC + heap 成员段，装 Payload
+# cpio 载荷里的 README/许可文本与字体，手写
+# 有界 TOC 解析零依赖收文本/字体/快照成员。
+# 组件包只展开一层，Scripts/安装元数据从不
+# 读、不执行；.msi/.dmg/.snap 专有容器不认。
+XAR_SUFFIXES = (".pkg", ".xar")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1366,6 +1374,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 for member_kind, member_url in _expand_cab(path, budget):
                     found.append((depth, key, member_kind, member_url))
                 continue
+            if entry.name.lower().endswith(XAR_SUFFIXES):
+                # ADR-932：夹内 XAR 包同顶层口径展开，
+                # 成员占包在夹内排序中的位置，扫描
+                # 共用预算。
+                for member_kind, member_url in _expand_xar(path, budget):
+                    found.append((depth, key, member_kind, member_url))
+                continue
             # ADR-868：夹内单文件压缩同口径解压收下。
             expanded = _expand_single_compressed(path)
             if expanded:
@@ -1504,6 +1519,7 @@ def _extract_archive_members(cache, members):
                 zipfile.BadZipFile,
                 tarfile.TarError,
                 lzma.LZMAError,
+                zlib.error,
             ):
                 target.unlink(missing_ok=True)
                 continue
@@ -1870,29 +1886,57 @@ def _rpm_payload_stream(raw):
     return None
 
 
-def _rpm_members(stream, budget):
-    """cpio newc 顺序迭代 → 可收成员（边读边解压）。
+def _cpio_members(stream, budget, prefix=()):
+    """cpio 顺序迭代 → 可收成员（边读边解压）。
 
-    只收普通文件；符号链接/目录/设备/FIFO 跳过；
-    零大小普通条目是硬链接占位（内容在同组另一条
-    目），跳过不落空文件。TRAILER!!! 收尾。
+    newc（070701/070702，RPM 载荷）与 odc
+    （070707，macOS Payload 载荷）两形同认；
+    只收普通文件，符号链接/目录/设备/FIFO 跳过，
+    零大小普通条目是硬链接占位（内容在同组另一
+    条目），跳过不落空文件。TRAILER!!! 收尾；
+    prefix 是所在容器给成员路径加的前缀段。
     """
     capped = _ScanCappedReader(stream)
     while budget[0] > 0:
-        header = capped.read_exact(110)
-        if len(header) < 110 or header[:6] not in (b"070701", b"070702"):
+        magic = capped.read_exact(6)
+        if len(magic) < 6:
             return
-        try:
-            fields = [int(header[6 + i * 8 : 14 + i * 8], 16) for i in range(13)]
-        except ValueError:
+        if magic in (b"070701", b"070702"):
+            rest = capped.read_exact(104)
+            if len(rest) < 104:
+                return
+            header = magic + rest
+            try:
+                fields = [int(header[6 + i * 8 : 14 + i * 8], 16) for i in range(13)]
+            except ValueError:
+                return
+            mode, filesize, namesize = fields[1], fields[6], fields[11]
+            if namesize < 1 or namesize > 8192 or filesize < 0:
+                return
+            name_raw = capped.read_exact(namesize)
+            if len(name_raw) < namesize:
+                return
+            capped.skip((-(110 + namesize)) % 4)
+            pad = (-filesize) % 4
+        elif magic == b"070707":
+            rest = capped.read_exact(70)
+            if len(rest) < 70:
+                return
+            header = magic + rest
+            try:
+                mode = int(header[18:24].strip(b"\x00 "), 8)
+                namesize = int(header[59:65].strip(b"\x00 "), 8)
+                filesize = int(header[65:76].strip(b"\x00 "), 8)
+            except ValueError:
+                return
+            if namesize < 1 or namesize > 8192 or filesize < 0:
+                return
+            name_raw = capped.read_exact(namesize)
+            if len(name_raw) < namesize:
+                return
+            pad = 0
+        else:
             return
-        mode, filesize, namesize = fields[1], fields[6], fields[11]
-        if namesize < 1 or namesize > 8192 or filesize < 0:
-            return
-        name_raw = capped.read_exact(namesize)
-        if len(name_raw) < namesize:
-            return
-        capped.skip((-(110 + namesize)) % 4)
         name = name_raw.rstrip(b"\x00").decode("utf-8", "replace")
         budget[0] -= 1
         if name == "TRAILER!!!":
@@ -1901,14 +1945,22 @@ def _rpm_members(stream, budget):
         parts = None
         kind = ""
         if mode & 0o170000 == 0o100000 and filesize > 0:
-            parts = _package_member_rel(name)
-            if parts is not None:
-                kind = _kind_for_name(parts[-1])
+            member = _package_member_rel(name)
+            if member is not None:
+                candidate = prefix + member
+                if len(candidate) - 1 <= _PACKAGE_MAX_DEPTH:
+                    parts = candidate
+                    kind = _kind_for_name(parts[-1])
         if parts is not None and kind:
             yield (parts, kind, filesize, lambda r=reader: r)
         # 解压侧未读完（超限跳过/读失败）时补跳剩余与
-        # 4 字节对齐填充，顺序流才能到下一条目头。
-        capped.skip(reader.remaining + (-filesize) % 4)
+        # 对齐填充，顺序流才能到下一条目头。
+        capped.skip(reader.remaining + pad)
+
+
+def _rpm_members(stream, budget):
+    """RPM cpio 载荷成员（口径见 _cpio_members）。"""
+    yield from _cpio_members(stream, budget)
 
 
 def _expand_package(package: Path, budget: list[int]) -> list[tuple[str, str]]:
@@ -2531,6 +2583,283 @@ def _expand_cab(cabinet: Path, budget: list[int]) -> list[tuple[str, str]]:
             ]
             extracted = _extract_archive_members(cache, members)
         except OSError:
+            return []
+    if not extracted:
+        return []
+    extracted.sort(
+        key=lambda item: (len(item[1]) - 1, natural_sort_key("/".join(item[1])))
+    )
+    return [(kind, cache.joinpath(*parts).as_uri()) for kind, parts in extracted]
+
+
+# ---- XAR 包展开（ADR-932） ----
+
+# 成员深度同系统包/ISO/Cabinet 放宽到 8 层
+# （Payload 内 usr/share/... 一类路径天然深）；
+# 其余成员口径（隐藏段/越界/链接）与压缩包一致。
+_XAR_MAX_DEPTH = 8
+# TOC 解压后封顶：目录表本身不该比成员还大，
+# 超限整包不认，防 TOC 炸弹拖死同步分类。
+_XAR_TOC_MAX_BYTES = 64 * 1024 * 1024
+# 组件包只展开一层（产品包 → 组件包是格式结构，
+# 同 .deb 的 data.tar 载荷口径）；更深嵌套不递归。
+_XAR_MAX_NEST = 1
+# 成员编码口径：stored 与 gzip/bzip2/xz/lzma
+# 都是 stdlib 可解；其余编码成员跳过、不猜。
+_XAR_ENCODINGS = frozenset(
+    {
+        "",
+        "application/octet-stream",
+        "application/x-gzip",
+        "application/x-bzip2",
+        "application/x-xz",
+        "application/x-lzma",
+    }
+)
+
+
+def _xar_local(tag: str) -> str:
+    """XML 标签去命名空间 → 本地名。"""
+    return tag.rpartition("}")[2]
+
+
+def _xar_child_text(element, tag: str) -> str | None:
+    """file 元素的直接子项文本（name/type 等）。"""
+    for child in element:
+        if _xar_local(child.tag) == tag:
+            return child.text or ""
+    return None
+
+
+def _xar_int(text: str | None) -> int | None:
+    """TOC 数值字段 → 非负 int，不合口径回 None。"""
+    if text is None:
+        return None
+    stripped = text.strip()
+    if not stripped.isdigit() or len(stripped) > 19:
+        return None
+    return int(stripped)
+
+
+def _xar_toc(raw, base: int, size: int):
+    """XAR 头 + TOC → (heap 起点, heap 大小, toc 元素)。
+
+    xar! 魔数守卫（普通文件/zip 改后缀不冒充）；
+    TOC 是 zlib 压缩 XML，解压长度须与声明逐字
+    对账、带 ENTITY 声明拒绝防实体膨胀；签名段
+    在 TOC 内只作子元素出现，从不读、不验签名。
+    结构不合口径回 None，整包不认。
+    """
+    if size < 28:
+        return None
+    raw.seek(base)
+    header = raw.read(28)
+    if len(header) < 28 or header[:4] != b"xar!":
+        return None
+    header_size, version = struct.unpack_from(">HH", header, 4)
+    toc_comp, toc_uncomp = struct.unpack_from(">QQ", header, 8)
+    if version != 1 or not 28 <= header_size <= 65536:
+        return None
+    if toc_uncomp > _XAR_TOC_MAX_BYTES:
+        return None
+    if header_size + toc_comp > size:
+        return None
+    if toc_comp > _XAR_TOC_MAX_BYTES + 1024 * 1024:
+        return None
+    raw.seek(base + header_size)
+    compressed = raw.read(toc_comp)
+    if len(compressed) != toc_comp:
+        return None
+    try:
+        inflater = zlib.decompressobj()
+        toc_bytes = inflater.decompress(compressed, toc_uncomp + 1)
+    except zlib.error:
+        return None
+    if len(toc_bytes) != toc_uncomp or not inflater.eof or inflater.unused_data:
+        return None
+    if b"<!ENTITY" in toc_bytes:
+        return None
+    try:
+        root = ElementTree.fromstring(toc_bytes)
+    except ElementTree.ParseError:
+        return None
+    if _xar_local(root.tag) != "xar":
+        return None
+    for child in root:
+        if _xar_local(child.tag) == "toc":
+            heap = base + header_size + toc_comp
+            return heap, size - header_size - toc_comp, child
+    return None
+
+
+def _xar_member_stream(raw, start: int, size: int, encoding: str):
+    """成员 heap 段 → 解码流，未知编码回 None。"""
+    section = _SectionReader(raw, start, size)
+    if encoding in ("", "application/octet-stream"):
+        return section
+    if encoding == "application/x-gzip":
+        return gzip.GzipFile(fileobj=section)
+    if encoding == "application/x-bzip2":
+        return bz2.BZ2File(section)
+    if encoding == "application/x-xz":
+        return lzma.LZMAFile(section, format=lzma.FORMAT_XZ)
+    if encoding == "application/x-lzma":
+        return lzma.LZMAFile(section, format=lzma.FORMAT_ALONE)
+    return None
+
+
+def _xar_payload_stream(raw, start: int, size: int, encoding: str):
+    """Payload 段 → cpio 顺序流，不认回 None。
+
+    编码已声明压缩时解码后即 cpio；stored 时按
+    魔数嗅探（macOS 载荷是 gzip 包 cpio，xz/
+    bzip2/未压缩同认），zstd 等无 stdlib 解码
+    的载荷不认。Scripts 段从不打开（同 .deb
+    维护脚本口径），安装脚本从不执行。
+    """
+    if encoding not in ("", "application/octet-stream"):
+        return _xar_member_stream(raw, start, size, encoding)
+    section = _SectionReader(raw, start, size)
+    magic = section.read(6)
+    section.seek(0)
+    if magic[:2] == b"\x1f\x8b":
+        return gzip.GzipFile(fileobj=section)
+    if magic == b"\xfd7zXZ\x00":
+        return lzma.LZMAFile(section, format=lzma.FORMAT_XZ)
+    if magic[:3] == b"BZh":
+        return bz2.BZ2File(section)
+    if magic[:6] in (b"070701", b"070702", b"070707"):
+        return section
+    return None
+
+
+def _xar_file_data(element):
+    """file 的 data 子项 → (偏移, 归档大小, 原大小, 编码)。"""
+    for child in element:
+        if _xar_local(child.tag) != "data":
+            continue
+        offset = _xar_int(_xar_child_text(child, "offset"))
+        archived = _xar_int(_xar_child_text(child, "size"))
+        length = _xar_int(_xar_child_text(child, "length"))
+        if offset is None or archived is None:
+            return None
+        if length is None:
+            length = archived
+        encoding = ""
+        for sub in child:
+            if _xar_local(sub.tag) == "encoding":
+                encoding = sub.get("style", "")
+        return offset, archived, length, encoding
+    return None
+
+
+def _xar_members(raw, base: int, size: int, budget, prefix=(), nest=0):
+    """TOC 文件树迭代 → 可收成员（边迭代边解压）。
+
+    只收普通文件文本/字体/快照；目录递归、链接/
+    设备/FIFO 跳过，隐藏名与越界名拒绝。Payload
+    按 cpio 载荷展开（成员路径带所在目录前缀），
+    组件 .pkg/.xar 只展开一层且成员带组件名前缀
+    防同名相撞；Distribution/PackageInfo/Bom/
+    Scripts 等安装元数据与脚本从不读、不执行，
+    其余嵌套包不递归。扫描共用预算。
+    """
+    parsed = _xar_toc(raw, base, size)
+    if parsed is None:
+        return
+    heap, heap_size, toc = parsed
+    stack = [
+        (child, prefix)
+        for child in reversed(list(toc))
+        if _xar_local(child.tag) == "file"
+    ]
+    while stack:
+        if budget[0] <= 0:
+            return
+        element, dir_prefix = stack.pop()
+        budget[0] -= 1
+        name = _xar_child_text(element, "name")
+        if (
+            not name
+            or "/" in name
+            or "\\" in name
+            or name in (".", "..")
+            or name.startswith(".")
+        ):
+            continue
+        file_type = _xar_child_text(element, "type") or ""
+        if file_type == "directory":
+            if len(dir_prefix) < _XAR_MAX_DEPTH:
+                for child in reversed(list(element)):
+                    if _xar_local(child.tag) == "file":
+                        stack.append((child, dir_prefix + (name,)))
+            continue
+        if file_type != "regular file":
+            continue
+        data = _xar_file_data(element)
+        if data is None:
+            continue
+        offset, archived, length, encoding = data
+        if offset + archived > heap_size:
+            continue
+        start = heap + offset
+        if name == "Payload":
+            stream = _xar_payload_stream(raw, start, archived, encoding)
+            if stream is not None:
+                yield from _cpio_members(stream, budget, dir_prefix)
+            continue
+        if name.lower().endswith(XAR_SUFFIXES) and nest < _XAR_MAX_NEST:
+            # 组件包须 stored 才能在原文件内定界递归；
+            # 压缩编码的组件包不物化整包、不展开。
+            if encoding in ("", "application/octet-stream") and (
+                len(dir_prefix) < _XAR_MAX_DEPTH
+            ):
+                yield from _xar_members(
+                    raw, start, archived, budget, dir_prefix + (name,), nest + 1
+                )
+            continue
+        kind = _kind_for_name(name)
+        if not kind or encoding not in _XAR_ENCODINGS:
+            continue
+        parts = dir_prefix + (name,)
+        if len(parts) - 1 > _XAR_MAX_DEPTH:
+            continue
+        yield (
+            parts,
+            kind,
+            length,
+            lambda s=start, n=archived, e=encoding: _xar_member_stream(raw, s, n, e),
+        )
+
+
+def _expand_xar(package: Path, budget: list[int]) -> list[tuple[str, str]]:
+    """展开一个 .pkg/.xar → [(kind, file_url)]。
+
+    与压缩包同口径（ADR-865/866/929/930/931）：
+    只收文本/字体/快照成员，缓存/封顶/排序复用；
+    Payload cpio 与组件包一层是格式结构展开，
+    其余嵌套包不递归、包内代码从不执行。坏包、
+    未知编码/载荷、无可收成员回 []，调用方按
+    空包口径承接。
+    """
+    cache = _zip_cache_dir(package, "typetype-import-xar")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        raw = open_regular_file(package, "rb")
+    except OSError:
+        return []
+    extracted = None
+    with raw:
+        try:
+            file_size = os.fstat(raw.fileno()).st_size
+            extracted = _extract_archive_members(
+                cache, _xar_members(raw, 0, file_size, budget)
+            )
+        except (OSError, EOFError, lzma.LZMAError, zlib.error):
             return []
     if not extracted:
         return []
@@ -19749,6 +20078,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_cab(Path(path), budget):
+                accept(kind, expanded_url, expanded=True)
+                if all_full():
+                    break
+            continue
+        if mode is not None and path.lower().endswith(XAR_SUFFIXES):
+            # ADR-932：XAR 包与压缩包同口径展开（缓存
+            # 成员占包在队列中的位置）；不存在的包无
+            # 从展开、不按后缀照收（同压缩包）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_xar(Path(path), budget):
                 accept(kind, expanded_url, expanded=True)
                 if all_full():
                     break

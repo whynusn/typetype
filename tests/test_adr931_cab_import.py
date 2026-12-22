@@ -9,7 +9,7 @@ folder 分块 stored/MSZIP deflate（前块字典链）只解
 系统/目录属性与跨柜续接跳过、嵌套包不递归），深
 度放宽到 8 层；顶层拖放/粘贴/命令行/转发、三个
 导入对话框、文件夹内成员都认；Quantum/LZX folder
-与 .msi/.dmg/.pkg/.snap 专有容器不认。
+与 .msi/.dmg/.snap 专有容器不认。
 """
 
 import struct
@@ -368,7 +368,7 @@ def test_cab_inside_archive_not_recursive(tmp_path):
 
 
 def test_excluded_containers_stay_unrecognized(tmp_path):
-    for suffix in (".msi", ".dmg", ".pkg", ".snap", ".appimage"):
+    for suffix in (".msi", ".dmg", ".snap", ".appimage"):
         probe = tmp_path / f"probe{suffix}"
         with zipfile.ZipFile(probe, "w") as bundle:
             bundle.writestr("readme.txt", "中文正文\n")

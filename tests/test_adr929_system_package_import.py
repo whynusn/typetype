@@ -9,7 +9,7 @@ ar/cpio 解析 + stdlib tarfile/解压收文本/字体/快照
 嵌套包不递归、从不执行包内脚本），深度放宽到 8 层
 （usr/share/fonts/truetype/<族>/ 已 5 层）；顶层拖
 放/粘贴/命令行/转发、三个导入对话框、文件夹内成
-员都认；zstd 载荷与 .msi/.dmg/.pkg/.snap 等专有容
+员都认；zstd 载荷与 .msi/.dmg/.snap 等专有容
 器不认。
 """
 
@@ -317,7 +317,7 @@ def test_package_inside_archive_not_recursive(tmp_path):
 
 
 def test_excluded_installers_stay_unrecognized(tmp_path):
-    for suffix in (".msi", ".dmg", ".pkg", ".snap", ".appimage"):
+    for suffix in (".msi", ".dmg", ".snap", ".appimage"):
         package = tmp_path / f"probe{suffix}"
         with zipfile.ZipFile(package, "w") as bundle:
             bundle.writestr("readme.txt", "中文正文\n")
