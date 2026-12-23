@@ -126,6 +126,7 @@ from .import_expand import (
     TCX_SUFFIXES,
     HWPX_SUFFIXES,
     SCRIBUS_SUFFIXES,
+    KRITA_SUFFIXES,
     NOTEBOOK_SUFFIXES,
     OFD_SUFFIXES,
     OUTLINE_SUFFIXES,
@@ -347,7 +348,8 @@ def usage_text(version: str) -> str:
         "  DBF 属性表 .dbf 抽名称与说明为文本（至多 20 个）、\n"
         "  TCX 运动记录 .tcx 抽活动/课程名称与备注为文本（至多 20 个）、\n"
         "  HWPX 文档 .hwpx 抽题名与正文为文本（至多 20 个）、\n"
-        "  Scribus 文档 .sla/.scd 抽题名与正文为文本（至多 20 个）\n"
+        "  Scribus 文档 .sla/.scd 抽题名与正文为文本（至多 20 个）、\n"
+        "  Krita 文档 .kra/.krz 抽题名与文字形状为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -1325,6 +1327,21 @@ def _open_arg_kind(
                 "没有正文的文档读不出文字）"
             )
         return "scribus", None
+    if lowered.endswith(KRITA_SUFFIXES):
+        # ADR-957：Krita 文档与
+        # Scribus 同口径预扫分类单
+        # 点，无文字形状/坏文件明说
+        # 退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"Krita 文档里没有可导入的文本: {_echo(arg)}"
+                "（抽题名与文字形状，损坏或只有图层"
+                "没有文字形状的文档读不出文字）"
+            )
+        return "krita", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -1550,6 +1567,7 @@ def evaluate_cli_args(
                 "tcx",
                 "hwpx",
                 "scribus",
+                "krita",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -1701,6 +1719,8 @@ def evaluate_cli_args(
                 if kind == "hwpx"
                 else "Scribus 文档"
                 if kind == "scribus"
+                else "Krita 文档"
+                if kind == "krita"
                 else _KIND_LABELS[kind]
             )
             return _error(

@@ -1238,6 +1238,20 @@ HWPX_SUFFIXES = (".hwpx",)
 # 类不猜（同单文件压缩口径），只
 # 认专用扩展名。
 SCRIBUS_SUFFIXES = (".sla", ".scd")
+# Krita 文档后缀（ADR-957）：
+# .kra 是 Krita 绘画的原生文档
+# （.krz 是同容器不带合并预览的
+# 形），zip 容器：maindoc.xml 载
+# 画布与图层树、documentinfo.xml
+# 载题名与摘要，文字形状在形状/
+# 矢量图层的 content.svg 里，
+# zip+XML 解析零依赖抽纯文本。
+# 判定一律 name.lower().endswith；
+# 包内无 maindoc.xml 或根不是
+# DOC/IMAGE 不认，图层名/像素数
+# 据/合并预览不进正文。只认专用
+# 扩展名。
+KRITA_SUFFIXES = (".kra", ".krz")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1821,6 +1835,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的正文
                 # 占原文件位置。
                 for member_kind, member_url in _expand_scribus(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(KRITA_SUFFIXES):
+                # ADR-957：夹内 Krita 文档同
+                # 顶层口径展开，抽出的正文占
+                # 原文件位置。
+                for member_kind, member_url in _expand_krita(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -27205,6 +27226,199 @@ def _expand_scribus(document: Path) -> list[tuple[str, str]]:
     )
 
 
+# ---- Krita 文档展开（ADR-957） ----
+# .kra/.krz 是 Krita 绘画的原生
+# 文档（zip 容器）：maindoc.xml
+# 根 DOC 下 IMAGE 载画布与图层
+# 树，documentinfo.xml 的 about
+# 载题名/摘要/说明，文字形状存
+# 在形状/矢量图层目录的
+# content.svg 里（SVG text 元
+# 素）。图层名是组织标记、像素
+# 与 mergedimage 合并预览是图
+# 像，都不进正文；没有文字形状
+# 的纯绘画文档读不出文字不认。
+_MAX_KRITA_LINES = 100_000
+_MAX_KRITA_TEXT_CHARS = 16_000_000
+_MAX_KRITA_SVG_MEMBERS = 2000
+_MAX_KRITA_ELEMENTS = 400_000
+_KRITA_SVG_RE = re.compile(r"layers/[^/]+\.(?:shapelayer|vectorlayer)/content\.svg")
+_KRITA_SKIP = frozenset({"defs", "script", "style", "metadata", "title", "desc"})
+
+
+def _krita_clean(text: str) -> str:
+    """一行清洗：压连续空白、去首尾空白。"""
+    return " ".join(text.split())
+
+
+def _krita_svg_lines(root: ElementTree.Element, budget: list[int]) -> list[str]:
+    """一个形状图层 content.svg → 文字行。
+
+    text 元素按文档序（tspan 定位
+    分行同 SVG 图表口径 ADR-912），
+    defs/script/style/metadata 与
+    隐藏子树整棵不进，图片/链接地
+    址不读。元素预算全文档共享。
+    """
+    lines: list[str] = []
+    stack = [root]
+    while stack:
+        if budget[0] <= 0:
+            break
+        node = stack.pop()
+        budget[0] -= 1
+        tag = _local_tag(node.tag)
+        if node is not root and (tag in _KRITA_SKIP or _svg_hidden(node)):
+            continue
+        if tag == "text":
+            lines.extend(_svg_text_lines(node))
+            continue
+        stack.extend(reversed(list(node)))
+    return lines
+
+
+def _krita_head(
+    bundle: zipfile.ZipFile, names: set[str], budget: list[int]
+) -> tuple[str, list[str]]:
+    """documentinfo.xml → (题名, 摘要/说明行)。
+
+    about 的 title 先行，abstract
+    与 description 随后（同文去
+    重）；subject/keyword/作者/
+    日期是元数据不进。成员缺失/
+    坏/根形不符回空，调用方回落
+    IMAGE name。
+    """
+    if "documentinfo.xml" not in names:
+        return "", []
+    root = _office_xml(bundle, "documentinfo.xml", budget)
+    if root is None or _local_tag(root.tag) != "document-info":
+        return "", []
+    about = None
+    for child in root:
+        if _local_tag(child.tag) == "about":
+            about = child
+            break
+    if about is None:
+        return "", []
+    title = ""
+    extra: list[str] = []
+    for child in about:
+        tag = _local_tag(child.tag)
+        if tag == "title" and not title:
+            title = _krita_clean("".join(child.itertext()))
+        elif tag in ("abstract", "description"):
+            for raw in "".join(child.itertext()).splitlines():
+                line = _krita_clean(raw)
+                if line and line not in extra:
+                    extra.append(line)
+    return title, extra
+
+
+def _krita_lines(document: Path) -> list[str]:
+    """一份 Krita 文档 → 题名与文字形状行（坏文件回空）。
+
+    只认 zip 容器 + maindoc.xml
+    根 DOC/IMAGE（后缀与内容形不
+    符整份拒绝）；题名
+    （documentinfo title，缺时
+    IMAGE name）与摘要先行，形状/
+    矢量图层 content.svg 按成员自
+    然序、块间空一行。没有文字形
+    状不认。成员 XML 合计封顶
+    64MiB、带 ENTITY 的成员拒绝
+    （同办公文档口径）；行/字数/
+    元素全封顶，大画布只取前部。
+    """
+    try:
+        bundle = zipfile.ZipFile(document)
+    except (OSError, zipfile.BadZipFile):
+        return []
+    budget = [_MAX_ZIP_TOTAL_BYTES]
+    with bundle:
+        names = {info.filename for info in bundle.infolist()}
+        if "maindoc.xml" not in names:
+            return []
+        root = _office_xml(bundle, "maindoc.xml", budget)
+        if root is None or _local_tag(root.tag) != "DOC":
+            return []
+        image = None
+        for child in root:
+            if _local_tag(child.tag) == "IMAGE":
+                image = child
+                break
+        if image is None:
+            return []
+        svg_names = sorted(
+            (name for name in names if _KRITA_SVG_RE.fullmatch(name)),
+            key=lambda name: [
+                (0, int(part)) if part.isdigit() else (1, part)
+                for part in re.split(r"(\d+)", name)
+            ],
+        )[:_MAX_KRITA_SVG_MEMBERS]
+        elements = [_MAX_KRITA_ELEMENTS]
+        blocks: list[list[str]] = []
+        for name in svg_names:
+            svg_root = _office_xml(bundle, name, budget)
+            if svg_root is None or _local_tag(svg_root.tag) != "svg":
+                continue
+            block = _krita_svg_lines(svg_root, elements)
+            if block:
+                blocks.append(block)
+        if not blocks:
+            return []
+        title, extra = _krita_head(bundle, names, budget)
+        if not title:
+            title = _krita_clean(image.get("name") or "")
+        head = ([title] if title else []) + [line for line in extra if line != title]
+        head = [line for line in head if line != blocks[0][0]]
+    lines: list[str] = []
+    total = 0
+
+    def add(line: str) -> bool:
+        nonlocal total
+        if len(lines) >= _MAX_KRITA_LINES:
+            return False
+        if total + len(line) > _MAX_KRITA_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        return True
+
+    for line in head:
+        if not add(line):
+            return lines
+    for index, block in enumerate(blocks):
+        if index and not add(""):
+            return lines
+        for line in block:
+            if not add(line):
+                return lines
+    return lines
+
+
+def _expand_krita(document: Path) -> list[tuple[str, str]]:
+    """展开 Krita 文档 → [(text, URL)]。
+
+    与 Scribus 同缓存口径
+    （ADR-957）：题名与文字形状抽
+    成单个纯文本 .txt 进
+    typetype-import-krita 缓存；
+    坏文件/没有文字形状回 []，调
+    用方按空包承接。只读本地文
+    件，不跟随图片外链。
+    """
+    if not document.name.lower().endswith(KRITA_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-krita")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Krita 文档", _krita_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -27984,6 +28198,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_scribus(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(KRITA_SUFFIXES):
+            # ADR-957：Krita 文档题名与文
+            # 字形状抽成单个文本进文本组
+            # （占原文件在队列中的位
+            # 置）；不存在的无从展开、不
+            # 按后缀照收（同 Scribus）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_krita(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

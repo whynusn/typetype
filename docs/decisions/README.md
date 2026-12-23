@@ -973,6 +973,7 @@
 | 954 | [HWPX 文档 .hwpx 导入](./954-hwpx-import.md) | 2026-12-23 | accepted |
 | 955 | [OpenOffice.org 1.x XML 家族导入](./955-legacy-ooo-import.md) | 2026-12-23 | accepted |
 | 956 | [Scribus 文档 .sla/.scd 导入](./956-scribus-import.md) | 2026-12-23 | accepted |
+| 957 | [Krita 文档 .kra/.krz 导入](./957-krita-import.md) | 2026-12-23 | accepted |
 
 ---
 
