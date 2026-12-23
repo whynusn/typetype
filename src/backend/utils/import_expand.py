@@ -1369,6 +1369,16 @@ CXL_SUFFIXES = (".cxl",)
 # 认，数值/颜色/坐标/viz 不进正
 # 文。只认专用扩展名 .gexf。
 GEXF_SUFFIXES = (".gexf",)
+# XGMML 图后缀（ADR-967）：.xgmml
+# 是 Cytoscape 的图交换 XML 形
+# （根 graph 带 @label/@directed，
+# node/edge 靠 id 互指，文字在
+# @label 与 att 属性）。判定一律
+# name.lower().endswith；根不是
+# graph、没有节点/边文字不认，
+# 数值/图形不进正文。只认专用
+# 扩展名 .xgmml。
+XGMML_SUFFIXES = (".xgmml",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2022,6 +2032,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 顶层口径展开，抽出的正
                 # 文占原文件位置。
                 for member_kind, member_url in _expand_gexf(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(XGMML_SUFFIXES):
+                # ADR-967：夹内 XGMML 图
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_xgmml(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -29627,6 +29644,193 @@ def _expand_gexf(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "GEXF 图", _gexf_lines(document))
 
 
+# ---- XGMML 图展开（ADR-967） ----
+_MAX_XGMML_LINES = 100_000
+_MAX_XGMML_TEXT_CHARS = 16_000_000
+_XGMML_LABEL_NAMES = frozenset({"label", "name", "title", "text"})
+
+
+def _xgmml_atts(element: ElementTree.Element) -> list[tuple[str, str]]:
+    """元素 att 子项 → [(属性名, 文本值)]，只认文本型。
+
+    att 的 @type 缺省按 string；
+    list 型取其 string 子项以顿号
+    连；嵌套命名 att（子属性）同
+    走。数值/布尔型与无值 att
+    （如 networkMetadata 的 RDF
+    容器）不进正文。
+    """
+    rows: list[tuple[str, str]] = []
+
+    def walk(parent: ElementTree.Element) -> None:
+        for att in parent:
+            if _local_tag(att.tag).lower() != "att":
+                continue
+            name = _docbook_clean(att.get("name") or "")
+            att_type = (att.get("type") or "string").strip().lower()
+            if att_type == "list":
+                values = [
+                    _docbook_clean(child.get("value") or "")
+                    for child in att
+                    if _local_tag(child.tag).lower() == "att"
+                    and (child.get("type") or "string").strip().lower() == "string"
+                ]
+                value = "、".join(v for v in values if v)
+                if name and value:
+                    rows.append((name, value))
+                continue
+            if att_type == "string":
+                value = _docbook_clean(att.get("value") or "")
+                if name and value:
+                    rows.append((name, value))
+            walk(att)
+
+    walk(element)
+    return rows
+
+
+def _xgmml_lines(document: Path) -> list[str]:
+    """一份 XGMML 图 → 图题与节点/边标签行（坏文件回空）。
+
+    .xgmml 是 Cytoscape 图交换
+    XML：根 graph 带 @label 与
+    @directed，node/edge 靠 id 互
+    指，文字在 @label 与 att 属
+    性。图题与图级文本 att 居
+    首、节点标签逐行（子图 graph
+    同走，@label 缺失退名为
+    label/name/title/text 的文本
+    att 且不重复出行）、边按
+    @directed 拼关系行（有向箭
+    头、无向横线，边标签缀后；
+    端点无标签时只出边标签），
+    文本型 att 作「名：值」行随
+    节点/边。数值/布尔型 att、
+    graphics 坐标颜色、RDF 元数
+    据容器不进正文。文件封顶
+    64MiB、带 ENTITY 拒绝（同大
+    纲口径）；行/字数封顶同
+    GEXF。没有节点与边文字不
+    认，同文不去重。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None or _local_tag(root.tag).lower() != "graph":
+        return []
+
+    def node_label(element: ElementTree.Element) -> str:
+        label = _docbook_clean(element.get("label") or "")
+        if label:
+            return label
+        for name, value in _xgmml_atts(element):
+            if name.lower() in _XGMML_LABEL_NAMES:
+                return value
+        return ""
+
+    node_labels: dict[str, str] = {}
+    for element in root.iter():
+        if _local_tag(element.tag).lower() != "node":
+            continue
+        node_id = element.get("id") or ""
+        label = node_label(element)
+        if node_id and label and node_id not in node_labels:
+            node_labels[node_id] = label
+
+    lines: list[str] = []
+    total = 0
+    has_body = False
+
+    def add(line: str, *, body: bool) -> bool:
+        nonlocal total, has_body
+        if not line:
+            return True
+        if len(lines) >= _MAX_XGMML_LINES or total + len(line) > _MAX_XGMML_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        has_body = has_body or body
+        return True
+
+    def add_atts(element: ElementTree.Element, skip: tuple[str, str] | None) -> bool:
+        for name, value in _xgmml_atts(element):
+            if skip is not None and (name.lower(), value) == skip:
+                skip = None
+                continue
+            if not add(f"{name}：{value}", body=True):
+                return False
+        return True
+
+    def walk_graph(graph: ElementTree.Element, *, top: bool) -> bool:
+        directed = (graph.get("directed") or "").strip().lower() in ("1", "true")
+        if not add(_docbook_clean(graph.get("label") or ""), body=False):
+            return False
+        for name, value in _xgmml_atts(graph):
+            if not add(f"{name}：{value}", body=not top):
+                return False
+        for element in graph:
+            tag = _local_tag(element.tag).lower()
+            if tag == "node":
+                label = node_label(element)
+                if label and not add(label, body=True):
+                    return False
+                skip = None
+                if label and not _docbook_clean(element.get("label") or ""):
+                    for name, value in _xgmml_atts(element):
+                        if name.lower() in _XGMML_LABEL_NAMES and value == label:
+                            skip = (name.lower(), value)
+                            break
+                if not add_atts(element, skip):
+                    return False
+                for child in element:
+                    if _local_tag(child.tag).lower() == "graph" and not walk_graph(
+                        child, top=False
+                    ):
+                        return False
+            elif tag == "edge":
+                label = _docbook_clean(element.get("label") or "")
+                source = node_labels.get(element.get("source") or "", "")
+                target = node_labels.get(element.get("target") or "", "")
+                if source and target:
+                    relation = f"{source}{' → ' if directed else ' — '}{target}"
+                    if label:
+                        relation = f"{relation}：{label}"
+                    if not add(relation, body=True):
+                        return False
+                elif label and not add(label, body=True):
+                    return False
+                if not add_atts(element, None):
+                    return False
+        return True
+
+    walk_graph(root, top=True)
+    return lines if has_body else []
+
+
+def _expand_xgmml(document: Path) -> list[tuple[str, str]]:
+    """展开 XGMML 图 → [(text, URL)]。
+
+    与 GEXF 同缓存口径
+    （ADR-967）：节点与边抽成单
+    个纯文本 .txt 进
+    typetype-import-xgmml 缓存；
+    坏文件/没有节点与边文字回
+    []，调用方按空包承接。只读
+    本地文件。
+    """
+    if not document.name.lower().endswith(XGMML_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-xgmml")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "XGMML 图", _xgmml_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -30524,6 +30728,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_gexf(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(XGMML_SUFFIXES):
+            # ADR-967：XGMML 图节点与
+            # 边抽成单个文本进文本组
+            # （占原文件在队列中的位
+            # 置）；不存在的无从展开、
+            # 不按后缀照收（同 GEXF）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_xgmml(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
