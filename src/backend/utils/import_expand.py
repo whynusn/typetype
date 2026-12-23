@@ -1389,6 +1389,17 @@ XGMML_SUFFIXES = (".xgmml",)
 # 不认，id 本身不进正文。只认
 # 专用扩展名 .tgf。
 TGF_SUFFIXES = (".tgf",)
+# Graphviz 图后缀（ADR-969）：.gv
+# 是 DOT 语言图（digraph/graph
+# 语句块，节点/边文字在 label
+# 属性、无 label 时节点名本身即
+# 显示文字）。判定一律
+# name.lower().endswith；没有节
+# 点、没有节点/边/图题文字不
+# 认。只认专用扩展名 .gv——
+# .dot 已是旧版 Word 模板
+# （ADR-893），不抢。
+GV_SUFFIXES = (".gv",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2056,6 +2067,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 顶层口径展开，抽出的正
                 # 文占原文件位置。
                 for member_kind, member_url in _expand_tgf(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(GV_SUFFIXES):
+                # ADR-969：夹内 Graphviz
+                # 图同顶层口径展开，抽出
+                # 的正文占原文件位置。
+                for member_kind, member_url in _expand_gv(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -29969,6 +29987,395 @@ def _expand_tgf(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "TGF 图", _tgf_lines(document))
 
 
+# ---- Graphviz 图展开（ADR-969） ----
+_MAX_GV_LINES = 100_000
+_MAX_GV_TEXT_CHARS = 16_000_000
+_MAX_GV_TOKENS = 1_000_000
+_MAX_GV_DEPTH = 64
+_GV_KEYWORDS = {"node", "edge", "graph", "digraph", "subgraph", "strict"}
+
+
+class _GvError(Exception):
+    """DOT 形不符：整份不认。"""
+
+
+def _gv_tokens(text: str) -> list[tuple[str, str, bool]]:
+    """DOT 分词：(kind, value, quoted)。
+
+    kind 是 id/html 或符号本身；
+    注释（//、/* */、# 行）跳过，
+    引号串的转义在此还原（换行
+    类转义变空格、未知转义保留
+    原样待标签清洗），HTML 串按
+    尖括号配平整段取。形不符抛
+    _GvError，词数封顶防巨型文
+    件冻结同步判定。
+    """
+    tokens: list[tuple[str, str, bool]] = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch.isspace():
+            i += 1
+            continue
+        if text.startswith("//", i) or ch == "#":
+            end = text.find("\n", i)
+            i = n if end < 0 else end + 1
+            continue
+        if text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            if end < 0:
+                raise _GvError
+            i = end + 2
+            continue
+        if text.startswith("->", i) or text.startswith("--", i):
+            tokens.append((text[i : i + 2], text[i : i + 2], False))
+            i += 2
+        elif ch in "{}[]=;,:":
+            tokens.append((ch, ch, False))
+            i += 1
+        elif ch == '"':
+            i += 1
+            chars: list[str] = []
+            while True:
+                if i >= n:
+                    raise _GvError
+                if text[i] == '"':
+                    i += 1
+                    break
+                if text[i] == "\\" and i + 1 < n:
+                    nxt = text[i + 1]
+                    if nxt in "nlr":
+                        chars.append(" ")
+                    elif nxt == "\n":
+                        pass
+                    elif nxt in '"\\':
+                        chars.append(nxt)
+                    else:
+                        chars.append("\\" + nxt)
+                    i += 2
+                    continue
+                chars.append(text[i])
+                i += 1
+            tokens.append(("id", "".join(chars), True))
+        elif ch == "<":
+            depth = 0
+            quote = ""
+            start = i
+            while i < n:
+                c = text[i]
+                if quote:
+                    if c == quote:
+                        quote = ""
+                elif c in "\"'":
+                    quote = c
+                elif c == "<":
+                    depth += 1
+                elif c == ">":
+                    depth -= 1
+                    if depth == 0:
+                        i += 1
+                        break
+                i += 1
+            if depth != 0:
+                raise _GvError
+            tokens.append(("html", text[start:i], False))
+        elif ch.isalpha() or ch == "_":
+            start = i
+            while i < n and (text[i].isalnum() or text[i] == "_"):
+                i += 1
+            tokens.append(("id", text[start:i], False))
+        elif ch.isdigit() or (
+            ch in "-." and i + 1 < n and (text[i + 1].isdigit() or text[i + 1] == ".")
+        ):
+            start = i
+            if text[i] == "-":
+                i += 1
+            seen_dot = False
+            while i < n and (text[i].isdigit() or (text[i] == "." and not seen_dot)):
+                seen_dot = seen_dot or text[i] == "."
+                i += 1
+            tokens.append(("id", text[start:i], False))
+        else:
+            raise _GvError
+        if len(tokens) > _MAX_GV_TOKENS:
+            raise _GvError
+    return tokens
+
+
+def _gv_label(value: str, is_html: bool) -> str:
+    """DOT 标签清洗：HTML 剥标签、占位转义去掉后压空白。"""
+    if is_html:
+        inner = value[1:-1] if len(value) >= 2 else value
+        inner = re.sub(r"(?i)<br\s*/?>", " ", inner)
+        inner = re.sub(r"<[^>]*>", "", inner)
+        return _docbook_clean(_html_unescape(inner))
+    cleaned = re.sub(r"\\[NGTHE]", " ", value)
+    return _docbook_clean(cleaned)
+
+
+def _gv_attr_text(attrs: dict[str, tuple[str, bool]]) -> str | None:
+    """属性表 → label/xlabel 文字（都没有回 None 与空标签区分）。"""
+    parts = [_gv_label(*attrs[key]) for key in ("label", "xlabel") if key in attrs]
+    parts = [part for part in parts if part]
+    if not parts and "label" not in attrs and "xlabel" not in attrs:
+        return None
+    return " ".join(parts)
+
+
+def _gv_lines(document: Path) -> list[str]:
+    """一份 Graphviz 图 → 图题/节点/边标签行（坏文件回空）。
+
+    .gv 是 DOT 语言纯文本图：
+    [strict] graph/digraph [名]
+    { 语句 }，节点/边文字在
+    label（及 xlabel）属性，无
+    label 时节点名本身即显示文
+    字（与 TGF 的 id 不同）；图
+    题与子图题居首，节点按首现
+    序逐行（重定义取末个
+    label），边按 ->/-- 拼关系
+    行（箭头/横线，边标签缀
+    后，链式边逐段、子图端点展
+    开为其节点集）；node/edge
+    默认属性按 DOT 口径只影响其
+    后新建对象，端口不进正文，
+    注释跳过。编码走本地文本单
+    点（BOM/UTF-8/GB18030）；
+    文件封顶 64MiB，词/行/字数
+    封顶。形不符、没有节点、没
+    有图题与节点边文字不认，同
+    文不去重。
+    """
+    try:
+        text = decode_local_text(read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES))
+        tokens = _gv_tokens(text)
+    except (OSError, UnicodeDecodeError, ValueError, _GvError):
+        return []
+    pos = 0
+    titles: list[str] = []
+    node_labels: dict[str, str] = {}
+    edges: list[tuple[str, str, str, str]] = []
+    defaults: dict[str, str | None] = {"node": None, "edge": None}
+
+    def peek() -> tuple[str, str, bool]:
+        if pos >= len(tokens):
+            raise _GvError
+        return tokens[pos]
+
+    def take() -> tuple[str, str, bool]:
+        nonlocal pos
+        token = peek()
+        pos += 1
+        return token
+
+    def is_keyword(token: tuple[str, str, bool], *words: str) -> bool:
+        return token[0] == "id" and not token[2] and token[1].lower() in words
+
+    def ensure_node(node_id: str, label: str | None = None) -> None:
+        if node_id not in node_labels:
+            if label is not None:
+                node_labels[node_id] = label
+            elif defaults["node"] is not None:
+                node_labels[node_id] = defaults["node"] or ""
+            else:
+                node_labels[node_id] = _gv_label(node_id, False)
+        elif label is not None:
+            node_labels[node_id] = label
+
+    def parse_attrs() -> dict[str, tuple[str, bool]]:
+        attrs: dict[str, tuple[str, bool]] = {}
+        while pos < len(tokens) and tokens[pos][0] == "[":
+            take()
+            while True:
+                if pos < len(tokens) and tokens[pos][0] == "]":
+                    take()
+                    break
+                key = take()
+                if key[0] != "id" or take()[0] != "=":
+                    raise _GvError
+                value = take()
+                if value[0] not in ("id", "html"):
+                    raise _GvError
+                attrs[key[1].lower()] = (value[1], value[0] == "html")
+                if pos < len(tokens) and tokens[pos][0] in (";", ","):
+                    take()
+        return attrs
+
+    def parse_node_id() -> str:
+        token = take()
+        if token[0] != "id" or is_keyword(token, *_GV_KEYWORDS):
+            raise _GvError
+        node_id = token[1]
+        while pos < len(tokens) and tokens[pos][0] == ":":
+            take()
+            port = take()
+            if port[0] != "id":
+                raise _GvError
+        return node_id
+
+    def parse_operand(depth: int) -> list[str]:
+        token = peek()
+        if token[0] == "{" or is_keyword(token, "subgraph"):
+            return parse_subgraph(depth)
+        node_id = parse_node_id()
+        ensure_node(node_id)
+        return [node_id]
+
+    def parse_subgraph(depth: int) -> list[str]:
+        if depth > _MAX_GV_DEPTH:
+            raise _GvError
+        if is_keyword(peek(), "subgraph"):
+            take()
+            if pos < len(tokens) and tokens[pos][0] == "id":
+                take()
+            if pos >= len(tokens) or tokens[pos][0] != "{":
+                return []
+        take()
+        nodes = parse_stmt_list(depth + 1)
+        if take()[0] != "}":
+            raise _GvError
+        return nodes
+
+    def parse_stmt(depth: int) -> list[str]:
+        token = peek()
+        if token[0] == "{" or is_keyword(token, "subgraph"):
+            nodes = parse_subgraph(depth)
+            if pos < len(tokens) and tokens[pos][0] in ("->", "--"):
+                return parse_edge_rest(nodes, depth)
+            return nodes
+        if is_keyword(token, "graph", "node", "edge"):
+            kind = token[1].lower()
+            take()
+            attrs = parse_attrs()
+            label = _gv_attr_text(attrs)
+            if kind == "graph":
+                if label:
+                    titles.append(label)
+            elif label is not None:
+                defaults[kind] = label
+            return []
+        if token[0] == "id" and pos + 1 < len(tokens) and tokens[pos + 1][0] == "=":
+            key = take()[1].lower()
+            take()
+            value = take()
+            if value[0] not in ("id", "html"):
+                raise _GvError
+            if key in ("label", "xlabel"):
+                label = _gv_label(value[1], value[0] == "html")
+                if label:
+                    titles.append(label)
+            return []
+        node_id = parse_node_id()
+        if pos < len(tokens) and tokens[pos][0] in ("->", "--"):
+            ensure_node(node_id)
+            return parse_edge_rest([node_id], depth)
+        attrs = parse_attrs()
+        ensure_node(node_id, _gv_attr_text(attrs))
+        return [node_id]
+
+    def parse_edge_rest(first: list[str], depth: int) -> list[str]:
+        operands = [first]
+        ops: list[str] = []
+        while pos < len(tokens) and tokens[pos][0] in ("->", "--"):
+            ops.append(take()[0])
+            operands.append(parse_operand(depth))
+        attrs = parse_attrs()
+        label = _gv_attr_text(attrs)
+        if label is None:
+            label = defaults["edge"] or ""
+        for index, op in enumerate(ops):
+            sources = operands[index] or [""]
+            targets = operands[index + 1] or [""]
+            for source in sources:
+                for target in targets:
+                    if len(edges) < _MAX_GV_LINES:
+                        edges.append((source, target, label, op))
+        return [node for operand in operands for node in operand]
+
+    def parse_stmt_list(depth: int) -> list[str]:
+        nodes: list[str] = []
+        while pos < len(tokens) and tokens[pos][0] != "}":
+            if tokens[pos][0] == ";":
+                take()
+                continue
+            nodes.extend(parse_stmt(depth))
+            if pos < len(tokens) and tokens[pos][0] == ";":
+                take()
+        return nodes
+
+    try:
+        if is_keyword(peek(), "strict"):
+            take()
+        if not is_keyword(peek(), "graph", "digraph"):
+            return []
+        take()
+        if pos < len(tokens) and tokens[pos][0] == "id":
+            take()
+        if take()[0] != "{":
+            return []
+        parse_stmt_list(0)
+        if take()[0] != "}" or pos != len(tokens):
+            return []
+    except _GvError:
+        return []
+    if not node_labels:
+        return []
+    lines: list[str] = []
+    total = 0
+
+    def add(line: str) -> bool:
+        nonlocal total
+        if not line:
+            return True
+        if len(lines) >= _MAX_GV_LINES or total + len(line) > _MAX_GV_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        return True
+
+    for title in titles:
+        if not add(title):
+            return lines
+    for label in node_labels.values():
+        if not add(label):
+            return lines
+    for source_id, target_id, label, op in edges:
+        source = node_labels.get(source_id, "")
+        target = node_labels.get(target_id, "")
+        if source and target:
+            arrow = "→" if op == "->" else "—"
+            relation = f"{source} {arrow} {target}"
+            if label:
+                relation = f"{relation}：{label}"
+            if not add(relation):
+                return lines
+        elif label and not add(label):
+            return lines
+    return lines
+
+
+def _expand_gv(document: Path) -> list[tuple[str, str]]:
+    """展开 Graphviz 图 → [(text, URL)]。
+
+    与 TGF 同缓存口径
+    （ADR-969）：图题与节点边抽
+    成单个纯文本 .txt 进
+    typetype-import-gv 缓存；坏
+    文件/没有文字回 []，调用方
+    按空包承接。只读本地文件。
+    """
+    if not document.name.lower().endswith(GV_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-gv")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Graphviz 图", _gv_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -30888,6 +31295,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_tgf(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(GV_SUFFIXES):
+            # ADR-969：Graphviz 图节
+            # 点与边抽成单个文本进文
+            # 本组（占原文件在队列中
+            # 的位置）；不存在的无从
+            # 展开、不按后缀照收（同
+            # TGF）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_gv(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
