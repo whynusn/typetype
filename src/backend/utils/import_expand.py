@@ -1146,6 +1146,17 @@ GEDCOM_SUFFIXES = (".ged",)
 # 构化口径（ADR-926），只认专用扩
 # 展名。
 GEOJSON_SUFFIXES = (".geojson", ".topojson")
+# OSM 地图数据后缀（ADR-950）：
+# .osm 是 OpenStreetMap 地图数
+# 据交换格式（node/way/relation
+# 以 tag 键值对载地名与说明），
+# XML 解析零依赖抽纯文本。判定
+# 一律 name.lower().endswith；
+# 根不是 osm/osmChange 不认，坐
+# 标/引用/分类代码/编辑元数据
+# 不进正文。.xml 已走结构化口径
+# （ADR-926），只认专用扩展名。
+OSM_SUFFIXES = (".osm",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1687,6 +1698,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 数据同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_geojson(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(OSM_SUFFIXES):
+                # ADR-950：夹内 OSM 地图数据
+                # 同顶层口径展开，抽出的正文
+                # 占原文件位置。
+                for member_kind, member_url in _expand_osm(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -25243,6 +25261,249 @@ def _expand_geojson(document: Path) -> list[tuple[str, str]]:
     )
 
 
+# ---- OSM 地图数据展开（ADR-950） ----
+# .osm 是 OpenStreetMap 地图数据
+# 交换格式（node/way/relation 三类
+# 要素以 tag 键值对载地名与说明、
+# lat/lon 与 nd/member 载几何引用，
+# JOSM/iD/Overpass 都导出），地名
+# 与说明正是跟打素材。坐标/引用/
+# 分类代码/编辑元数据不进正文，名
+# 称/说明/人读标签抽成行；只有坐
+# 标与分类代码没有名称说明不认
+# （同 GeoJSON）。XML 解析走大纲
+# XML 单点（ENTITY 拒绝、GBK 编
+# 码声明回落）。只读本地文件、不
+# 联网（零服务器铁律）。
+_MAX_OSM_LINES = 100_000
+_MAX_OSM_TEXT_CHARS = 16_000_000
+_MAX_OSM_SCAN_BYTES = 64 * 1024 * 1024
+_MAX_OSM_SCAN_ELEMENTS = 400_000
+_OSM_ELEMENT_TAGS = frozenset({"node", "way", "relation"})
+_OSM_NAME_KEYS = frozenset(
+    {
+        "official_name",
+        "alt_name",
+        "short_name",
+        "loc_name",
+        "old_name",
+        "int_name",
+        "nat_name",
+        "reg_name",
+    }
+)
+_OSM_DESC_KEYS = frozenset({"note", "inscription", "comment"})
+# 人读标签键：值是给人看的名称类文
+# 字（单英文词也算），不按分类代码
+# 丢弃口径处理。
+_OSM_HUMAN_KEYS = frozenset(
+    {
+        "operator",
+        "brand",
+        "cuisine",
+        "religion",
+        "denomination",
+        "artist_name",
+        "architect",
+        "manufacturer",
+        "network",
+        "from",
+        "to",
+        "via",
+        "destination",
+    }
+)
+# 机器/编辑元数据键前缀：来源、引
+# 用编码、外链与核查标记不是地名说
+# 明，整键跳过。
+_OSM_SKIP_PREFIXES = (
+    "source",
+    "created_by",
+    "import",
+    "ref",
+    "wikidata",
+    "wikipedia",
+    "website",
+    "url",
+    "contact:",
+    "phone",
+    "email",
+    "image",
+    "mapillary",
+    "check_date",
+    "survey",
+    "fixme",
+    "todo",
+    "opening_hours",
+    "addr:postcode",
+    "addr:country",
+)
+
+
+def _osm_clean_lines(raw: str) -> list[str]:
+    """说明文字 → 清洗行（HTML 说明走网页抽取器）。"""
+    return [
+        cleaned
+        for cleaned in (_docbook_clean(line) for line in _geo_desc_lines(raw))
+        if cleaned
+    ]
+
+
+def _osm_has_cjk(value: str) -> bool:
+    """值是否含汉字/假名/谚文（人读文字而非分类代码）。"""
+    return any(
+        "\u3400" <= char <= "\u9fff"
+        or "\uf900" <= char <= "\ufaff"
+        or "\u3040" <= char <= "\u30ff"
+        or "\uac00" <= char <= "\ud7af"
+        for char in value
+    )
+
+
+def _osm_element_lines(elem: ElementTree.Element, budget: list[int]) -> list[str]:
+    """一个 node/way/relation → 名称/说明/人读标签行。
+
+    name 先行、其余名称键（official_
+    name/name:zh 等）随后、说明键
+    （description/note/inscription）
+    再后、其余人读标签按文档序写
+    「键：值」；同一要素内同名不重
+    复。分类代码值（amenity=cafe
+    一类单英文词）、数值/纯 URL/UUID
+    值、机器元数据键与敏感键不进正
+    文；含汉字的值与人读键的值进。
+    """
+    names: list[str] = []
+    other_names: list[str] = []
+    descs: list[str] = []
+    others: list[str] = []
+    seen: set[str] = set()
+    for child in elem:
+        if budget[0] <= 0:
+            break
+        budget[0] -= 1
+        if _local_tag(child.tag) != "tag":
+            continue
+        key = (child.get("k") or "").strip()
+        raw = child.get("v") or ""
+        if not key or not raw.strip():
+            continue
+        lowered = key.lower()
+        if lowered.startswith(_OSM_SKIP_PREFIXES) or _structured_skip_key(key):
+            continue
+        if lowered == "name":
+            cleaned = _docbook_clean(raw)
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                names.append(cleaned)
+            continue
+        if lowered in _OSM_NAME_KEYS or lowered.startswith("name:"):
+            cleaned = _docbook_clean(raw)
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                other_names.append(cleaned)
+            continue
+        if lowered == "description" or lowered.startswith("description:"):
+            for line in _osm_clean_lines(raw):
+                if line not in seen:
+                    seen.add(line)
+                    descs.append(line)
+            continue
+        if lowered in _OSM_DESC_KEYS:
+            for line in _osm_clean_lines(raw):
+                if line not in seen:
+                    seen.add(line)
+                    descs.append(line)
+            continue
+        cleaned = _docbook_clean(raw)
+        if not cleaned:
+            continue
+        if _DATABASE_URL_RE.match(cleaned) or _DATABASE_UUID_RE.match(cleaned):
+            continue
+        human = (
+            lowered in _OSM_HUMAN_KEYS
+            or lowered.startswith("addr:")
+            or _osm_has_cjk(cleaned)
+            or (" " in cleaned and any(char.isalpha() for char in cleaned))
+        )
+        if not human:
+            continue
+        line = f"{key}：{cleaned}"
+        if line not in seen:
+            seen.add(line)
+            others.append(line)
+    return names + other_names + descs + others
+
+
+def _osm_lines(document: Path) -> list[str]:
+    """一份 OSM → 地名说明行（坏文件回空）。
+
+    只认 osm/osmChange 根（改扩展名
+    的 XML 不冒充）；osmChange 只取
+    create/modify，delete 与
+    visible=false/action=delete 要
+    素不进。bounds/note/changeset
+    是范围与编辑元数据，不进正文。
+    要素按文档序，行/字数/扫描全封
+    顶，大数据只取前部。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_OSM_SCAN_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None or _local_tag(root.tag) not in ("osm", "osmChange"):
+        return []
+    budget = [_MAX_OSM_SCAN_ELEMENTS]
+    lines: list[str] = []
+    total = 0
+    # 迭代前序遍历（文档序）：delete
+    # 子树整棵跳过，其余容器下钻找要
+    # 素，要素本身不下钻（nd/member
+    # 只是引用）。
+    stack: list[ElementTree.Element] = list(reversed(list(root)))
+    while stack and budget[0] > 0:
+        elem = stack.pop()
+        budget[0] -= 1
+        tag = _local_tag(elem.tag)
+        if tag == "delete":
+            continue
+        if tag in _OSM_ELEMENT_TAGS:
+            if elem.get("visible") == "false" or elem.get("action") == "delete":
+                continue
+            for line in _osm_element_lines(elem, budget):
+                if len(lines) >= _MAX_OSM_LINES:
+                    return lines
+                if total + len(line) > _MAX_OSM_TEXT_CHARS:
+                    return lines
+                lines.append(line)
+                total += len(line)
+            continue
+        stack.extend(reversed(list(elem)))
+    return lines
+
+
+def _expand_osm(document: Path) -> list[tuple[str, str]]:
+    """展开 OSM 地图数据 → [(text, URL)]。
+
+    与 GeoJSON 同缓存口径（ADR-950）：
+    地名与说明抽成单个纯文本 .txt 进
+    typetype-import-osm 缓存；坏文
+    件/只有坐标分类没有名称说明回
+    []，调用方按空包承接。只读本地
+    文件。
+    """
+    if not document.name.lower().endswith(OSM_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-osm")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "OSM 地图数据", _osm_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -25956,6 +26217,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_geojson(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(OSM_SUFFIXES):
+            # ADR-950：OSM 地图数据地名说
+            # 明抽成单个文本进文本组（占
+            # 原文件在队列中的位置）；不
+            # 存在的无从展开、不按后缀照
+            # 收（同 GeoJSON）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_osm(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
