@@ -1181,6 +1181,20 @@ GML_SUFFIXES = (".gml",)
 # 值/日期/逻辑/备注指针/机器
 # id 不进正文。只认专用扩展名。
 DBF_SUFFIXES = (".dbf",)
+# TCX 运动记录后缀（ADR-953）：
+# .tcx 是 Garmin Training Center
+# 运动记录交换格式（Activity 的
+# Notes、Course 的 Name/Notes 与
+# CoursePoint、Workout 的 Name/
+# Step 载活动名与备注），XML 解析
+# 零依赖抽纯文本。判定一律
+# name.lower().endswith；根不是
+# TrainingCenterDatabase 不认，
+# 轨迹点数值/设备与作者元数据/
+# 厂商扩展不进正文。.xml 已走结
+# 构化口径（ADR-926），只认专用
+# 扩展名。
+TCX_SUFFIXES = (".tcx",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1743,6 +1757,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 顶层口径展开，抽出的正文占
                 # 原文件位置。
                 for member_kind, member_url in _expand_dbf(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(TCX_SUFFIXES):
+                # ADR-953：夹内 TCX 运动记录
+                # 同顶层口径展开，抽出的正文
+                # 占原文件位置。
+                for member_kind, member_url in _expand_tcx(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -26391,6 +26412,231 @@ def _expand_dbf(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "DBF 属性表", _dbf_lines(document))
 
 
+# ---- TCX 运动记录展开（ADR-953） ----
+# .tcx 是 Garmin Training Center
+# 运动记录交换格式（Garmin/Strava/
+# 佳明手表与运动应用都导出）：活
+# 动备注、课程名称与航点、训练课
+# 程步骤名正是跟打素材。轨迹点数
+# 值（坐标/心率/配速）、运动分类
+# 代码（Sport/PointType/Intensity
+# 等枚举）、设备与作者元数据
+# （Creator/Author）、厂商扩展
+# （Extensions）不进正文；名称备
+# 注抽成行。只有轨迹数值或只有设
+# 备作者元数据不认（同 DBF）。只
+# 读本地文件、不联网（零服务器铁
+# 律），备注里的外链不跟随。
+_MAX_TCX_LINES = 100_000
+_MAX_TCX_TEXT_CHARS = 16_000_000
+_MAX_TCX_SCAN_BYTES = 64 * 1024 * 1024
+_MAX_TCX_SCAN_ELEMENTS = 400_000
+
+
+def _tcx_child_text(elem: ElementTree.Element, tag: str) -> str:
+    """直属子元素文字（同名取首个），无则空串。"""
+    for child in elem:
+        if _local_tag(child.tag) == tag:
+            return "".join(child.itertext())
+    return ""
+
+
+def _tcx_name_line(elem: ElementTree.Element) -> str:
+    return " ".join(_tcx_child_text(elem, "Name").split())
+
+
+def _tcx_notes_lines(elem: ElementTree.Element) -> list[str]:
+    return _geo_desc_lines(_tcx_child_text(elem, "Notes"))
+
+
+def _tcx_dedupe(block: list[str]) -> list[str]:
+    """同块内重复行只留首个（Lap 备注复述活动备注）。"""
+    seen: set[str] = set()
+    out: list[str] = []
+    for line in block:
+        if line not in seen:
+            seen.add(line)
+            out.append(line)
+    return out
+
+
+def _tcx_activity_block(elem: ElementTree.Element) -> list[str]:
+    """一个 Activity → 名称/备注/Lap 备注行。
+
+    标准 Activity 无 Name（部分导出
+    器自加，照收）；Sport 分类代码、
+    Id 时间、Creator 设备、Track 轨
+    迹点数值、Extensions 不进。
+    """
+    block: list[str] = []
+    name = _tcx_name_line(elem)
+    if name:
+        block.append(name)
+    block.extend(_tcx_notes_lines(elem))
+    for child in elem:
+        if _local_tag(child.tag) == "Lap":
+            block.extend(_tcx_notes_lines(child))
+    return _tcx_dedupe(block)
+
+
+def _tcx_course_blocks(elem: ElementTree.Element) -> list[list[str]]:
+    """一个 Course → 课程块 + 各 CoursePoint 块。
+
+    课程 Name/Notes 先行，航点
+    Name/Notes 逐个成块；PointType
+    分类代码、位置时间、Creator、
+    Track 轨迹点、Extensions 不进。
+    """
+    blocks: list[list[str]] = []
+    block: list[str] = []
+    name = _tcx_name_line(elem)
+    if name:
+        block.append(name)
+    block.extend(_tcx_notes_lines(elem))
+    if block:
+        blocks.append(_tcx_dedupe(block))
+    for child in elem:
+        if _local_tag(child.tag) != "CoursePoint":
+            continue
+        point: list[str] = []
+        point_name = _tcx_name_line(child)
+        if point_name:
+            point.append(point_name)
+        point.extend(_tcx_notes_lines(child))
+        if point:
+            blocks.append(_tcx_dedupe(point))
+    return blocks
+
+
+def _tcx_step_names(elem: ElementTree.Element, budget: list[int]) -> list[str]:
+    """Workout 步骤名（嵌套 Child/Repeat 步骤按文档序）。"""
+    names: list[str] = []
+    for child in elem:
+        if budget[0] <= 0:
+            break
+        budget[0] -= 1
+        tag = _local_tag(child.tag)
+        if tag in {"Extensions", "Creator"}:
+            continue
+        if tag == "Step":
+            name = _tcx_name_line(child)
+            if name:
+                names.append(name)
+        names.extend(_tcx_step_names(child, budget))
+    return names
+
+
+def _tcx_workout_block(elem: ElementTree.Element, budget: list[int]) -> list[str]:
+    """一个 Workout → 名称/备注/步骤名行。
+
+    Sport 分类代码、ScheduledOn 日
+    期、Creator 设备、步骤时长目标
+    数值、Extensions 不进；步骤名
+    重复照留（间歇课同名步骤是课
+    程结构本身）。
+    """
+    block: list[str] = []
+    name = _tcx_name_line(elem)
+    if name:
+        block.append(name)
+    block.extend(_tcx_notes_lines(elem))
+    block.extend(_tcx_step_names(elem, budget))
+    return block
+
+
+def _tcx_collect(
+    elem: ElementTree.Element, budget: list[int], blocks: list[list[str]]
+) -> None:
+    """文档序收集 Activity/Course/Workout 块。
+
+    MultiSportSession 的嵌套活动照
+    收；Author/Extensions 整棵跳
+    过；已收实体不再向下找（其内
+    部 Lap/Step 不是独立实体）。扫
+    描元素封顶，大轨迹只取前部。
+    """
+    for child in elem:
+        if budget[0] <= 0:
+            return
+        budget[0] -= 1
+        tag = _local_tag(child.tag)
+        if tag in {"Author", "Extensions", "Creator"}:
+            continue
+        if tag == "Activity":
+            block = _tcx_activity_block(child)
+            if block:
+                blocks.append(block)
+            continue
+        if tag == "Course":
+            blocks.extend(_tcx_course_blocks(child))
+            continue
+        if tag == "Workout":
+            block = _tcx_workout_block(child, budget)
+            if block:
+                blocks.append(block)
+            continue
+        _tcx_collect(child, budget, blocks)
+
+
+def _tcx_lines(document: Path) -> list[str]:
+    """一份 TCX → 名称备注行（坏文件回空）。
+
+    只认 TrainingCenterDatabase 根
+    （后缀与内容形不符整份拒绝）；
+    活动/课程/训练按文档序，块间
+    空一行。只有轨迹数值、只有设
+    备作者元数据不认。行/字数/扫
+    描全封顶，大记录只取前部。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_TCX_SCAN_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None or _local_tag(root.tag) != "TrainingCenterDatabase":
+        return []
+    budget = [_MAX_TCX_SCAN_ELEMENTS]
+    blocks: list[list[str]] = []
+    _tcx_collect(root, budget, blocks)
+    lines: list[str] = []
+    total = 0
+    for block in blocks:
+        if lines:
+            if len(lines) >= _MAX_TCX_LINES:
+                return lines
+            lines.append("")
+            total += 1
+        for line in block:
+            if len(lines) >= _MAX_TCX_LINES:
+                return lines
+            if total + len(line) > _MAX_TCX_TEXT_CHARS:
+                return lines
+            lines.append(line)
+            total += len(line)
+    return lines
+
+
+def _expand_tcx(document: Path) -> list[tuple[str, str]]:
+    """展开 TCX 运动记录 → [(text, URL)]。
+
+    与 DBF 同缓存口径（ADR-953）：
+    名称与备注抽成单个纯文本 .txt
+    进 typetype-import-tcx 缓存；
+    坏文件/只有轨迹数值没有名称备
+    注回 []，调用方按空包承接。只
+    读本地文件，不跟随备注外链。
+    """
+    if not document.name.lower().endswith(TCX_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-tcx")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "TCX 运动记录", _tcx_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -27137,6 +27383,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_dbf(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(TCX_SUFFIXES):
+            # ADR-953：TCX 运动记录名称备
+            # 注抽成单个文本进文本组（占
+            # 原文件在队列中的位置）；不
+            # 存在的无从展开、不按后缀照
+            # 收（同 DBF）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_tcx(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

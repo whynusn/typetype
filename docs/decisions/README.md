@@ -969,6 +969,7 @@
 | 950 | [OSM 地图数据 .osm 导入](./950-osm-import.md) | 2026-12-23 | accepted |
 | 951 | [GML 地理标记 .gml 导入](./951-gml-import.md) | 2026-12-23 | accepted |
 | 952 | [DBF 属性表 .dbf 导入](./952-dbf-import.md) | 2026-12-23 | accepted |
+| 953 | [TCX 运动记录 .tcx 导入](./953-tcx-import.md) | 2026-12-23 | accepted |
 
 ---
 
