@@ -965,6 +965,7 @@
 | 946 | [AbiWord 文档 .abw/.zabw 导入](./946-abiword-import.md) | 2026-12-23 | accepted |
 | 947 | [GraphML 图 .graphml 导入](./947-graphml-import.md) | 2026-12-23 | accepted |
 | 948 | [GEDCOM 家谱 .ged 导入](./948-gedcom-import.md) | 2026-12-23 | accepted |
+| 949 | [GeoJSON/TopoJSON 地理数据 .geojson/.topojson 导入](./949-geojson-import.md) | 2026-12-23 | accepted |
 
 ---
 

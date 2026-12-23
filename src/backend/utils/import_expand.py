@@ -1133,6 +1133,19 @@ GRAPHML_SUFFIXES = (".graphml",)
 # 数据不进正文。只认专用扩展名
 # .ged。
 GEDCOM_SUFFIXES = (".ged",)
+# GeoJSON/TopoJSON 地理数据后缀
+# （ADR-949）：.geojson 是地理数据
+# 交换标准格式（FeatureCollection/
+# Feature 的 properties 载地名与
+# 说明），.topojson 是其拓扑压缩
+# 形（Topology 的 objects 图层），
+# 有界 JSON 解析零依赖抽纯文本。判
+# 定一律 name.lower().endswith；后
+# 缀与内容形不符不认，坐标/样式/
+# 机器 id 不进正文。.json 已走结
+# 构化口径（ADR-926），只认专用扩
+# 展名。
+GEOJSON_SUFFIXES = (".geojson", ".topojson")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1667,6 +1680,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的正文
                 # 占原文件位置。
                 for member_kind, member_url in _expand_gedcom(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(GEOJSON_SUFFIXES):
+                # ADR-949：夹内 GeoJSON 地理
+                # 数据同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_geojson(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -24862,6 +24882,367 @@ def _expand_gedcom(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "GEDCOM 家谱", _gedcom_lines(document))
 
 
+# ---- GeoJSON/TopoJSON 地理数据展开（ADR-949） ----
+# .geojson 是地理数据交换标准格式
+# （FeatureCollection/Feature 的
+# properties 载地名与说明、geometry
+# 载坐标，QGIS/地图平台/开放数据门
+# 户都导出），.topojson 是其拓扑压
+# 缩形（Topology 的 objects 里各图
+# 层 geometries 同样以 properties
+# 载名称）。坐标/样式/机器 id 不进
+# 正文，地名/说明/其余字符串属性抽
+# 成行；只有集合题名没有要素文字不
+# 认（同 GraphML）。JSON 解析走
+# bounded_json_loads 有界单点，编码
+# 走 decode_local_text（中文地名数
+# 据常见 GBK）。只读本地文件、不联
+# 网（零服务器铁律）。
+_MAX_GEOJSON_LINES = 100_000
+_MAX_GEOJSON_TEXT_CHARS = 16_000_000
+_MAX_GEOJSON_SCAN_BYTES = 64 * 1024 * 1024
+_MAX_GEOJSON_SCAN_OBJECTS = 400_000
+_GEOJSON_NAME_KEYS = ("name", "title", "label")
+_GEOJSON_DESC_KEYS = (
+    "description",
+    "desc",
+    "comment",
+    "notes",
+    "note",
+    "remark",
+    "remarks",
+    "address",
+)
+# simplestyle-spec 与常见样式键：颜色/
+# 图标/线宽是渲染指令，不是地名说明。
+_GEOJSON_STYLE_KEYS = frozenset(
+    {
+        "marker-color",
+        "marker-size",
+        "marker-symbol",
+        "stroke",
+        "stroke-width",
+        "stroke-opacity",
+        "fill",
+        "fill-opacity",
+        "color",
+        "colour",
+        "fillcolor",
+        "fill-color",
+        "icon",
+        "iconurl",
+        "icon-url",
+        "opacity",
+        "weight",
+        "radius",
+    }
+)
+_GEOJSON_GEOMETRY_TYPES = frozenset(
+    {
+        "Point",
+        "MultiPoint",
+        "LineString",
+        "MultiLineString",
+        "Polygon",
+        "MultiPolygon",
+        "GeometryCollection",
+    }
+)
+
+
+def _geojson_clean_lines(raw: str) -> list[str]:
+    """说明文字 → 清洗行（HTML 说明走网页抽取器）。"""
+    return [
+        cleaned
+        for cleaned in (_docbook_clean(line) for line in _geo_desc_lines(raw))
+        if cleaned
+    ]
+
+
+def _geojson_value_lines(
+    key: str, value: object, budget: list[int], depth: int = 0
+) -> list[str]:
+    """一个属性值 → 「名：值」行（嵌套有界展开）。
+
+    字符串作值（纯 URL/UUID 不进，同结构
+    化口径）；字符串列表顿号连；字典与
+    字典列表按「名.子名」展开；数值/布
+    尔/空值是量测与开关，不进正文。
+    """
+    if budget[0] <= 0 or depth > 8:
+        return []
+    budget[0] -= 1
+    if isinstance(value, str):
+        lines = _geojson_clean_lines(value)
+        if not lines:
+            return []
+        if len(lines) == 1 and (
+            _DATABASE_URL_RE.match(lines[0]) or _DATABASE_UUID_RE.match(lines[0])
+        ):
+            return []
+        return [f"{key}：{lines[0]}", *lines[1:]]
+    if isinstance(value, list):
+        items = [
+            _docbook_clean(item)
+            for item in value
+            if isinstance(item, str) and _docbook_clean(item)
+        ]
+        lines = [f"{key}：{'、'.join(items)}"] if items else []
+        for item in value:
+            if isinstance(item, (dict, list)):
+                lines.extend(_geojson_value_lines(key, item, budget, depth + 1))
+        return lines
+    if isinstance(value, dict):
+        lines = []
+        for sub_key, sub_value in value.items():
+            if not isinstance(sub_key, str):
+                continue
+            lowered = sub_key.strip().lower()
+            if lowered in _GEOJSON_STYLE_KEYS or _structured_skip_key(sub_key):
+                continue
+            lines.extend(
+                _geojson_value_lines(
+                    f"{key}.{sub_key.strip()}", sub_value, budget, depth + 1
+                )
+            )
+        return lines
+    return []
+
+
+def _geojson_property_lines(
+    properties: object, budget: list[int]
+) -> tuple[list[str], bool, bool]:
+    """properties → (行, 有名称, 有说明)。
+
+    名称键（name/title/label）先行、说明
+    键随后、其余字符串属性按文档序写
+    「名：值」；样式键与敏感/元数据键整
+    个跳过。键名大小写不敏感认名称/说明
+    （Name/DESCRIPTION 同认）。
+    """
+    if not isinstance(properties, dict):
+        return [], False, False
+    lowered_map: dict[str, tuple[str, object]] = {}
+    for key, value in properties.items():
+        if isinstance(key, str):
+            lowered_map.setdefault(key.strip().lower(), (key.strip(), value))
+    lines: list[str] = []
+    has_name = False
+    has_desc = False
+    consumed: set[str] = set()
+    for name_key in _GEOJSON_NAME_KEYS:
+        entry = lowered_map.get(name_key)
+        if entry is None or not isinstance(entry[1], str):
+            continue
+        consumed.add(name_key)
+        cleaned = _docbook_clean(entry[1])
+        if cleaned:
+            lines.append(cleaned)
+            has_name = True
+    for desc_key in _GEOJSON_DESC_KEYS:
+        entry = lowered_map.get(desc_key)
+        if entry is None or not isinstance(entry[1], str):
+            continue
+        consumed.add(desc_key)
+        desc_lines = _geojson_clean_lines(entry[1])
+        if desc_lines:
+            lines.extend(desc_lines)
+            has_desc = True
+    for key, value in properties.items():
+        if budget[0] <= 0:
+            break
+        budget[0] -= 1
+        if not isinstance(key, str):
+            continue
+        lowered = key.strip().lower()
+        if (
+            lowered in consumed
+            or lowered in _GEOJSON_STYLE_KEYS
+            or _structured_skip_key(key)
+        ):
+            continue
+        lines.extend(_geojson_value_lines(key.strip(), value, budget))
+    return lines, has_name, has_desc
+
+
+def _geojson_foreign_lines(
+    node: dict, *, want_name: bool, want_desc: bool
+) -> list[str]:
+    """要素/几何的外来成员 name/description → 行。
+
+    部分生产者把名称说明挂在 properties
+    之外；properties 已有同类时不重复。
+    """
+    lines: list[str] = []
+    if want_name:
+        for name_key in _GEOJSON_NAME_KEYS:
+            value = node.get(name_key)
+            if isinstance(value, str) and _docbook_clean(value):
+                lines.append(_docbook_clean(value))
+                break
+    if want_desc:
+        for desc_key in _GEOJSON_DESC_KEYS:
+            value = node.get(desc_key)
+            if isinstance(value, str):
+                desc_lines = _geojson_clean_lines(value)
+                if desc_lines:
+                    lines.extend(desc_lines)
+                    break
+    return lines
+
+
+def _geojson_feature_lines(feature: dict, budget: list[int]) -> list[str]:
+    """一个 Feature → 名称/说明/属性行。"""
+    lines, has_name, has_desc = _geojson_property_lines(
+        feature.get("properties"), budget
+    )
+    foreign_name = _geojson_foreign_lines(
+        feature, want_name=not has_name, want_desc=False
+    )
+    foreign_desc = _geojson_foreign_lines(
+        feature, want_name=False, want_desc=not has_desc
+    )
+    return foreign_name + lines + foreign_desc
+
+
+def _geojson_geometry_lines(
+    geometry: object, budget: list[int], depth: int = 0
+) -> list[str]:
+    """一个几何/TopoJSON 图形 → 名称说明行。
+
+    GeoJSON 几何本无 properties，只认外
+    来成员名称说明；TopoJSON 图形的
+    properties 同 Feature 口径，字符串
+    id 在无名称时作名称（纯数字 id 是编
+    码，不进）。坐标/arcs 永不进正文。
+    """
+    if not isinstance(geometry, dict) or budget[0] <= 0 or depth > 64:
+        return []
+    budget[0] -= 1
+    lines, has_name, has_desc = _geojson_property_lines(
+        geometry.get("properties"), budget
+    )
+    if not has_name:
+        foreign = _geojson_foreign_lines(geometry, want_name=True, want_desc=False)
+        if foreign:
+            lines = foreign + lines
+            has_name = True
+    if not has_name:
+        ident = geometry.get("id")
+        if isinstance(ident, str):
+            cleaned = _docbook_clean(ident)
+            if cleaned and not cleaned.replace(".", "").replace("-", "").isdigit():
+                lines = [cleaned, *lines]
+    if not has_desc:
+        lines.extend(_geojson_foreign_lines(geometry, want_name=False, want_desc=True))
+    if geometry.get("type") == "GeometryCollection":
+        children = geometry.get("geometries")
+        if isinstance(children, list):
+            for child in children:
+                lines.extend(_geojson_geometry_lines(child, budget, depth + 1))
+    return lines
+
+
+def _geojson_lines(document: Path) -> list[str]:
+    """一份 GeoJSON/TopoJSON → 地名说明行（坏文件回空）。"""
+    try:
+        data = read_bytes_limited(document, _MAX_GEOJSON_SCAN_BYTES)
+        root = bounded_json_loads(decode_local_text(data))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return []
+    if not isinstance(root, dict):
+        return []
+    root_type = root.get("type")
+    is_topo = document.name.lower().endswith(".topojson")
+    if is_topo != (root_type == "Topology"):
+        # 后缀与内容形不符不冒充（同 KML 根判定）。
+        return []
+    budget = [_MAX_GEOJSON_SCAN_OBJECTS]
+    blocks: list[tuple[list[str], bool]] = []
+    heading = (
+        _geojson_foreign_lines(root, want_name=True, want_desc=True)
+        if root_type in ("FeatureCollection", "Topology")
+        else []
+    )
+    if heading:
+        blocks.append((heading, False))
+    if root_type == "FeatureCollection":
+        features = root.get("features")
+        if isinstance(features, list):
+            for feature in features:
+                if budget[0] <= 0:
+                    break
+                budget[0] -= 1
+                if not isinstance(feature, dict):
+                    continue
+                if feature.get("type") not in (None, "Feature"):
+                    continue
+                block = _geojson_feature_lines(feature, budget)
+                if block:
+                    blocks.append((block, True))
+    elif root_type == "Feature":
+        block = _geojson_feature_lines(root, budget)
+        if block:
+            blocks.append((block, True))
+    elif root_type in _GEOJSON_GEOMETRY_TYPES:
+        block = _geojson_geometry_lines(root, budget)
+        if block:
+            blocks.append((block, True))
+    elif root_type == "Topology":
+        objects = root.get("objects")
+        if isinstance(objects, dict):
+            for layer_name, layer in objects.items():
+                if budget[0] <= 0:
+                    break
+                block = _geojson_geometry_lines(layer, budget)
+                if block:
+                    cleaned = (
+                        _docbook_clean(layer_name)
+                        if isinstance(layer_name, str)
+                        else ""
+                    )
+                    if cleaned:
+                        blocks.append(([cleaned], False))
+                    blocks.append((block, True))
+    else:
+        return []
+    lines: list[str] = []
+    total = 0
+    has_body = False
+    for block, body in blocks:
+        for line in block:
+            if len(lines) >= _MAX_GEOJSON_LINES:
+                return lines if has_body else []
+            if total + len(line) > _MAX_GEOJSON_TEXT_CHARS:
+                return lines if has_body else []
+            lines.append(line)
+            total += len(line)
+            has_body = has_body or body
+    return lines if has_body else []
+
+
+def _expand_geojson(document: Path) -> list[tuple[str, str]]:
+    """展开 GeoJSON/TopoJSON → [(text, URL)]。
+
+    与 GEDCOM 同缓存口径（ADR-949）：
+    地名与说明抽成单个纯文本 .txt 进
+    typetype-import-geojson 缓存；坏文
+    件/只有坐标没有名称说明回 []，调用
+    方按空包承接。只读本地文件。
+    """
+    if not document.name.lower().endswith(GEOJSON_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-geojson")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(
+        document, cache, "GeoJSON 地理数据", _geojson_lines(document)
+    )
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -25564,6 +25945,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_gedcom(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(GEOJSON_SUFFIXES):
+            # ADR-949：GeoJSON 地理数据地
+            # 名说明抽成单个文本进文本组
+            # （占原文件在队列中的位置）；
+            # 不存在的无从展开、不按后缀
+            # 照收（同 GEDCOM）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_geojson(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
