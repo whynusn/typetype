@@ -1252,6 +1252,18 @@ SCRIBUS_SUFFIXES = (".sla", ".scd")
 # 据/合并预览不进正文。只认专用
 # 扩展名。
 KRITA_SUFFIXES = (".kra", ".krz")
+# KiCad 设计文件后缀（ADR-958）：
+# .kicad_sch 原理图、.kicad_pcb
+# PCB、.kicad_sym 符号库、
+# .kicad_mod 封装，都是 S 表达
+# 式纯文本，标题栏/文字/标签/
+# 元件值与说明可零依赖抽纯文
+# 本。判定一律 name.lower()-
+# .endswith；后缀与根节点不符
+# 整份拒绝，库定义/位号/坐标/
+# 几何不进正文。只认专用扩展
+# 名。
+KICAD_SUFFIXES = (".kicad_sch", ".kicad_pcb", ".kicad_sym", ".kicad_mod")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1842,6 +1854,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 顶层口径展开，抽出的正文占
                 # 原文件位置。
                 for member_kind, member_url in _expand_krita(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(KICAD_SUFFIXES):
+                # ADR-958：夹内 KiCad 设计
+                # 文件同顶层口径展开，抽出
+                # 的正文占原文件位置。
+                for member_kind, member_url in _expand_kicad(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -27419,6 +27438,234 @@ def _expand_krita(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Krita 文档", _krita_lines(document))
 
 
+# ---- KiCad 设计文件展开（ADR-958） ----
+# .kicad_sch/.kicad_pcb/.kicad_sym/
+# .kicad_mod 是 KiCad 电子设计文
+# 件（S 表达式纯文本）：原理图/
+# PCB 的标题栏、文字与标签、元件
+# 值与说明，符号库的符号名与说
+# 明，封装的说明与用户文字。库
+# 定义（lib_symbols）、位号/封装
+# 路径/数据手册等属性、坐标/层/
+# 几何不进正文；只有标题栏没有
+# 正文不认。
+_MAX_KICAD_LINES = 100_000
+_MAX_KICAD_TEXT_CHARS = 16_000_000
+_MAX_KICAD_SCAN_BYTES = 64 * 1024 * 1024
+_MAX_KICAD_NODES = 2_000_000
+_MAX_KICAD_DEPTH = 256
+_KICAD_ROOTS = {
+    ".kicad_sch": frozenset({"kicad_sch"}),
+    ".kicad_pcb": frozenset({"kicad_pcb"}),
+    ".kicad_sym": frozenset({"kicad_symbol_lib"}),
+    ".kicad_mod": frozenset({"footprint", "module"}),
+}
+_KICAD_TEXT_NODES = frozenset(
+    {"text", "label", "global_label", "hierarchical_label", "gr_text", "descr"}
+)
+_KICAD_SKIP_SUBTREES = frozenset({"lib_symbols", "embedded_fonts"})
+
+
+def _kicad_clean(text: str) -> str:
+    """一行清洗：压连续空白、去首尾空白。"""
+    return " ".join(text.split())
+
+
+def _kicad_parse(text: str) -> list | None:
+    """S 表达式 → 嵌套 list（坏形回 None）。
+
+    引号串记 ("s", 值) 与裸原子区
+    分；转义只认 KiCad 写出的
+    \\" \\\\ \\n \\r \\t，其余反斜杠
+    原样保留。节点数/嵌套深度封
+    顶，括号不配平、串未闭合、根
+    外有残余一律回 None（整份拒
+    绝，不猜半份）。
+    """
+    root: list = []
+    stack: list[list] = [root]
+    nodes = 0
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char in " \t\r\n":
+            index += 1
+            continue
+        nodes += 1
+        if nodes > _MAX_KICAD_NODES:
+            return None
+        if char == "(":
+            if len(stack) > _MAX_KICAD_DEPTH:
+                return None
+            node: list = []
+            stack[-1].append(node)
+            stack.append(node)
+            index += 1
+        elif char == ")":
+            if len(stack) == 1:
+                return None
+            stack.pop()
+            index += 1
+        elif char == '"':
+            index += 1
+            parts: list[str] = []
+            closed = False
+            while index < length:
+                current = text[index]
+                if current == '"':
+                    closed = True
+                    index += 1
+                    break
+                if current == "\\" and index + 1 < length:
+                    escaped = text[index + 1]
+                    parts.append(
+                        {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\"}.get(
+                            escaped, "\\" + escaped
+                        )
+                    )
+                    index += 2
+                    continue
+                parts.append(current)
+                index += 1
+            if not closed:
+                return None
+            stack[-1].append(("s", "".join(parts)))
+        else:
+            start = index
+            while index < length and text[index] not in ' \t\r\n()"':
+                index += 1
+            stack[-1].append(text[start:index])
+    if len(stack) != 1 or len(root) != 1 or not isinstance(root[0], list):
+        return None
+    return root[0]
+
+
+def _kicad_head(node: list) -> str:
+    """节点首元素原子（无则空串）。"""
+    if node and isinstance(node[0], str):
+        return node[0]
+    return ""
+
+
+def _kicad_string_arg(node: list, position: int) -> str:
+    """节点第 position 个元素是引号串则取其值。"""
+    if len(node) > position and isinstance(node[position], tuple):
+        return node[position][1]
+    return ""
+
+
+def _kicad_lines(document: Path) -> list[str]:
+    """一份 KiCad 设计文件 → 题名与文字行（坏文件回空）。
+
+    后缀与根节点对账（.kicad_sch
+    认 kicad_sch、.kicad_pcb 认
+    kicad_pcb、.kicad_sym 认
+    kicad_symbol_lib、.kicad_mod
+    认 footprint/module），不符整
+    份拒绝。标题栏题名与注释先
+    行；正文按文档序收文字/标签/
+    元件值与说明/符号名/封装说明
+    与用户文字，同文去重。没有正
+    文（只有标题栏/只有几何）不
+    认。行/字数/扫描全封顶。
+    """
+    suffix = next((s for s in KICAD_SUFFIXES if document.name.lower().endswith(s)), "")
+    if not suffix:
+        return []
+    try:
+        data = read_bytes_limited(document, _MAX_KICAD_SCAN_BYTES)
+    except OSError:
+        return []
+    tree = _kicad_parse(data.decode("utf-8-sig", errors="replace"))
+    if tree is None or _kicad_head(tree) not in _KICAD_ROOTS[suffix]:
+        return []
+    head: list[str] = []
+    body: list[str] = []
+    seen: set[str] = set()
+
+    def add(lines: list[str], raw: str) -> None:
+        for part in raw.splitlines():
+            line = _kicad_clean(part)
+            if line and line not in seen:
+                seen.add(line)
+                lines.append(line)
+
+    def walk(node: list, top_symbol: bool) -> None:
+        name = _kicad_head(node)
+        if name in _KICAD_SKIP_SUBTREES:
+            return
+        if name == "title_block":
+            for child in node[1:]:
+                if not isinstance(child, list):
+                    continue
+                child_name = _kicad_head(child)
+                if child_name == "title":
+                    add(head, _kicad_string_arg(child, 1))
+                elif child_name == "comment":
+                    add(head, _kicad_string_arg(child, 2))
+            return
+        if name in _KICAD_TEXT_NODES:
+            add(body, _kicad_string_arg(node, 1))
+            return
+        if name == "fp_text":
+            if len(node) > 1 and node[1] == "user":
+                add(body, _kicad_string_arg(node, 2))
+            return
+        if name == "property":
+            prop = _kicad_string_arg(node, 1)
+            if prop == "Description" or (
+                prop in ("Value", "Sheet name") and suffix != ".kicad_sym"
+            ):
+                add(body, _kicad_string_arg(node, 2))
+            return
+        if name == "symbol" and top_symbol:
+            add(body, _kicad_string_arg(node, 1))
+        for child in node[1:]:
+            if isinstance(child, list):
+                walk(child, suffix == ".kicad_sym" and node is tree)
+
+    if suffix == ".kicad_mod":
+        add(body, _kicad_string_arg(tree, 1))
+    walk(tree, False)
+    if not body:
+        return []
+    lines: list[str] = []
+    total = 0
+    for line in head + body:
+        if len(lines) >= _MAX_KICAD_LINES:
+            return lines
+        if total + len(line) > _MAX_KICAD_TEXT_CHARS:
+            return lines
+        lines.append(line)
+        total += len(line)
+    return lines
+
+
+def _expand_kicad(document: Path) -> list[tuple[str, str]]:
+    """展开 KiCad 设计文件 → [(text, URL)]。
+
+    与 Krita 同缓存口径
+    （ADR-958）：题名与文字/标签
+    抽成单个纯文本 .txt 进
+    typetype-import-kicad 缓存；
+    坏文件/没有正文回 []，调用方
+    按空包承接。只读本地文件，不
+    跟随数据手册/封装外链。
+    """
+    if not document.name.lower().endswith(KICAD_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-kicad")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(
+        document, cache, "KiCad 设计文件", _kicad_lines(document)
+    )
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -28209,6 +28456,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_krita(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(KICAD_SUFFIXES):
+            # ADR-958：KiCad 设计文件题
+            # 名与文字/标签抽成单个文本
+            # 进文本组（占原文件在队列
+            # 中的位置）；不存在的无从
+            # 展开、不按后缀照收（同
+            # Krita）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_kicad(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
