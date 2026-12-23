@@ -130,6 +130,7 @@ from .import_expand import (
     KICAD_SUFFIXES,
     FREECAD_SUFFIXES,
     GIMP_SUFFIXES,
+    IDML_SUFFIXES,
     NOTEBOOK_SUFFIXES,
     OFD_SUFFIXES,
     OUTLINE_SUFFIXES,
@@ -356,7 +357,8 @@ def usage_text(version: str) -> str:
         "  KiCad 设计文件 .kicad_sch/.kicad_pcb/.kicad_sym/.kicad_mod "
         "抽题名与文字标签为文本（至多 20 个）、\n"
         "  FreeCAD 文档 .FCStd 抽标签与标注文字为文本（至多 20 个）、\n"
-        "  GIMP 文档 .xcf 抽注释与文字图层为文本（至多 20 个）\n"
+        "  GIMP 文档 .xcf 抽注释与文字图层为文本（至多 20 个）、\n"
+        "  InDesign IDML 文档 .idml 抽题名与故事正文为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -1392,6 +1394,20 @@ def _open_arg_kind(
                 "没有文字图层的文档读不出文字）"
             )
         return "gimp", None
+    if lowered.endswith(IDML_SUFFIXES):
+        # ADR-961：IDML 文档与 GIMP
+        # 同口径预扫分类单点，无故
+        # 事正文/坏包明说退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"InDesign IDML 文档里没有可导入的文本: {_echo(arg)}"
+                "（抽题名与故事正文，损坏或只有母版页"
+                "没有故事正文的文档读不出文字）"
+            )
+        return "idml", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -1621,6 +1637,7 @@ def evaluate_cli_args(
                 "kicad",
                 "freecad",
                 "gimp",
+                "idml",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -1780,6 +1797,8 @@ def evaluate_cli_args(
                 if kind == "freecad"
                 else "GIMP 文档"
                 if kind == "gimp"
+                else "InDesign IDML 文档"
+                if kind == "idml"
                 else _KIND_LABELS[kind]
             )
             return _error(

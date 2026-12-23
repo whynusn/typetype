@@ -1287,6 +1287,21 @@ FREECAD_SUFFIXES = (".fcstd",)
 # 进正文。压缩形 .xcf.gz 等与
 # CinePaint 的 v100 起不认。
 GIMP_SUFFIXES = (".xcf",)
+# InDesign IDML 文档后缀
+# （ADR-961）：.idml 是 Adobe
+# InDesign 的开放交换包（zip
+# 容器，mimetype 定类、
+# designmap.xml 索引跨页与故
+# 事），正文在 Stories/ 的故
+# 事 XML 里，zip+XML 解析零依
+# 赖抽纯文本。判定一律
+# name.lower().endswith；包形
+# 不符（mimetype/designmap/
+# 故事缺一）不认，母版页故事/
+# 样式/字体/几何不进正文。只
+# 认专用扩展名，.indd 专有二
+# 进制不认。
+IDML_SUFFIXES = (".idml",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1898,6 +1913,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的正
                 # 文占原文件位置。
                 for member_kind, member_url in _expand_gimp(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(IDML_SUFFIXES):
+                # ADR-961：夹内 IDML 文档
+                # 同顶层口径展开，抽出的正
+                # 文占原文件位置。
+                for member_kind, member_url in _expand_idml(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -28241,6 +28263,315 @@ def _expand_gimp(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "GIMP 文档", _gimp_lines(document))
 
 
+# ---- InDesign IDML 文档展开（ADR-961） ----
+# .idml 是 InDesign 的开放交换包
+# （zip 容器）：mimetype 定类、
+# designmap.xml 索引跨页/母版/故
+# 事，正文在 Stories/Story_*.xml
+# 的 ParagraphStyleRange/
+# CharacterStyleRange/Content 里。
+# 跨页 TextFrame 的 ParentStory 定
+# 阅读序（文件名序号不是页序），
+# 只挂母版页的故事是页眉页脚组
+# 织文字不进正文；样式/字体/颜
+# 色/几何/链接图不读，XML/
+# BackingStory 是标记副本不收，
+# Resources 的样式名不进正文。
+_MAX_IDML_LINES = 100_000
+_MAX_IDML_TEXT_CHARS = 16_000_000
+_MAX_IDML_ELEMENTS = 400_000
+_MAX_IDML_STORIES = 4096
+_IDML_MIMETYPE = b"application/vnd.adobe.indesign-idml-package"
+_IDML_SKIP_SUBTREES = frozenset({"StoryPreference", "InCopyExportOption"})
+
+
+def _idml_clean(text: str) -> str:
+    """一行清洗：去软连字符、压连续空白、去首尾空白。"""
+    return " ".join(text.replace("\u00ad", "").split())
+
+
+def _idml_paragraph_lines(node: ElementTree.Element, elements: list[int]) -> list[str]:
+    """一个 ParagraphStyleRange → 行。
+
+    Content 运行按文档序直接拼接
+    （运行常在词中切分，不补空
+    格），Br 是段内换行；表格与脚
+    注/注释随段出现的位置展开，
+    前后文字不被表格吞掉。
+    """
+    lines: list[str] = []
+    parts: list[str] = []
+
+    def flush() -> None:
+        for part in "".join(parts).splitlines():
+            line = _idml_clean(part)
+            if line:
+                lines.append(line)
+        parts.clear()
+
+    def walk(current: ElementTree.Element) -> None:
+        for child in current:
+            if elements[0] <= 0:
+                return
+            elements[0] -= 1
+            tag = _local_tag(child.tag)
+            if tag == "Content":
+                parts.append("".join(child.itertext()))
+            elif tag == "Br":
+                parts.append("\n")
+            elif tag == "Table":
+                flush()
+                lines.extend(_idml_table_lines(child, elements))
+            elif tag in ("Footnote", "Note"):
+                flush()
+                lines.extend(_idml_block_lines(child, elements))
+            elif tag in _IDML_SKIP_SUBTREES:
+                continue
+            else:
+                walk(child)
+
+    walk(node)
+    flush()
+    return lines
+
+
+def _idml_table_lines(node: ElementTree.Element, elements: list[int]) -> list[str]:
+    """一个 Table → 行（格以制表符分隔，同表格口径）。"""
+    lines: list[str] = []
+    for row in node:
+        if elements[0] <= 0:
+            break
+        elements[0] -= 1
+        if _local_tag(row.tag) != "Row":
+            continue
+        cells: list[str] = []
+        for cell in row:
+            if elements[0] <= 0:
+                break
+            elements[0] -= 1
+            if _local_tag(cell.tag) != "Cell":
+                continue
+            cell_lines = _idml_block_lines(cell, elements)
+            cells.append(" ".join(line.replace("\t", " ") for line in cell_lines))
+        while cells and not cells[-1]:
+            cells.pop()
+        if any(cells):
+            lines.append("\t".join(cells))
+    return lines
+
+
+def _idml_block_lines(node: ElementTree.Element, elements: list[int]) -> list[str]:
+    """故事/格/脚注容器 → 段落行（文档序）。"""
+    lines: list[str] = []
+
+    def walk(current: ElementTree.Element) -> None:
+        for child in current:
+            if elements[0] <= 0:
+                return
+            elements[0] -= 1
+            tag = _local_tag(child.tag)
+            if tag == "ParagraphStyleRange":
+                lines.extend(_idml_paragraph_lines(child, elements))
+            elif tag == "Table":
+                lines.extend(_idml_table_lines(child, elements))
+            elif tag in _IDML_SKIP_SUBTREES:
+                continue
+            else:
+                walk(child)
+
+    walk(node)
+    return lines
+
+
+def _idml_story_lines(root: ElementTree.Element, elements: list[int]) -> list[str]:
+    """一个故事成员根 → 正文行（根形不符回空）。"""
+    if _local_tag(root.tag) == "Story":
+        return _idml_block_lines(root, elements)
+    for child in root:
+        if _local_tag(child.tag) == "Story":
+            return _idml_block_lines(child, elements)
+    return []
+
+
+def _idml_title(bundle: zipfile.ZipFile, names: set[str], budget: list[int]) -> str:
+    """META-INF/metadata.xml 的 XMP dc:title → 题名。"""
+    if "META-INF/metadata.xml" not in names:
+        return ""
+    root = _office_xml(bundle, "META-INF/metadata.xml", budget)
+    if root is None:
+        return ""
+    for element in root.iter():
+        if _local_tag(element.tag) != "title":
+            continue
+        for sub in element.iter():
+            if _local_tag(sub.tag) == "li" and sub.text:
+                return _idml_clean(sub.text)
+        if element.text:
+            return _idml_clean(element.text)
+    return ""
+
+
+def _idml_lines(document: Path) -> list[str]:
+    """一份 IDML 文档 → 题名与故事正文行（坏包回空）。
+
+    只认 zip 容器 + mimetype 定类
+    + designmap.xml 根 Document +
+    Stories 故事成员（后缀与内容
+    形不符整份拒绝）；XMP 题名先
+    行，正文按跨页 TextFrame 的
+    ParentStory 阅读序收故事，块
+    间空一行，未上版故事随后，只
+    挂母版页的故事不收。同文段落
+    是正文（副歌/重复标题）不去
+    重。没有故事正文不认。成员
+    XML 合计封顶 64MiB、带
+    ENTITY 的成员拒绝（同办公文
+    档口径）；故事/行/字数/元素
+    全封顶，大文档只取前部。
+    """
+    try:
+        bundle = zipfile.ZipFile(document)
+    except (OSError, zipfile.BadZipFile):
+        return []
+    budget = [_MAX_ZIP_TOTAL_BYTES]
+    elements = [_MAX_IDML_ELEMENTS]
+    with bundle:
+        names = {info.filename for info in bundle.infolist()}
+        if "mimetype" not in names or "designmap.xml" not in names:
+            return []
+        mime = _epub_member_bytes(bundle, "mimetype", 4096)
+        if mime is None or mime.strip() != _IDML_MIMETYPE:
+            return []
+        designmap = _office_xml(bundle, "designmap.xml", budget)
+        if designmap is None or _local_tag(designmap.tag) != "Document":
+            return []
+        story_members = [
+            name
+            for name in names
+            if name.startswith("Stories/") and name.lower().endswith(".xml")
+        ]
+        if not story_members:
+            return []
+        by_id: dict[str, str] = {}
+        for name in story_members:
+            stem = name.rsplit("/", 1)[-1][:-4]
+            if stem.startswith("Story_"):
+                by_id[stem[len("Story_") :]] = name
+        spread_srcs: list[str] = []
+        master_srcs: list[str] = []
+        story_srcs: list[str] = []
+        for child in designmap:
+            src = child.get("src") or ""
+            if not src:
+                continue
+            tag = _local_tag(child.tag)
+            if tag == "Spread":
+                spread_srcs.append(src)
+            elif tag == "MasterSpread":
+                master_srcs.append(src)
+            elif tag == "Story":
+                story_srcs.append(src)
+
+        def frame_story_ids(srcs: list[str]) -> list[str]:
+            ids: list[str] = []
+            for src in srcs[:_MAX_IDML_STORIES]:
+                if src not in names:
+                    continue
+                root = _office_xml(bundle, src, budget)
+                if root is None:
+                    continue
+                for element in root.iter():
+                    if elements[0] <= 0:
+                        break
+                    elements[0] -= 1
+                    if _local_tag(element.tag) == "TextFrame":
+                        parent = element.get("ParentStory") or ""
+                        if parent:
+                            ids.append(parent)
+            return ids
+
+        ordered: list[str] = []
+        seen_members: set[str] = set()
+        for story_id in frame_story_ids(spread_srcs):
+            member = by_id.get(story_id)
+            if member and member not in seen_members:
+                seen_members.add(member)
+                ordered.append(member)
+        master_members = {
+            by_id[story_id]
+            for story_id in frame_story_ids(master_srcs)
+            if story_id in by_id
+        }
+        for src in story_srcs:
+            if src in names and src not in seen_members and src not in master_members:
+                seen_members.add(src)
+                ordered.append(src)
+        for name in sorted(story_members, key=natural_sort_key):
+            if name not in seen_members and name not in master_members:
+                seen_members.add(name)
+                ordered.append(name)
+        blocks: list[list[str]] = []
+        for member in ordered[:_MAX_IDML_STORIES]:
+            root = _office_xml(bundle, member, budget)
+            if root is None:
+                continue
+            block = _idml_story_lines(root, elements)
+            if block:
+                blocks.append(block)
+            if elements[0] <= 0:
+                break
+        if not blocks:
+            return []
+        title = _idml_title(bundle, names, budget)
+    lines: list[str] = []
+    total = 0
+
+    def add(line: str) -> bool:
+        nonlocal total
+        if len(lines) >= _MAX_IDML_LINES:
+            return False
+        if total + len(line) > _MAX_IDML_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        return True
+
+    if title and all(title not in block for block in blocks):
+        if not add(title):
+            return lines
+    for index, block in enumerate(blocks):
+        if index and not add(""):
+            return lines
+        for line in block:
+            if not add(line):
+                return lines
+    return lines
+
+
+def _expand_idml(document: Path) -> list[tuple[str, str]]:
+    """展开 IDML 文档 → [(text, URL)]。
+
+    与 GIMP 同缓存口径
+    （ADR-961）：题名与故事正文
+    抽成单个纯文本 .txt 进
+    typetype-import-idml 缓存；坏
+    包/没有故事正文回 []，调用方
+    按空包承接。只读本地文件，不
+    跟随链接图与外链。
+    """
+    if not document.name.lower().endswith(IDML_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-idml")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(
+        document, cache, "InDesign IDML 文档", _idml_lines(document)
+    )
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -29067,6 +29398,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_gimp(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(IDML_SUFFIXES):
+            # ADR-961：IDML 文档题名与
+            # 故事正文抽成单个文本进文
+            # 本组（占原文件在队列中的
+            # 位置）；不存在的无从展
+            # 开、不按后缀照收（同
+            # GIMP）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_idml(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

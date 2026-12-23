@@ -977,6 +977,7 @@
 | 958 | [KiCad 设计文件 .kicad_sch/.kicad_pcb/.kicad_sym/.kicad_mod 导入](./958-kicad-import.md) | 2026-12-23 | accepted |
 | 959 | [FreeCAD 文档 .FCStd 导入](./959-freecad-import.md) | 2026-12-23 | accepted |
 | 960 | [GIMP 文档 .xcf 导入](./960-gimp-import.md) | 2026-12-23 | accepted |
+| 961 | [InDesign IDML 文档 .idml 导入](./961-idml-import.md) | 2026-12-23 | accepted |
 
 ---
 
