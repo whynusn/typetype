@@ -986,6 +986,7 @@
 | 967 | [XGMML 图 .xgmml 导入](./967-xgmml-import.md) | 2026-12-24 | accepted |
 | 968 | [TGF 图 .tgf 导入](./968-tgf-import.md) | 2026-12-24 | accepted |
 | 969 | [Graphviz 图 .gv 导入](./969-gv-import.md) | 2026-12-24 | accepted |
+| 970 | [Pajek 图 .net 导入](./970-pajek-import.md) | 2026-12-24 | accepted |
 
 ---
 

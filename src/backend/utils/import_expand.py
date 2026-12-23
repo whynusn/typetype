@@ -1400,6 +1400,17 @@ TGF_SUFFIXES = (".tgf",)
 # .dot 已是旧版 Word 模板
 # （ADR-893），不抢。
 GV_SUFFIXES = (".gv",)
+# Pajek 图后缀（ADR-970）：.net 是
+# Pajek 网络分析的纯文本图
+# （*Network 题、*Vertices 节点
+# 表、*Arcs/*Edges 边表，文字在
+# 节点引号标签与边 l 标签）。
+# 后缀泛用，判定一律
+# name.lower().endswith 且内容
+# 须有 *Vertices 段才认，形不
+# 符整份拒绝不按后缀猜。只认专
+# 用扩展名 .net。
+PAJEK_SUFFIXES = (".net",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2074,6 +2085,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 图同顶层口径展开，抽出
                 # 的正文占原文件位置。
                 for member_kind, member_url in _expand_gv(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(PAJEK_SUFFIXES):
+                # ADR-970：夹内 Pajek 图
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_pajek(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -30376,6 +30394,279 @@ def _expand_gv(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Graphviz 图", _gv_lines(document))
 
 
+# ---- Pajek 图展开（ADR-970） ----
+_MAX_PAJEK_LINES = 100_000
+_MAX_PAJEK_TEXT_CHARS = 16_000_000
+_PAJEK_NUMBER_RE = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
+# 节点行绘图参数名：紧跟 id 出现
+# 时说明该节点没有标签，不是标
+# 签本身。
+_PAJEK_VERTEX_PARAMS = {
+    "ic",
+    "bc",
+    "bw",
+    "fos",
+    "fon",
+    "la",
+    "lr",
+    "phi",
+    "r",
+    "q",
+    "x_fact",
+    "y_fact",
+    "diamond",
+    "ellipse",
+    "box",
+    "triangle",
+    "cross",
+    "empty",
+    "url",
+}
+
+
+def _pajek_tokens(line: str) -> list[tuple[str, bool]]:
+    """一行 → [(词, 是否引号串)]，引号内转义还原。"""
+    tokens: list[tuple[str, bool]] = []
+    i, n = 0, len(line)
+    while i < n:
+        if line[i].isspace():
+            i += 1
+            continue
+        if line[i] == '"':
+            i += 1
+            chars: list[str] = []
+            while i < n and line[i] != '"':
+                if line[i] == "\\" and i + 1 < n and line[i + 1] in '"\\':
+                    chars.append(line[i + 1])
+                    i += 2
+                else:
+                    chars.append(line[i])
+                    i += 1
+            i += 1  # 收尾引号（缺失时越界即止）
+            tokens.append(("".join(chars), True))
+        else:
+            start = i
+            while i < n and not line[i].isspace():
+                i += 1
+            tokens.append((line[start:i], False))
+    return tokens
+
+
+def _pajek_int(token: tuple[str, bool]) -> int | None:
+    if token[1]:
+        return None
+    try:
+        return int(token[0])
+    except ValueError:
+        return None
+
+
+def _pajek_edge_label(tokens: list[tuple[str, bool]]) -> str:
+    """边行尾部 → l 标签（或裸引号串），url 引号不算。"""
+    for index, (value, quoted) in enumerate(tokens):
+        if quoted:
+            if index and tokens[index - 1][0].lower() == "url":
+                continue
+            return _docbook_clean(value)
+        if value.lower() in ("l", "label") and index + 1 < len(tokens):
+            return _docbook_clean(tokens[index + 1][0])
+    return ""
+
+
+def _pajek_lines(document: Path) -> list[str]:
+    """一份 Pajek 图 → 网络题/节点/边标签行（坏文件回空）。
+
+    .net 是 Pajek 纯文本网络：
+    *Network 题、*Vertices 节点
+    表（id "标签" 坐标 绘图参
+    数）、*Arcs/*Edges 边表（源
+    目标 权重 l "标签"），另有
+    *Arcslist/*Edgeslist 邻接表
+    与 *Matrix 邻接矩阵形、多关
+    系段名（*Arcs :1 "关系"）作
+    该段边标签。后缀泛用，须有
+    *Vertices 段且段前无杂行才
+    认；网络题居首，节点标签按
+    首现序逐行（重定义取末个标
+    签，无标签节点 id 不进正
+    文），边按有向/无向拼关系行
+    （箭头/横线，边标签缀后；端
+    点无标签或未定义只出边标
+    签）。坐标/权重/颜色等绘图
+    参数与 % 注释不进正文，未知
+    段（partition/vector 等）整
+    段跳过。编码走本地文本单点
+    （BOM/UTF-8/GB18030）；文件
+    封顶 64MiB，行/字数封顶。
+    没有节点段、没有节点与边文
+    字不认，同文不去重。
+    """
+    try:
+        text = decode_local_text(read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return []
+    titles: list[str] = []
+    node_labels: dict[int, str] = {}
+    edges: list[tuple[int, int, str, bool]] = []
+    section = ""
+    section_label = ""
+    seen_vertices = False
+    matrix_row = 0
+    vertex_order: list[int] = []
+
+    def add_edge(source: int, target: int, label: str, directed: bool) -> None:
+        if len(edges) < _MAX_PAJEK_LINES:
+            edges.append((source, target, label or section_label, directed))
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("%"):
+            continue
+        if line.startswith("*"):
+            tokens = _pajek_tokens(line[1:])
+            if not tokens:
+                section = "ignore"
+                continue
+            keyword = tokens[0][0].lower()
+            section_label = ""
+            if keyword in ("network", "title"):
+                rest = tokens[1:]
+                title = ""
+                if rest and rest[0][1]:
+                    title = _docbook_clean(rest[0][0])
+                elif rest:
+                    title = _docbook_clean(" ".join(value for value, _q in rest))
+                if title:
+                    titles.append(title)
+                section = "ignore"
+            elif keyword in ("vertices", "vertex"):
+                section = "vertices"
+                seen_vertices = True
+            elif keyword in ("arcs", "arc", "edges", "edge"):
+                section = "arcs" if keyword.startswith("arc") else "edges"
+                for value, quoted in tokens[1:]:
+                    if quoted:
+                        section_label = _docbook_clean(value)
+                        break
+            elif keyword in ("arcslist", "arclist", "edgeslist", "edgelist"):
+                section = "arcslist" if "arc" in keyword else "edgeslist"
+                for value, quoted in tokens[1:]:
+                    if quoted:
+                        section_label = _docbook_clean(value)
+                        break
+            elif keyword == "matrix":
+                section = "matrix"
+                matrix_row = 0
+            else:
+                section = "ignore"
+            continue
+        if not section:
+            return []  # 段前杂行：形不符整份不认
+        tokens = _pajek_tokens(line)
+        if section == "vertices":
+            node_id = _pajek_int(tokens[0]) if tokens else None
+            if node_id is None or node_id <= 0:
+                return []
+            label: str | None = None
+            if len(tokens) > 1:
+                value, quoted = tokens[1]
+                if quoted:
+                    label = _docbook_clean(value)
+                elif not _PAJEK_NUMBER_RE.match(value) and (
+                    value.lower() not in _PAJEK_VERTEX_PARAMS
+                ):
+                    label = _docbook_clean(value)
+            if node_id not in node_labels:
+                node_labels[node_id] = label or ""
+                vertex_order.append(node_id)
+            elif label is not None:
+                node_labels[node_id] = label
+        elif section in ("arcs", "edges"):
+            if len(tokens) < 2:
+                continue
+            source = _pajek_int(tokens[0])
+            target = _pajek_int(tokens[1])
+            if source is None or target is None:
+                continue
+            add_edge(
+                source,
+                target,
+                _pajek_edge_label(tokens[2:]),
+                section == "arcs",
+            )
+        elif section in ("arcslist", "edgeslist"):
+            ids = [value for value in (_pajek_int(t) for t in tokens) if value]
+            if len(ids) < 2:
+                continue
+            for target in ids[1:]:
+                add_edge(ids[0], target, "", section == "arcslist")
+        elif section == "matrix":
+            if matrix_row >= len(vertex_order):
+                continue
+            source = vertex_order[matrix_row]
+            matrix_row += 1
+            for column, (value, quoted) in enumerate(tokens):
+                if quoted or column >= len(vertex_order):
+                    continue
+                if _PAJEK_NUMBER_RE.match(value) and float(value) != 0.0:
+                    add_edge(source, vertex_order[column], "", True)
+    if not seen_vertices or not node_labels:
+        return []
+    lines: list[str] = []
+    total = 0
+
+    def add(line: str) -> bool:
+        nonlocal total
+        if not line:
+            return True
+        if len(lines) >= _MAX_PAJEK_LINES or total + len(line) > _MAX_PAJEK_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        return True
+
+    for title in titles:
+        if not add(title):
+            return lines
+    for label in node_labels.values():
+        if not add(label):
+            return lines
+    for source_id, target_id, label, directed in edges:
+        source = node_labels.get(source_id, "")
+        target = node_labels.get(target_id, "")
+        if source and target:
+            arrow = "→" if directed else "—"
+            relation = f"{source} {arrow} {target}"
+            if label:
+                relation = f"{relation}：{label}"
+            if not add(relation):
+                return lines
+        elif label and not add(label):
+            return lines
+    return lines
+
+
+def _expand_pajek(document: Path) -> list[tuple[str, str]]:
+    """展开 Pajek 图 → [(text, URL)]。
+
+    与 Graphviz 同缓存口径
+    （ADR-970）：网络题与节点边
+    抽成单个纯文本 .txt 进
+    typetype-import-pajek 缓存；
+    坏文件/没有文字回 []，调用
+    方按空包承接。只读本地文件。
+    """
+    if not document.name.lower().endswith(PAJEK_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-pajek")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Pajek 图", _pajek_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -31307,6 +31598,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_gv(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(PAJEK_SUFFIXES):
+            # ADR-970：Pajek 图节点与
+            # 边抽成单个文本进文本组
+            # （占原文件在队列中的位
+            # 置）；不存在的无从展开、
+            # 不按后缀照收（同
+            # Graphviz）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_pajek(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
