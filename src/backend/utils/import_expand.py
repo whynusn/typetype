@@ -515,12 +515,16 @@ SINGLE_COMPRESSED_SUFFIXES = (".gz", ".bz2", ".xz", ".z", ".lzma")
 # 电子书后缀（ADR-870）：zip 容器 + XHTML 章节，
 # stdlib zipfile/html.parser 零依赖抽纯文本。
 EPUB_SUFFIXES = (".epub",)
-# 办公文档后缀（ADR-871/875/901）：zip 容器 +
-# XML 正文（扁平 ODF 为单文件 XML），stdlib
-# zipfile/ElementTree 零依赖抽纯文本。875 补
-# 演示文稿与表格（.pptx/.xlsx/.odp/.ods），901
-# 补同容器变体：OOXML 宏/模板/放映、ODF 模
-# 板/绘图与扁平 .fodt/.fodp/.fods/.fodg，与
+# 办公文档后缀（ADR-871/875/901/955）：zip 容
+# 器 + XML 正文（扁平 ODF 为单文件 XML），
+# stdlib zipfile/ElementTree 零依赖抽纯文本。
+# 875 补演示文稿与表格（.pptx/.xlsx/.odp/
+# .ods），901 补同容器变体：OOXML 宏/模板/
+# 放映、ODF 模板/绘图与扁平 .fodt/.fodp/
+# .fods/.fodg，955 补 ODF 前身 OpenOffice.org
+# 1.x/StarOffice XML 家族 .sxw/.stw/.sxg/
+# .sxc/.stc/.sxi/.sti/.sxd/.std（content.xml
+# 同成员、根 office:class 与后缀对账），与
 # .docx/.odt 同一展开单点。宏部件从不读、不
 # 执行，只抽正文 XML。
 OFFICE_SUFFIXES = (
@@ -550,6 +554,15 @@ OFFICE_SUFFIXES = (
     ".fodp",
     ".fods",
     ".fodg",
+    ".sxw",
+    ".stw",
+    ".sxg",
+    ".sxc",
+    ".stc",
+    ".sxi",
+    ".sti",
+    ".sxd",
+    ".std",
 )
 # 富文本后缀（ADR-872）：网页 + RTF，stdlib
 # html.parser / 手写有界 RTF 解析零依赖抽纯文本。
@@ -4934,6 +4947,33 @@ _OFFICE_BODY_MEMBER = {
     ".ots": "content.xml",
     ".odg": "content.xml",
     ".otg": "content.xml",
+    ".sxw": "content.xml",
+    ".stw": "content.xml",
+    ".sxg": "content.xml",
+    ".sxc": "content.xml",
+    ".stc": "content.xml",
+    ".sxi": "content.xml",
+    ".sti": "content.xml",
+    ".sxd": "content.xml",
+    ".std": "content.xml",
+}
+# OpenOffice.org 1.x/StarOffice XML（ADR-955）：
+# ODF 前身，content.xml 根 office:document-
+# content 带 office:class 标明文档类（text/
+# spreadsheet/presentation/drawing），与后缀
+# 对账、错配不冒充（同扁平 ODF body 对账口
+# 径）；.sxg 主控文档同 text 类。公式 .sxm
+# 不认（同 .odf 公式口径）。
+_LEGACY_OOO_CLASS = {
+    ".sxw": frozenset({"text"}),
+    ".stw": frozenset({"text"}),
+    ".sxg": frozenset({"text", "text-global"}),
+    ".sxc": frozenset({"spreadsheet"}),
+    ".stc": frozenset({"spreadsheet"}),
+    ".sxi": frozenset({"presentation"}),
+    ".sti": frozenset({"presentation"}),
+    ".sxd": frozenset({"drawing"}),
+    ".std": frozenset({"drawing"}),
 }
 # 演示/表格变体与正体同成员结构（ADR-901）：
 # 宏/模板/放映只差 [Content_Types] 声明与宏
@@ -4942,7 +4982,7 @@ _OFFICE_SLIDE_SUFFIXES = frozenset(
     {".pptx", ".pptm", ".potx", ".potm", ".ppsx", ".ppsm"}
 )
 _OFFICE_SHEET_SUFFIXES = frozenset({".xlsx", ".xlsm", ".xltx", ".xltm"})
-_OFFICE_ODS_SUFFIXES = frozenset({".ods", ".ots", ".fods"})
+_OFFICE_ODS_SUFFIXES = frozenset({".ods", ".ots", ".fods", ".sxc", ".stc"})
 # 扁平 ODF（ADR-901）：单文件 XML，根
 # office:document 的 body 子元素类型与后缀
 # 对账（text/spreadsheet/presentation/
@@ -4982,6 +5022,7 @@ _OFFICE_SKIP_TAGS = frozenset(
         "styles",
         "automatic-styles",
         "font-face-decls",
+        "font-decls",
         "settings",
         "meta",
         "scripts",
@@ -5012,7 +5053,9 @@ def _office_inline_text(element: ElementTree.Element) -> str:
         if tag == "t":
             parts.append(node.text or "")
             return
-        if tag in ("tab",):
+        if tag in ("tab", "tab-stop"):
+            # tab-stop 是 1.x 的 text:tab-stop
+            # （ODF 改名 text:tab，ADR-955）。
             parts.append("\t")
             return
         if tag in ("br", "cr", "line-break"):
@@ -5078,7 +5121,13 @@ def _office_xml(
     budget 是全文档共享的剩余字节数：多成员
     （幻灯片/工作表）合计封顶 64MiB，单成员
     声明与流式双封顶同电子书口径。坏成员回
-    None，调用方跳过不拖垮整份。
+    None，调用方跳过不拖垮整份。带 ENTITY
+    声明的拒绝防实体膨胀；无 ENTITY 的
+    DOCTYPE 放行——1.x 真文档 content.xml
+    带外部 DTD 声明（office.dtd，expat 不
+    跟随外部 DTD，未声明实体解析即失败），
+    一律拒 DOCTYPE 会把真 .sxw 全挡在门外
+    （ADR-955）。
     """
     if budget[0] <= 0:
         return None
@@ -5086,7 +5135,7 @@ def _office_xml(
     if data is None:
         return None
     budget[0] -= len(data)
-    if b"<!DOCTYPE" in data[:4096]:
+    if b"<!ENTITY" in data:
         return None
     try:
         return ElementTree.fromstring(data)
@@ -5446,15 +5495,18 @@ def _expand_office(document: Path) -> list[tuple[str, str]]:
     """展开一个办公文档 → [(text, 抽出 txt 的 URL)]。
 
     与电子书同缓存/封顶口径（ADR-871/875/
-    901）：文字处理正文、演示幻灯片文字、表
-    格单元格、绘图文字框抽成单个纯文本 .txt
-    （文件名取文档主干）；宏/模板/放映变体与
-    正体同成员结构，宏部件从不读、不执行；
-    扁平 ODF 读单文件 XML、根与 body 类型与
-    后缀对账。坏文档/无正文/加密（非 zip）
-    回 []，调用方按空包口径承接。正文 XML
-    合计封顶 64MiB、zip 内带 DOCTYPE 的一律
-    拒绝（真文档不带，防实体膨胀）。
+    901/955）：文字处理正文、演示幻灯片文
+    字、表格单元格、绘图文字框抽成单个纯文
+    本 .txt（文件名取文档主干）；宏/模板/放
+    映变体与正体同成员结构，宏部件从不读、
+    不执行；扁平 ODF 读单文件 XML、根与
+    body 类型与后缀对账；1.x 家族 content.xml
+    根 office:class 与后缀对账。坏文档/无正
+    文/加密（非 zip）回 []，调用方按空包口
+    径承接。正文 XML 合计封顶 64MiB、带
+    ENTITY 声明的拒绝（防实体膨胀，无
+    ENTITY 的外部 DTD 声明放行，1.x 真文档
+    带之）。
     """
     suffix = document.suffix.lower()
     if suffix not in OFFICE_SUFFIXES:
@@ -5486,6 +5538,19 @@ def _expand_office(document: Path) -> list[tuple[str, str]]:
                 root = _office_xml(bundle, _OFFICE_BODY_MEMBER[suffix], budget)
                 if root is None:
                     return []
+                if suffix in _LEGACY_OOO_CLASS:
+                    # ADR-955：1.x 根与 office:class
+                    # 与后缀对账，改扩展名的 ODF/
+                    # 互改的四类 1.x 文档不冒充。
+                    doc_class = ""
+                    for key, value in root.attrib.items():
+                        if _local_tag(key) == "class":
+                            doc_class = value
+                    if (
+                        _local_tag(root.tag) != "document-content"
+                        or doc_class not in _LEGACY_OOO_CLASS[suffix]
+                    ):
+                        return []
                 lines = (
                     _ods_lines(root)
                     if suffix in _OFFICE_ODS_SUFFIXES
