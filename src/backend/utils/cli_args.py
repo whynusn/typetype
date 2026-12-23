@@ -131,6 +131,7 @@ from .import_expand import (
     FREECAD_SUFFIXES,
     GIMP_SUFFIXES,
     IDML_SUFFIXES,
+    ILLUSTRATOR_SUFFIXES,
     NOTEBOOK_SUFFIXES,
     OFD_SUFFIXES,
     OUTLINE_SUFFIXES,
@@ -358,7 +359,8 @@ def usage_text(version: str) -> str:
         "抽题名与文字标签为文本（至多 20 个）、\n"
         "  FreeCAD 文档 .FCStd 抽标签与标注文字为文本（至多 20 个）、\n"
         "  GIMP 文档 .xcf 抽注释与文字图层为文本（至多 20 个）、\n"
-        "  InDesign IDML 文档 .idml 抽题名与故事正文为文本（至多 20 个）\n"
+        "  InDesign IDML 文档 .idml 抽题名与故事正文为文本（至多 20 个）、\n"
+        "  Illustrator 文档 .ai/.ait 抽画板文字为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -1408,6 +1410,21 @@ def _open_arg_kind(
                 "没有故事正文的文档读不出文字）"
             )
         return "idml", None
+    if lowered.endswith(ILLUSTRATOR_SUFFIXES):
+        # ADR-962：Illustrator 文档
+        # 与 IDML 同口径预扫分类单
+        # 点，无画板文字/坏文件明说
+        # 退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"Illustrator 文档里没有可导入的文本: {_echo(arg)}"
+                "（抽画板文字，损坏、未勾 PDF 兼容"
+                "或文字已转曲的文档读不出文字）"
+            )
+        return "illustrator", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -1638,6 +1655,7 @@ def evaluate_cli_args(
                 "freecad",
                 "gimp",
                 "idml",
+                "illustrator",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -1799,6 +1817,8 @@ def evaluate_cli_args(
                 if kind == "gimp"
                 else "InDesign IDML 文档"
                 if kind == "idml"
+                else "Illustrator 文档"
+                if kind == "illustrator"
                 else _KIND_LABELS[kind]
             )
             return _error(

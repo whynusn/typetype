@@ -978,6 +978,7 @@
 | 959 | [FreeCAD 文档 .FCStd 导入](./959-freecad-import.md) | 2026-12-23 | accepted |
 | 960 | [GIMP 文档 .xcf 导入](./960-gimp-import.md) | 2026-12-23 | accepted |
 | 961 | [InDesign IDML 文档 .idml 导入](./961-idml-import.md) | 2026-12-23 | accepted |
+| 962 | [Illustrator 文档 .ai/.ait 导入](./962-illustrator-import.md) | 2026-12-23 | accepted |
 
 ---
 

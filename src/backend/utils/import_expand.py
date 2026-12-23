@@ -888,7 +888,7 @@ MODEL_SUFFIXES = (
 # 框图，均装界面文案，stdlib zipfile/
 # 有界 JSON/ElementTree 零依赖抽纯文
 # 本。图层名/样式/坐标/图片数据从不
-# 读；.fig/.ai/.indd 专有二进制与
+# 读；.fig/.indd 专有二进制与
 # .bmpr 数据库形不认。
 DESIGN_SUFFIXES = (".sketch", ".xd", ".bmml")
 # 白板后缀（ADR-924）：.canvas 是
@@ -1302,6 +1302,24 @@ GIMP_SUFFIXES = (".xcf",)
 # 认专用扩展名，.indd 专有二
 # 进制不认。
 IDML_SUFFIXES = (".idml",)
+# Illustrator 文档后缀
+# （ADR-962）：.ai 是 Adobe
+# Illustrator 原生文档、.ait
+# 是其模板同容器。现代形是
+# PDF 兼容包（%PDF- 头、画板
+# 即 PDF 页、私有编辑数据在
+# PieceInfo 流里），旧版
+# （3–8）形是 PostScript
+# （%!PS 头、文本 Tx/TX 算
+# 子）；按文件头分发到 PDF
+# （ADR-873）/PostScript
+# （ADR-918）展开单点，私有
+# 数据从不读。判定一律
+# name.lower().endswith；头
+# 形不符不认，未勾 PDF 兼容/
+# 文字已转曲读不出文字。只认
+# 专用扩展名。
+ILLUSTRATOR_SUFFIXES = (".ai", ".ait")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1920,6 +1938,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的正
                 # 文占原文件位置。
                 for member_kind, member_url in _expand_idml(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(ILLUSTRATOR_SUFFIXES):
+                # ADR-962：夹内 Illustrator
+                # 文档同顶层口径展开，抽出
+                # 的正文占原文件位置。
+                for member_kind, member_url in _expand_illustrator(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -6025,7 +6050,7 @@ def _expand_pdf(document: Path) -> list[tuple[str, str]]:
     FIFO/设备不挂死）并以 stat 尺寸封顶；QtPdf
     懒导入，模块缺失（平台未带 addons）回 []。
     """
-    if document.suffix.lower() not in PDF_SUFFIXES:
+    if document.suffix.lower() not in PDF_SUFFIXES + ILLUSTRATOR_SUFFIXES:
         return []
     cache = _zip_cache_dir(document, "typetype-import-pdf")
     if cache is None:
@@ -15114,6 +15139,11 @@ _PS_SHOW_OPS = frozenset(
         "yshow",
         "xyshow",
         "kshow",
+        # ADR-962：Illustrator 旧版
+        # 形文本算子（点文字/路径
+        # 文字 (串) Tx、段末 TX）。
+        "Tx",
+        "TX",
     }
 )
 _PS_DELIMITERS = b"()<>[]{}/%"
@@ -15384,19 +15414,40 @@ def _ps_strip_binary_sections(data: bytes) -> bytes:
     %%BeginBinary/%%BeginData/%%BeginFont
     到对应 %%End* 整段不分词：图片数据与
     CharStrings 二进制里偶然的括号/Tj 不
-    得冒充正文。段外逐字保留。
+    得冒充正文。段外逐字保留。ADR-962：
+    %%BeginPrivate 私有段与 Illustrator
+    %AI*_PrivateDataBegin/End 私有编辑
+    数据段同剥，%%EOF 之后（Illustrator
+    EPS 私有副本所在处）整段不扫——私有
+    副本与页面正文同文，扫了必重复；
+    %%BeginDocument 内嵌文档的 %%EOF
+    不截断外层。
     """
     lines = data.split(b"\n")
     kept: list[bytes] = []
     skipping = ""
+    document_depth = 0
     for line in lines:
         stripped = line.strip()
         if skipping:
-            if stripped.startswith(b"%%End" + skipping.encode()):
+            if stripped.startswith(b"%%End" + skipping.encode()) or (
+                skipping == "AIPrivate" and b"PrivateDataEnd" in stripped
+            ):
                 skipping = ""
             continue
+        if stripped.startswith(b"%%BeginDocument"):
+            document_depth += 1
+        elif stripped.startswith(b"%%EndDocument"):
+            document_depth = max(0, document_depth - 1)
+        elif not document_depth and (
+            stripped == b"%%EOF" or stripped.startswith(b"%%EOF ")
+        ):
+            break
+        if stripped.startswith(b"%AI") and b"PrivateDataBegin" in stripped:
+            skipping = "AIPrivate"
+            continue
         matched = False
-        for section in ("Binary", "Data", "Font", "Preview"):
+        for section in ("Binary", "Data", "Font", "Preview", "Private"):
             if stripped.startswith(b"%%Begin" + section.encode()):
                 skipping = section
                 matched = True
@@ -15469,11 +15520,16 @@ def _postscript_lines(data: bytes) -> list[str]:
     variables: dict[str, tuple[str, object]] = {}
     docinfo: list[str] = []
     last_move_y: float | None = None
+    # ADR-962：缓冲是否由逐字 show
+    # 攒成（路径文字/竖排），Tm 断
+    # 行判定用。
+    glyph_run = False
 
     def flush() -> None:
-        nonlocal total_chars
+        nonlocal total_chars, glyph_run
         text = "".join(buffer).strip()
         buffer.clear()
+        glyph_run = False
         for piece in text.splitlines():
             piece = piece.strip()
             if piece:
@@ -15481,10 +15537,11 @@ def _postscript_lines(data: bytes) -> list[str]:
                 total_chars += len(piece) + 1
 
     def emit(raw: bytes) -> None:
-        nonlocal shows
+        nonlocal shows, glyph_run
         shows += 1
         text = _ps_decode(raw)
         if text and (any(char.isalnum() for char in text) or buffer):
+            glyph_run = len(text) == 1 and (glyph_run or not buffer)
             buffer.append(text)
 
     def operand_text(token: tuple[str, object]) -> None:
@@ -15512,7 +15569,7 @@ def _postscript_lines(data: bytes) -> list[str]:
                 return
 
     def process(tokens: list[tuple[str, object]]) -> None:
-        nonlocal shows, last_move_y
+        nonlocal shows, last_move_y, glyph_run
         index = 0
         while index < len(tokens):
             if shows >= _MAX_POSTSCRIPT_SHOWS or (
@@ -15541,6 +15598,7 @@ def _postscript_lines(data: bytes) -> list[str]:
                     text = _ps_glyph_text(stack[-1][1])  # type: ignore[arg-type]
                     if text:
                         shows += 1
+                        glyph_run = len(text) == 1 and (glyph_run or not buffer)
                         buffer.append(text)
             elif op in ("T*", "BT", "ET", "showpage", "copypage"):
                 flush()
@@ -15551,7 +15609,13 @@ def _postscript_lines(data: bytes) -> list[str]:
                 elif buffer and not buffer[-1].endswith(" "):
                     buffer.append(" ")
             elif op == "Tm":
-                flush()
+                # ADR-962：路径文字逐字
+                # Tm 定位（Illustrator 旧
+                # 版形），逐字攒成的缓冲不
+                # 因 Tm 断行否则一词碎成
+                # 逐字行；竖排逐字同口径。
+                if not glyph_run:
+                    flush()
             elif op in ("moveto", "rmoveto"):
                 numbers = [item[1] for item in stack if item[0] == "num"]
                 if len(numbers) >= 2:
@@ -15742,7 +15806,7 @@ def _expand_postscript(document: Path) -> list[tuple[str, str]]:
     文。坏文件/无正文回 []，调用方按空
     包承接。只读本地文件、绝不执行。
     """
-    if document.suffix.lower() not in POSTSCRIPT_SUFFIXES:
+    if document.suffix.lower() not in POSTSCRIPT_SUFFIXES + ILLUSTRATOR_SUFFIXES:
         return []
     cache = _zip_cache_dir(document, "typetype-import-postscript")
     if cache is None:
@@ -28572,6 +28636,39 @@ def _expand_idml(document: Path) -> list[tuple[str, str]]:
     )
 
 
+# ---- Illustrator 文档展开（ADR-962） ----
+
+
+def _expand_illustrator(document: Path) -> list[tuple[str, str]]:
+    """展开 Illustrator 文档 → [(text, URL)]。
+
+    只看文件头分发（ADR-962）：现代形
+    %PDF- 头走 PDF 展开单点（ADR-873，
+    画板即 PDF 页逐页抽文字层，PieceInfo
+    私有编辑数据流从不读）；旧版形 %!PS
+    头（或 DOS EPS 二进制预览头）走
+    PostScript 展开单点（ADR-918，Tx/TX
+    文本算子、私有段与 %%EOF 后私有副
+    本不扫）。头形不符、未勾 PDF 兼容
+    （页上无文字层）、文字已转曲、损坏
+    一律回 []，调用方按空包承接。缓存/
+    封顶与两单点同口径。
+    """
+    if not document.name.lower().endswith(ILLUSTRATOR_SUFFIXES):
+        return []
+    try:
+        with open_regular_file(document, "rb") as handle:
+            head = handle.read(1024)
+    except OSError:
+        return []
+    stripped = head.removeprefix(codecs.BOM_UTF8).lstrip()
+    if stripped.startswith(b"%PDF-"):
+        return _expand_pdf(document)
+    if stripped.startswith(b"%!PS") or head.startswith(b"\xc5\xd0\xd3\xc6"):
+        return _expand_postscript(document)
+    return []
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -29410,6 +29507,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_idml(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(ILLUSTRATOR_SUFFIXES):
+            # ADR-962：Illustrator 文档
+            # 画板文字抽成单个文本进文
+            # 本组（占原文件在队列中的
+            # 位置）；不存在的无从展
+            # 开、不按后缀照收（同
+            # IDML）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_illustrator(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
