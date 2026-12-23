@@ -1334,6 +1334,18 @@ ILLUSTRATOR_SUFFIXES = (".ai", ".ait")
 # 务/附件不进正文。只认专用
 # 扩展名。
 MMAP_SUFFIXES = (".mmap", ".mmat", ".xmmap", ".xmmat")
+# SimpleMind 导图后缀
+# （ADR-964）：.smmx 是
+# SimpleMind 原生导图（zip 包、
+# document/mindmap.xml 是导图
+# 本体，topics 扁平列表靠
+# @parent 指回 @id、主题文字在
+# @text），同一 XML 裸存同认。
+# 判定一律 name.lower()-
+# .endswith；根形不符、没有主
+# 题文字不认，样式/图标/位置/
+# 附件不进正文。只认专用扩展名。
+SMMX_SUFFIXES = (".smmx",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1966,6 +1978,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 导图同顶层口径展开，抽出
                 # 的正文占原文件位置。
                 for member_kind, member_url in _expand_mmap(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(SMMX_SUFFIXES):
+                # ADR-964：夹内 SimpleMind
+                # 导图同顶层口径展开，抽出
+                # 的正文占原文件位置。
+                for member_kind, member_url in _expand_smmx(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -28932,6 +28951,253 @@ def _expand_mmap(document: Path) -> list[tuple[str, str]]:
     )
 
 
+# ---- SimpleMind 导图展开（ADR-964） ----
+
+_MAX_SMMX_TOPICS = 100_000
+_SMMX_RTF_MARKER = re.compile(r"\\([*/~_^`])(.*?)\\\1", re.DOTALL)
+
+
+def _smmx_decode(text: str, textfmt: str) -> str:
+    """SimpleMind 主题/备注文字 → 纯文本。
+
+    textfmt=rtf1 时反斜杠 N 是换行、
+    成对星号一类标记是粗斜删下划线
+    等行内格式，只留文字本身；普通
+    形原样。软连字符去掉（同
+    MindManager 口径）。
+    """
+    text = text.replace("\u00ad", "")
+    if textfmt != "rtf1":
+        return text
+    text = text.replace("\\N", "\n")
+    for _ in range(8):
+        stripped = _SMMX_RTF_MARKER.sub(r"\2", text)
+        if stripped == text:
+            break
+        text = stripped
+    return text
+
+
+def _smmx_element_text(element: ElementTree.Element) -> str:
+    """子元素文字：@text 优先，退到元素内文本。"""
+    raw = element.get("text") or ""
+    if raw.strip():
+        return _smmx_decode(raw, element.get("textfmt") or "")
+    return _smmx_decode("".join(element.itertext()), element.get("textfmt") or "")
+
+
+def _smmx_topic_parts(
+    topic: ElementTree.Element,
+) -> tuple[str, list[str], list[str]]:
+    """一个 topic → (标题, 备注行, 标签)。
+
+    标题在 @text（缺失退到 text 子
+    元素）；备注在 @note 或 note/
+    notes 子元素，标签在 label 子
+    元素（或 labels 容器内）；样式/
+    图标/位置子元素不进正文。
+    """
+    title = _smmx_decode(topic.get("text") or "", topic.get("textfmt") or "")
+    notes: list[str] = []
+    labels: list[str] = []
+    raw_note = topic.get("note") or ""
+    if raw_note.strip():
+        notes.extend(
+            line
+            for line in _smmx_decode(raw_note, topic.get("textfmt") or "").splitlines()
+            if line.strip()
+        )
+    for child in topic:
+        tag = _local_tag(child.tag).lower()
+        if tag == "text" and not title.strip():
+            title = _smmx_element_text(child)
+        elif tag in ("note", "notes"):
+            notes.extend(
+                line for line in _smmx_element_text(child).splitlines() if line.strip()
+            )
+        elif tag == "label":
+            label = _smmx_element_text(child).strip()
+            if label:
+                labels.append(label)
+        elif tag == "labels":
+            for sub in child:
+                if _local_tag(sub.tag).lower() == "label":
+                    label = _smmx_element_text(sub).strip()
+                    if label:
+                        labels.append(label)
+    return title, notes, labels
+
+
+def _smmx_relation_labels(mindmap: ElementTree.Element) -> list[str]:
+    """跨连线标签 → 顶层节点文字（无标签不进）。
+
+    relation/crosslink 的 @text/@label
+    或 label/text 子元素是连线说明；
+    连线本身的端点/样式不进正文。
+    """
+    labels: list[str] = []
+    for element in mindmap.iter():
+        if _local_tag(element.tag).lower() not in ("relation", "crosslink"):
+            continue
+        raw = element.get("text") or element.get("label") or ""
+        label = _smmx_decode(raw, element.get("textfmt") or "").strip()
+        if not label:
+            for child in element:
+                if _local_tag(child.tag).lower() in ("label", "text"):
+                    label = _smmx_element_text(child).strip()
+                    if label:
+                        break
+        if label:
+            labels.append(label)
+    return labels
+
+
+def _smmx_items(root: ElementTree.Element) -> list[tuple[int, str, list[str], list]]:
+    """导图根 → 节点流 (深度, 主题, 备注, 标签)。
+
+    topics 是扁平列表、层级由
+    @parent 指回 @id（中心主题
+    parent=-1，可多个）；按文档序
+    深度优先，父缺失的孤儿回顶层，
+    环形引用靠已访集断开不死循环。
+    多个 mindmap 依次展开，跨连线
+    标签作顶层节点殿后。主题封顶。
+    """
+    if _local_tag(root.tag).lower() == "mindmap":
+        mindmaps = [root]
+    else:
+        mindmaps = [
+            child for child in root if _local_tag(child.tag).lower() == "mindmap"
+        ] or [root]
+    items: list[tuple[int, str, list[str], list]] = []
+    for mindmap in mindmaps:
+        topics: list[ElementTree.Element] = []
+        for element in mindmap.iter():
+            if _local_tag(element.tag).lower() == "topics":
+                topics.extend(
+                    child
+                    for child in element
+                    if _local_tag(child.tag).lower() == "topic"
+                )
+        topics = topics[:_MAX_SMMX_TOPICS]
+        ids = {topic.get("id") for topic in topics if topic.get("id") not in (None, "")}
+        children: dict[str, list[ElementTree.Element]] = {}
+        roots: list[ElementTree.Element] = []
+        for topic in topics:
+            parent = topic.get("parent")
+            if parent in (None, "", "-1") or parent not in ids:
+                roots.append(topic)
+            else:
+                children.setdefault(parent, []).append(topic)
+        visited: set[int] = set()
+        stack: list[tuple[ElementTree.Element, int]] = [
+            (topic, 0) for topic in reversed(roots)
+        ]
+        while stack:
+            topic, depth = stack.pop()
+            if id(topic) in visited:
+                continue
+            visited.add(id(topic))
+            title, notes, labels = _smmx_topic_parts(topic)
+            items.append((depth, title, notes, labels))
+            for child in reversed(children.get(topic.get("id") or "", [])):
+                stack.append((child, depth + 1))
+        # 环里够不着的主题回顶层，不丢正文。
+        for topic in topics:
+            if id(topic) not in visited:
+                title, notes, labels = _smmx_topic_parts(topic)
+                items.append((0, title, notes, labels))
+        for label in _smmx_relation_labels(mindmap):
+            items.append((0, label, [], []))
+    return items
+
+
+def _smmx_lines(document: Path) -> list[str]:
+    """一份 SimpleMind 导图 → 主题与备注行（坏包回空）。
+
+    .smmx 是 zip 包（document/
+    mindmap.xml 是导图本体）或同一
+    XML 裸存双形。根须是
+    simplemind-mindmaps（或带
+    topics 的 mindmap），后缀与内
+    容形不符整份拒绝。层级由缩进
+    表达（同大纲口径，ADR-882），
+    备注缩进一层跟在主题后、标签
+    并到标题行尾；样式/图标/位置/
+    附件不进正文。成员 XML 封顶
+    64MiB、带 ENTITY 的拒绝（同办
+    公文档口径）；节点/字数封顶同
+    大纲。没有主题文字与备注不认。
+    """
+    root = None
+    try:
+        bundle = zipfile.ZipFile(document)
+    except (OSError, zipfile.BadZipFile):
+        bundle = None
+    if bundle is not None:
+        budget = [_MAX_ZIP_TOTAL_BYTES]
+        with bundle:
+            names = [info.filename for info in bundle.infolist()]
+            member = next(
+                (n for n in names if n.lower() == "document/mindmap.xml"),
+                "",
+            ) or next(
+                (
+                    n
+                    for n in names
+                    if n.lower() == "mindmap.xml" or n.lower().endswith("/mindmap.xml")
+                ),
+                "",
+            )
+            if not member:
+                return []
+            root = _office_xml(bundle, member, budget)
+    else:
+        try:
+            data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+        except OSError:
+            return []
+        root = _parse_outline_xml(data)
+    if root is None:
+        return []
+    root_tag = _local_tag(root.tag).lower()
+    if root_tag == "mindmap":
+        if not any(
+            _local_tag(element.tag).lower() == "topics" for element in root.iter()
+        ):
+            return []
+    elif root_tag != "simplemind-mindmaps":
+        return []
+    items = _smmx_items(root)
+    if not any(title.strip() or notes for _d, title, notes, _l in items):
+        return []
+    return _collect_outline(items)
+
+
+def _expand_smmx(document: Path) -> list[tuple[str, str]]:
+    """展开 SimpleMind 导图 → [(text, URL)]。
+
+    与 MindManager 同缓存口径
+    （ADR-964）：主题与备注抽成单
+    个纯文本 .txt 进
+    typetype-import-smmx 缓存；坏
+    包/没有主题文字回 []，调用方按
+    空包承接。只读本地文件，不跟随
+    链接与附件。
+    """
+    if not document.name.lower().endswith(SMMX_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-smmx")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(
+        document, cache, "SimpleMind 导图", _smmx_lines(document)
+    )
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -29794,6 +30060,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_mmap(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(SMMX_SUFFIXES):
+            # ADR-964：SimpleMind 导图
+            # 主题与备注抽成单个文本进
+            # 文本组（占原文件在队列中
+            # 的位置）；不存在的无从展
+            # 开、不按后缀照收（同
+            # MindManager）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_smmx(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

@@ -980,6 +980,7 @@
 | 961 | [InDesign IDML 文档 .idml 导入](./961-idml-import.md) | 2026-12-23 | accepted |
 | 962 | [Illustrator 文档 .ai/.ait 导入](./962-illustrator-import.md) | 2026-12-23 | accepted |
 | 963 | [MindManager 导图 .mmap/.mmat/.xmmap/.xmmat 导入](./963-mmap-import.md) | 2026-12-23 | accepted |
+| 964 | [SimpleMind 导图 .smmx 导入](./964-smmx-import.md) | 2026-12-23 | accepted |
 
 ---
 
