@@ -273,7 +273,8 @@ def test_text_dialog_xgmml_expands_and_filter_lists_it(tmp_path):
     bridge.openTextFileDialog()
 
     assert (
-        "*.cxl *.gexf *.xgmml *.tgf *.gv *.net *.txt.gz" in _FakeFileDialog.filters[0]
+        "*.cxl *.gexf *.xgmml *.tgf *.gv *.net *.sif *.txt.gz"
+        in _FakeFileDialog.filters[0]
     )
     assert [Path(file_url_to_path(u) or u).name for u in previews] == ["graph.txt"]
     assert Bridge._dialog_import_paths([str(path)], "font") == []

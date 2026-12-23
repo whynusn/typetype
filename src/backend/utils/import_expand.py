@@ -1411,6 +1411,15 @@ GV_SUFFIXES = (".gv",)
 # 符整份拒绝不按后缀猜。只认专
 # 用扩展名 .net。
 PAJEK_SUFFIXES = (".net",)
+# SIF 图后缀（ADR-971）：.sif 是
+# Cytoscape 的简单交互格式纯文
+# 本图（每行「源 关系 目标…」
+# 或孤立节点一行，制表符分隔时
+# 节点名可含空格）。判定一律
+# name.lower().endswith；两字段
+# 行形不符整份拒绝。只认专用扩
+# 展名 .sif。
+SIF_SUFFIXES = (".sif",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2092,6 +2101,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_pajek(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(SIF_SUFFIXES):
+                # ADR-971：夹内 SIF 图同
+                # 顶层口径展开，抽出的正
+                # 文占原文件位置。
+                for member_kind, member_url in _expand_sif(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -30667,6 +30683,105 @@ def _expand_pajek(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Pajek 图", _pajek_lines(document))
 
 
+# ---- SIF 图展开（ADR-971） ----
+_MAX_SIF_LINES = 100_000
+_MAX_SIF_TEXT_CHARS = 16_000_000
+
+
+def _sif_lines(document: Path) -> list[str]:
+    """一份 SIF 图 → 节点/关系行（坏文件回空）。
+
+    .sif 是 Cytoscape 简单交互格
+    式纯文本图：每行「源 关系 目
+    标…」（一源多目标同行展开），
+    孤立节点单独一行；含制表符的
+    行按制表符分字段（节点名可含
+    空格），否则按空白分。节点按
+    首现序逐行去重（边里反复出现
+    不是重复定义），关系按无向拼
+    行（横线，关系类型缀后；同文
+    关系不去重）。两字段行形不符
+    整份拒绝，不按后缀猜。编码走
+    本地文本单点（BOM/UTF-8/
+    GB18030）；文件封顶 64MiB，
+    行/字数封顶同 Pajek。没有节
+    点文字不认。
+    """
+    try:
+        text = decode_local_text(read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return []
+    nodes: list[str] = []
+    seen: set[str] = set()
+    relations: list[tuple[str, str, str]] = []
+
+    def note(name: str) -> None:
+        if name and name not in seen:
+            seen.add(name)
+            nodes.append(name)
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if "\t" in raw_line:
+            fields = [_docbook_clean(part) for part in raw_line.split("\t")]
+            fields = [field for field in fields if field]
+        else:
+            fields = [_docbook_clean(part) for part in line.split()]
+        if len(fields) == 2 or not fields:
+            return []
+        if len(fields) == 1:
+            note(fields[0])
+            continue
+        source, relation, targets = fields[0], fields[1], fields[2:]
+        note(source)
+        for target in targets:
+            note(target)
+            relations.append((source, target, relation))
+    if not nodes:
+        return []
+    lines: list[str] = []
+    total = 0
+
+    def add(line: str) -> bool:
+        nonlocal total
+        if len(lines) >= _MAX_SIF_LINES or total + len(line) > _MAX_SIF_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        return True
+
+    for name in nodes:
+        if not add(name):
+            return lines
+    for source, target, relation in relations:
+        if not add(f"{source} — {target}：{relation}"):
+            return lines
+    return lines
+
+
+def _expand_sif(document: Path) -> list[tuple[str, str]]:
+    """展开 SIF 图 → [(text, URL)]。
+
+    与 Pajek 同缓存口径
+    （ADR-971）：节点与关系抽成
+    单个纯文本 .txt 进
+    typetype-import-sif 缓存；坏
+    文件/没有文字回 []，调用方
+    按空包承接。只读本地文件。
+    """
+    if not document.name.lower().endswith(SIF_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-sif")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "SIF 图", _sif_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -31610,6 +31725,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_pajek(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(SIF_SUFFIXES):
+            # ADR-971：SIF 图节点与关
+            # 系抽成单个文本进文本组
+            # （占原文件在队列中的位
+            # 置）；不存在的无从展开、
+            # 不按后缀照收（同
+            # Pajek）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_sif(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

@@ -286,7 +286,7 @@ def test_text_dialog_smmx_expands_and_filter_lists_it(tmp_path):
     bridge.openTextFileDialog()
 
     assert (
-        "*.xmmat *.smmx *.cxl *.gexf *.xgmml *.tgf *.gv *.net *.txt.gz"
+        "*.xmmat *.smmx *.cxl *.gexf *.xgmml *.tgf *.gv *.net *.sif *.txt.gz"
         in _FakeFileDialog.filters[0]
     )
     assert [Path(file_url_to_path(u) or u).name for u in previews] == ["plan.txt"]
