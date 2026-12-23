@@ -1379,6 +1379,16 @@ GEXF_SUFFIXES = (".gexf",)
 # 数值/图形不进正文。只认专用
 # 扩展名 .xgmml。
 XGMML_SUFFIXES = (".xgmml",)
+# TGF 图后缀（ADR-968）：.tgf 是
+# Trivial Graph Format 纯文本图
+# 形（# 单独一行分隔：上段节点
+# 表「id 标签」、下段边表「源
+# 目标 标签」，靠 id 互指）。
+# 判定一律 name.lower().endswith；
+# 没有节点行、没有节点/边文字
+# 不认，id 本身不进正文。只认
+# 专用扩展名 .tgf。
+TGF_SUFFIXES = (".tgf",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2039,6 +2049,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_xgmml(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(TGF_SUFFIXES):
+                # ADR-968：夹内 TGF 图同
+                # 顶层口径展开，抽出的正
+                # 文占原文件位置。
+                for member_kind, member_url in _expand_tgf(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -29831,6 +29848,127 @@ def _expand_xgmml(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "XGMML 图", _xgmml_lines(document))
 
 
+# ---- TGF 图展开（ADR-968） ----
+_MAX_TGF_LINES = 100_000
+_MAX_TGF_TEXT_CHARS = 16_000_000
+
+
+def _tgf_label(raw: str) -> str:
+    """TGF 标签清洗：剥成对双引号后同 DocBook 口径压空白。"""
+    label = raw.strip()
+    if len(label) >= 2 and label[0] == label[-1] == '"':
+        label = label[1:-1]
+    return _docbook_clean(label)
+
+
+def _tgf_lines(document: Path) -> list[str]:
+    """一份 TGF 图 → 节点/边标签行（坏文件回空）。
+
+    .tgf 是 Trivial Graph Format
+    纯文本图：单独一行的 # 分隔
+    节点表与边表，节点行「id 标
+    签」、边行「源id 目标id 标
+    签」，标签可含空格、可加双引
+    号。节点标签逐行（同 id 重复
+    定义逐行出、边互指取首个标
+    签），边按无向拼关系行（横
+    线，边标签缀后；端点无标签
+    或未定义时只出边标签）。#
+    开头的其余行作注释跳过，缺
+    分隔行时整份按节点表。id 本
+    身不进正文。编码走本地文本
+    单点（BOM/UTF-8/GB18030）；
+    文件封顶 64MiB，行/字数封
+    顶同 XGMML。没有节点行、没
+    有节点与边文字不认，同文不
+    去重。
+    """
+    try:
+        text = decode_local_text(read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return []
+    node_labels: dict[str, str] = {}
+    node_lines: list[str] = []
+    edge_rows: list[tuple[str, str, str]] = []
+    in_edges = False
+    seen_node = False
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line == "#":
+            in_edges = True
+            continue
+        if line.startswith("#"):
+            continue
+        if in_edges:
+            parts = line.split(None, 2)
+            if len(parts) < 2:
+                continue
+            label = _tgf_label(parts[2]) if len(parts) > 2 else ""
+            edge_rows.append((parts[0], parts[1], label))
+        else:
+            seen_node = True
+            parts = line.split(None, 1)
+            label = _tgf_label(parts[1]) if len(parts) > 1 else ""
+            if parts[0] not in node_labels:
+                node_labels[parts[0]] = label
+            if label:
+                node_lines.append(label)
+    if not seen_node:
+        return []
+    lines: list[str] = []
+    total = 0
+
+    def add(line: str) -> bool:
+        nonlocal total
+        if not line:
+            return True
+        if len(lines) >= _MAX_TGF_LINES or total + len(line) > _MAX_TGF_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        return True
+
+    for label in node_lines:
+        if not add(label):
+            return lines
+    for source_id, target_id, label in edge_rows:
+        source = node_labels.get(source_id, "")
+        target = node_labels.get(target_id, "")
+        if source and target:
+            relation = f"{source} — {target}"
+            if label:
+                relation = f"{relation}：{label}"
+            if not add(relation):
+                return lines
+        elif label and not add(label):
+            return lines
+    return lines
+
+
+def _expand_tgf(document: Path) -> list[tuple[str, str]]:
+    """展开 TGF 图 → [(text, URL)]。
+
+    与 XGMML 同缓存口径
+    （ADR-968）：节点与边抽成单
+    个纯文本 .txt 进
+    typetype-import-tgf 缓存；坏
+    文件/没有节点与边文字回 []，
+    调用方按空包承接。只读本地
+    文件。
+    """
+    if not document.name.lower().endswith(TGF_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-tgf")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "TGF 图", _tgf_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -30739,6 +30877,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_xgmml(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(TGF_SUFFIXES):
+            # ADR-968：TGF 图节点与边
+            # 抽成单个文本进文本组
+            # （占原文件在队列中的位
+            # 置）；不存在的无从展开、
+            # 不按后缀照收（同 XGMML）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_tgf(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
