@@ -124,6 +124,7 @@ from .import_expand import (
     GML_SUFFIXES,
     DBF_SUFFIXES,
     TCX_SUFFIXES,
+    HWPX_SUFFIXES,
     NOTEBOOK_SUFFIXES,
     OFD_SUFFIXES,
     OUTLINE_SUFFIXES,
@@ -342,7 +343,8 @@ def usage_text(version: str) -> str:
         "  OSM 地图数据 .osm 抽地名与说明为文本（至多 20 个）、\n"
         "  GML 地理标记 .gml 抽地名与说明为文本（至多 20 个）、\n"
         "  DBF 属性表 .dbf 抽名称与说明为文本（至多 20 个）、\n"
-        "  TCX 运动记录 .tcx 抽活动/课程名称与备注为文本（至多 20 个）\n"
+        "  TCX 运动记录 .tcx 抽活动/课程名称与备注为文本（至多 20 个）、\n"
+        "  HWPX 文档 .hwpx 抽题名与正文为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -1292,6 +1294,20 @@ def _open_arg_kind(
                 "没有名称备注的运动记录读不出文字）"
             )
         return "tcx", None
+    if lowered.endswith(HWPX_SUFFIXES):
+        # ADR-954：HWPX 文档与 TCX 同
+        # 口径预扫分类单点，无正文/坏
+        # 文件明说退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"HWPX 文档里没有可导入的文本: {_echo(arg)}"
+                "（抽题名与正文，损坏或只有题名"
+                "没有正文的文档读不出文字）"
+            )
+        return "hwpx", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -1515,6 +1531,7 @@ def evaluate_cli_args(
                 "gml",
                 "dbf",
                 "tcx",
+                "hwpx",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -1662,6 +1679,8 @@ def evaluate_cli_args(
                 if kind == "dbf"
                 else "TCX 运动记录"
                 if kind == "tcx"
+                else "HWPX 文档"
+                if kind == "hwpx"
                 else _KIND_LABELS[kind]
             )
             return _error(

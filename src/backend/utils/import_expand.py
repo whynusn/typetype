@@ -1195,6 +1195,21 @@ DBF_SUFFIXES = (".dbf",)
 # 构化口径（ADR-926），只认专用
 # 扩展名。
 TCX_SUFFIXES = (".tcx",)
+# HWPX 文档后缀（ADR-954）：
+# .hwpx 是 Hancom Hangul 的
+# OWPML 文档（韩国办公软件的开放
+# 格式，zip 容器，Contents/
+# section*.xml 的 hp:p/hp:t 载正
+# 文、content.hpf 载题名与节
+# 序），zip+XML 解析零依赖抽纯文
+# 本。判定一律
+# name.lower().endswith；包内无
+# section 成员或节根不是 sec 不
+# 认，样式/预览截断文本/页眉页
+# 脚/脚注/公式脚本不进正文。旧
+# 二进制 .hwp 不认，只认专用扩展
+# 名。
+HWPX_SUFFIXES = (".hwpx",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1764,6 +1779,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的正文
                 # 占原文件位置。
                 for member_kind, member_url in _expand_tcx(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(HWPX_SUFFIXES):
+                # ADR-954：夹内 HWPX 文档同
+                # 顶层口径展开，抽出的正文占
+                # 原文件位置。
+                for member_kind, member_url in _expand_hwpx(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -26637,6 +26659,278 @@ def _expand_tcx(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "TCX 运动记录", _tcx_lines(document))
 
 
+# ---- HWPX 文档展开（ADR-954） ----
+# .hwpx 是 Hancom Hangul 的 OWPML
+# 文档（韩国办公软件的开放格式，
+# zip 容器）：Contents/section*.xml
+# 的 hp:p/hp:t 载正文，表格 hp:tbl
+# 行列、题注、图形文字同在节内，
+# Contents/content.hpf 载题名与节
+# 序，正是跟打素材。样式
+# header.xml、预览
+# Preview/PrvText.txt（截断预览，
+# 不是全文，拿它冒充正文会缺字）、
+# BinData 图片、页眉页脚/脚注尾
+# 注/公式脚本/控件参数（超链接地
+# 址、书签、域参数）不进正文；韩
+# 文词间空格有意义，清洗只压连续
+# 空白、不删词间空格（与汉字折行
+# 清洗口径不同）。只有题名没有正
+# 文不认（同 AbiWord）。只读本地
+# 文件、不联网（零服务器铁律），
+# 域里的外链不跟随。
+_MAX_HWPX_LINES = 100_000
+_MAX_HWPX_TEXT_CHARS = 16_000_000
+_MAX_HWPX_SECTIONS = 1_000
+_MAX_HWPX_DEPTH = 200
+_HWPX_SECTION_RE = re.compile(r"Contents/section(\d+)\.xml")
+_HWPX_SKIP = frozenset(
+    {
+        "secPr",
+        "linesegarray",
+        "header",
+        "footer",
+        "footNote",
+        "endNote",
+        "equation",
+        "ctrl",
+    }
+)
+
+
+def _hwpx_clean(text: str) -> str:
+    """连续空白压单空格；制表符分格保留。
+
+    韩文词间空格是分词本身，只压不
+    删；格内空白同口径。
+    """
+    cells = [" ".join(cell.split()) for cell in text.split("\t")]
+    return "\t".join(cells).strip("\t")
+
+
+def _hwpx_inline(node: ElementTree.Element, depth: int) -> list[str]:
+    """段内行内文字（hp:t 拼接，tab/换行照留）。
+
+    嵌套表格/图形文字/题注不是段内
+    文字，由块收集另行收；页眉页
+    脚/脚注/公式/控件整棵跳过。
+    """
+    parts: list[str] = []
+
+    def collect(current: ElementTree.Element, level: int) -> None:
+        if level > _MAX_HWPX_DEPTH:
+            return
+        for child in current:
+            tag = _local_tag(child.tag)
+            if tag == "t":
+                parts.append("".join(child.itertext()))
+            elif tag == "tab":
+                parts.append("\t")
+            elif tag == "lineBreak":
+                parts.append("\n")
+            elif tag in _HWPX_SKIP or tag in ("tbl", "drawText", "caption"):
+                continue
+            else:
+                collect(child, level + 1)
+
+    collect(node, depth)
+    lines = [_hwpx_clean(part) for part in "".join(parts).split("\n")]
+    return [line for line in lines if line]
+
+
+def _hwpx_cell_text(node: ElementTree.Element, depth: int) -> str:
+    """表格格文字（格内段落/嵌套表行空格连，不丢段）。"""
+    parts: list[str] = []
+    _hwpx_collect(node, parts, depth)
+    return " ".join(" ".join(part.replace("\t", " ") for part in parts).split())
+
+
+def _hwpx_table_rows(node: ElementTree.Element, depth: int) -> list[str]:
+    """表格 → 题注行 + 行文本（同行格制表符连，空格照留）。"""
+    rows: list[str] = []
+    for child in node:
+        tag = _local_tag(child.tag)
+        if tag == "caption":
+            _hwpx_collect(child, rows, depth + 1)
+        elif tag == "tr":
+            cells = [
+                _hwpx_cell_text(cell, depth + 1)
+                for cell in child
+                if _local_tag(cell.tag) == "tc"
+            ]
+            row = "\t".join(cells)
+            if row.strip("\t"):
+                rows.append(row)
+    return rows
+
+
+def _hwpx_nested(node: ElementTree.Element, out: list[str], depth: int) -> None:
+    """段内嵌套块（表格/图形文字/题注）按文档序收。"""
+    if depth > _MAX_HWPX_DEPTH:
+        return
+    for child in node:
+        tag = _local_tag(child.tag)
+        if tag in _HWPX_SKIP:
+            continue
+        if tag in ("tbl", "drawText", "caption"):
+            _hwpx_collect(child, out, depth + 1)
+        elif tag != "p":
+            _hwpx_nested(child, out, depth + 1)
+
+
+def _hwpx_collect(node: ElementTree.Element, out: list[str], depth: int = 0) -> None:
+    """文档序收集段落/表格行（深度与行数封顶）。"""
+    if depth > _MAX_HWPX_DEPTH or len(out) >= _MAX_HWPX_LINES:
+        return
+    tag = _local_tag(node.tag)
+    if tag in _HWPX_SKIP:
+        return
+    if tag == "tbl":
+        out.extend(_hwpx_table_rows(node, depth))
+    elif tag == "p":
+        out.extend(_hwpx_inline(node, depth))
+        _hwpx_nested(node, out, depth)
+    else:
+        for child in node:
+            _hwpx_collect(child, out, depth + 1)
+            if len(out) >= _MAX_HWPX_LINES:
+                break
+    if len(out) > _MAX_HWPX_LINES:
+        del out[_MAX_HWPX_LINES:]
+
+
+def _hwpx_section_names(
+    bundle: zipfile.ZipFile, budget: list[int]
+) -> tuple[list[str], str]:
+    """节成员序 + 题名（content.hpf spine 优先）。
+
+    spine 的 itemref 经 manifest 指
+    向节成员（文件名序号不等于阅读
+    序，删节后更对不上，同 pptx 口
+    径）；content.hpf 缺失/坏/指不
+    上时回落 section 序号自然序。
+    只认 Contents/section<序号>.xml
+    形，包外路径不跟随。
+    """
+    fallback: list[tuple[int, str]] = []
+    has_hpf = False
+    for info in bundle.infolist():
+        if info.filename == "Contents/content.hpf":
+            has_hpf = True
+        match = _HWPX_SECTION_RE.fullmatch(info.filename)
+        if match:
+            fallback.append((int(match.group(1)), info.filename))
+    fallback_names = [name for _num, name in sorted(set(fallback))]
+    title = ""
+    ordered: list[str] = []
+    if has_hpf:
+        root = _office_xml(bundle, "Contents/content.hpf", budget)
+        if root is not None and _local_tag(root.tag) == "package":
+            manifest: dict[str, str] = {}
+            spine: list[str] = []
+            for element in root.iter():
+                tag = _local_tag(element.tag)
+                if tag == "title" and not title:
+                    title = _hwpx_clean("".join(element.itertext()))
+                elif tag == "item":
+                    manifest[element.get("id", "")] = element.get("href", "")
+                elif tag == "itemref":
+                    spine.append(element.get("idref", ""))
+            known = set(fallback_names)
+            seen: set[str] = set()
+            for idref in spine:
+                href = manifest.get(idref, "").split("#", 1)[0].lstrip("/")
+                if not href:
+                    continue
+                resolved = posixpath.normpath(
+                    href
+                    if href.startswith("Contents/")
+                    else posixpath.join("Contents", href)
+                )
+                if (
+                    _HWPX_SECTION_RE.fullmatch(resolved)
+                    and resolved in known
+                    and resolved not in seen
+                ):
+                    seen.add(resolved)
+                    ordered.append(resolved)
+    names = ordered or fallback_names
+    return names[:_MAX_HWPX_SECTIONS], title
+
+
+def _hwpx_lines(document: Path) -> list[str]:
+    """一份 HWPX 文档 → 题名与正文行（坏文件回空）。
+
+    题名先行（content.hpf 的
+    title），正文按节序、段落序；
+    包内无 section 成员、节根不是
+    sec、只有题名没有正文回空。正
+    文 XML 合计封顶 64MiB、带
+    DOCTYPE 的成员拒绝（同办公文
+    档口径，防实体膨胀）；行/字数
+    封顶，大文档只取前部。
+    """
+    try:
+        bundle = zipfile.ZipFile(document)
+    except (OSError, zipfile.BadZipFile):
+        return []
+    budget = [_MAX_ZIP_TOTAL_BYTES]
+    lines: list[str] = []
+    total = 0
+    has_body = False
+
+    def add(line: str, *, body: bool) -> bool:
+        nonlocal total, has_body
+        if not line:
+            return True
+        if len(lines) >= _MAX_HWPX_LINES:
+            return False
+        if total + len(line) > _MAX_HWPX_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        has_body = has_body or body
+        return True
+
+    with bundle:
+        names, title = _hwpx_section_names(bundle, budget)
+        if not names:
+            return []
+        if title:
+            add(title, body=False)
+        for name in names:
+            root = _office_xml(bundle, name, budget)
+            if root is None or _local_tag(root.tag) != "sec":
+                continue
+            collected: list[str] = []
+            _hwpx_collect(root, collected)
+            for line in collected:
+                if not add(line, body=True):
+                    return lines if has_body else []
+    return lines if has_body else []
+
+
+def _expand_hwpx(document: Path) -> list[tuple[str, str]]:
+    """展开 HWPX 文档 → [(text, URL)]。
+
+    与 TCX 同缓存口径（ADR-954）：
+    题名与正文抽成单个纯文本 .txt
+    进 typetype-import-hwpx 缓存；
+    坏文件/只有题名没有正文回 []，
+    调用方按空包承接。只读本地文
+    件，不跟随域外链。
+    """
+    if not document.name.lower().endswith(HWPX_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-hwpx")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "HWPX 文档", _hwpx_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -27394,6 +27688,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_tcx(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(HWPX_SUFFIXES):
+            # ADR-954：HWPX 文档题名与正
+            # 文抽成单个文本进文本组（占
+            # 原文件在队列中的位置）；不
+            # 存在的无从展开、不按后缀照
+            # 收（同 TCX）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_hwpx(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
