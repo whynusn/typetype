@@ -1420,6 +1420,18 @@ PAJEK_SUFFIXES = (".net",)
 # 行形不符整份拒绝。只认专用扩
 # 展名 .sif。
 SIF_SUFFIXES = (".sif",)
+# LEDA 图后缀（ADR-972）：.gw
+# 是 GraphWin 的外部图格式、.lgr
+# 是 LEDA 原生图格式，均为纯文
+# 本（LEDA.GRAPH 头、节点/边
+# 类型行、-1 有向/-2 无向、节
+# 点表与边表数据都在 |{ }| 里，
+# .gw 尾部可跟 GraphWin 布局段
+# 带用户标签）。判定一律
+# name.lower().endswith；头/计
+# 数/端点形不符整份拒绝。只认
+# 专用扩展名 .gw/.lgr。
+LEDA_SUFFIXES = (".gw", ".lgr")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2108,6 +2120,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 顶层口径展开，抽出的正
                 # 文占原文件位置。
                 for member_kind, member_url in _expand_sif(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(LEDA_SUFFIXES):
+                # ADR-972：夹内 LEDA 图
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_leda(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -30782,6 +30801,217 @@ def _expand_sif(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "SIF 图", _sif_lines(document))
 
 
+# ---- LEDA 图展开（ADR-972） ----
+_MAX_LEDA_LINES = 100_000
+_MAX_LEDA_TEXT_CHARS = 16_000_000
+
+
+def _leda_payload(line: str) -> str | None:
+    """|{...}| 数据段 → 清洗文字（形不符回 None）。"""
+    stripped = line.strip()
+    if stripped.startswith("|{") and stripped.endswith("}|"):
+        return _docbook_clean(stripped[2:-2])
+    return None
+
+
+def _leda_layout_labels(
+    rest: list[str], node_count: int, edge_count: int
+) -> tuple[list[str], list[str]] | None:
+    """GraphWin 布局段 → (节点用户标签, 边用户标签)。
+
+    布局段是图段之后的可选绘图
+    参数：7 行全局参数、每节点一
+    行属性（11 个定长字段后跟用
+    户标签）、每边一行属性（8 个
+    字段、两端锚点、折线点数与
+    折线点后跟用户标签）。形不
+    符回 None，调用方只丢布局标
+    签、不连带拒绝图段正文。
+    """
+    if len(rest) < 7 + node_count + edge_count:
+        return None
+    if not rest[0].startswith("GraphWin"):
+        return None
+    node_labels: list[str] = []
+    for line in rest[7 : 7 + node_count]:
+        parts = line.split(None, 11)
+        if len(parts) < 11:
+            return None
+        try:
+            [float(part) for part in parts[:11]]
+        except ValueError:
+            return None
+        node_labels.append(_docbook_clean(parts[11]) if len(parts) > 11 else "")
+    edge_labels: list[str] = []
+    for line in rest[7 + node_count : 7 + node_count + edge_count]:
+        parts = line.split()
+        if len(parts) < 11:
+            return None
+        try:
+            [float(part) for part in parts[:8]]
+            bends = int(parts[10])
+        except ValueError:
+            return None
+        if bends < 0 or len(parts) < 11 + bends:
+            return None
+        if not (parts[8].startswith("(") and parts[9].startswith("(")):
+            return None
+        edge_labels.append(_docbook_clean(" ".join(parts[11 + bends :])))
+    return node_labels, edge_labels
+
+
+def _leda_lines(document: Path) -> list[str]:
+    """一份 LEDA 图 → 节点/边标签行（坏文件回空）。
+
+    .gw/.lgr 是 LEDA/GraphWin 纯
+    文本图：*.GRAPH 头、节点/边
+    类型两行、-1 有向或 -2 无向
+    （GraphWin 旧例可省方向行，
+    按无向），其后节点计数与逐
+    行 |{数据}|、边计数与逐行
+    「源 目标 反向边号 |{数据}|」
+    （节点 1 起编号）；# 开头是
+    注释行。节点数据为空时取布
+    局段用户标签（void 图的文字
+    只在那里），边同理。节点标
+    签逐行出（同文不去重，同
+    TGF 节点表），边按方向拼行
+    （有向箭头、无向横线，边标
+    签缀后；端点无标签时只出边
+    标签）。头/计数/端点越界形
+    不符整份拒绝，布局段形不符
+    只丢布局标签。编码走本地文
+    本单点（BOM/UTF-8/
+    GB18030）；文件封顶 64MiB，
+    行/字数封顶同 SIF。没有节点
+    文字不认。
+    """
+    try:
+        text = decode_local_text(read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return []
+    rows = [
+        line.strip()
+        for line in text.splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    if len(rows) < 4:
+        return []
+    header = rows[0]
+    if len(header.split()) != 1 or not header.upper().endswith(".GRAPH"):
+        return []
+    if len(rows[1].split()) != 1 or len(rows[2].split()) != 1:
+        return []
+    cursor = 3
+    directed = False
+    if rows[cursor] in ("-1", "-2"):
+        directed = rows[cursor] == "-1"
+        cursor += 1
+    try:
+        node_count = int(rows[cursor])
+    except (IndexError, ValueError):
+        return []
+    cursor += 1
+    if node_count < 0 or cursor + node_count >= len(rows):
+        return []
+    node_data: list[str] = []
+    for line in rows[cursor : cursor + node_count]:
+        payload = _leda_payload(line)
+        if payload is None:
+            return []
+        node_data.append(payload)
+    cursor += node_count
+    try:
+        edge_count = int(rows[cursor])
+    except (IndexError, ValueError):
+        return []
+    cursor += 1
+    if edge_count < 0 or cursor + edge_count > len(rows):
+        return []
+    edges: list[tuple[int, int, str]] = []
+    for line in rows[cursor : cursor + edge_count]:
+        marker = line.find("|{")
+        if marker < 0 or not line.endswith("}|"):
+            return []
+        fields = line[:marker].split()
+        payload = _leda_payload(line[marker:])
+        if len(fields) != 3 or payload is None:
+            return []
+        try:
+            source, target, reversal = (int(field) for field in fields)
+        except ValueError:
+            return []
+        if not (1 <= source <= node_count and 1 <= target <= node_count):
+            return []
+        if not 0 <= reversal <= edge_count:
+            return []
+        edges.append((source, target, payload))
+    cursor += edge_count
+    rest = rows[cursor:]
+    layout = _leda_layout_labels(rest, node_count, edge_count) if rest else None
+    if rest and not rest[0].startswith("GraphWin"):
+        return []
+    node_user = layout[0] if layout else [""] * node_count
+    edge_user = layout[1] if layout else [""] * edge_count
+    node_labels = [
+        data or user for data, user in zip(node_data, node_user, strict=True)
+    ]
+    if not any(node_labels):
+        return []
+    lines: list[str] = []
+    total = 0
+
+    def add(line: str) -> bool:
+        nonlocal total
+        if not line:
+            return True
+        if len(lines) >= _MAX_LEDA_LINES or total + len(line) > _MAX_LEDA_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        return True
+
+    for label in node_labels:
+        if not add(label):
+            return lines
+    for (source, target, data), user in zip(edges, edge_user, strict=True):
+        label = data or user
+        source_label = node_labels[source - 1]
+        target_label = node_labels[target - 1]
+        if source_label and target_label:
+            arrow = "→" if directed else "—"
+            relation = f"{source_label} {arrow} {target_label}"
+            if label:
+                relation = f"{relation}：{label}"
+            if not add(relation):
+                return lines
+        elif label and not add(label):
+            return lines
+    return lines
+
+
+def _expand_leda(document: Path) -> list[tuple[str, str]]:
+    """展开 LEDA 图 → [(text, URL)]。
+
+    与 SIF 同缓存口径
+    （ADR-972）：节点与边抽成单
+    个纯文本 .txt 进
+    typetype-import-leda 缓存；坏
+    文件/没有节点文字回 []，调
+    用方按空包承接。只读本地文
+    件。
+    """
+    if not document.name.lower().endswith(LEDA_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-leda")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "LEDA 图", _leda_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -31737,6 +31967,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_sif(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(LEDA_SUFFIXES):
+            # ADR-972：LEDA 图节点与
+            # 边抽成单个文本进文本组
+            # （占原文件在队列中的位
+            # 置）；不存在的无从展开、
+            # 不按后缀照收（同 SIF）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_leda(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

@@ -988,6 +988,7 @@
 | 969 | [Graphviz 图 .gv 导入](./969-gv-import.md) | 2026-12-24 | accepted |
 | 970 | [Pajek 图 .net 导入](./970-pajek-import.md) | 2026-12-24 | accepted |
 | 971 | [SIF 图 .sif 导入](./971-sif-import.md) | 2026-12-24 | accepted |
+| 972 | [LEDA 图 .gw/.lgr 导入](./972-leda-import.md) | 2026-12-24 | accepted |
 
 ---
 
