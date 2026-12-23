@@ -1157,6 +1157,19 @@ GEOJSON_SUFFIXES = (".geojson", ".topojson")
 # 不进正文。.xml 已走结构化口径
 # （ADR-926），只认专用扩展名。
 OSM_SUFFIXES = (".osm",)
+# GML 地理标记后缀（ADR-951）：
+# .gml 是 OGC 地理标记交换格式
+# （FeatureCollection/featureMember
+# 包要素，gml:name/description 与
+# 应用 schema 属性元素载地名说
+# 明），XML 解析零依赖抽纯文本。
+# 判定一律 name.lower().endswith；
+# 根不是 FeatureCollection/成员容
+# 器/单个要素形不认，几何/机器
+# id/样式元数据不进正文。.xml 已
+# 走结构化口径（ADR-926），只认
+# 专用扩展名。
+GML_SUFFIXES = (".gml",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1705,6 +1718,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的正文
                 # 占原文件位置。
                 for member_kind, member_url in _expand_osm(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(GML_SUFFIXES):
+                # ADR-951：夹内 GML 地理标记
+                # 同顶层口径展开，抽出的正文
+                # 占原文件位置。
+                for member_kind, member_url in _expand_gml(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -25504,6 +25524,464 @@ def _expand_osm(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "OSM 地图数据", _osm_lines(document))
 
 
+# ---- GML 地理标记展开（ADR-951） ----
+# .gml 是 OGC 地理标记交换格式
+# （gml/wfs/ogr FeatureCollection
+# 以 featureMember/featureMembers/
+# member 包要素，要素以 gml:name/
+# gml:description 与应用 schema
+# 属性元素载地名说明、几何元素载
+# 坐标，QGIS/GDAL/开放数据门户
+# 都导出），地名与说明正是跟打素
+# 材。坐标/几何/机器 id/样式元数
+# 据不进正文，名称/说明/人读属性
+# 抽成行；只有几何或只有集合题名
+# 没有要素文字不认（同 GeoJSON/
+# OSM）。XML 解析走大纲 XML 单点
+# （ENTITY 拒绝、GBK 编码声明回
+# 落）。只读本地文件、不联网（零
+# 服务器铁律）。
+_MAX_GML_LINES = 100_000
+_MAX_GML_TEXT_CHARS = 16_000_000
+_MAX_GML_SCAN_BYTES = 64 * 1024 * 1024
+_MAX_GML_SCAN_ELEMENTS = 400_000
+_GML_MEMBER_TAGS = frozenset({"featuremember", "featuremembers", "member"})
+# 几何子树整棵跳过：坐标载体与几何
+# 类型本身都不是地名说明，任意命名
+# 的几何属性元素靠子元素几何形认。
+_GML_GEOMETRY_TAGS = frozenset(
+    {
+        "point",
+        "multipoint",
+        "linestring",
+        "multilinestring",
+        "polygon",
+        "multipolygon",
+        "geometrycollection",
+        "multigeometry",
+        "curve",
+        "multicurve",
+        "surface",
+        "multisurface",
+        "ring",
+        "linearring",
+        "envelope",
+        "boundedby",
+        "pos",
+        "poslist",
+        "coordinates",
+        "coord",
+        "geometry",
+        "geom",
+        "the_geom",
+        "shape",
+        "geometryproperty",
+        "pointproperty",
+        "curveproperty",
+        "surfaceproperty",
+        "exterior",
+        "interior",
+        "outerboundaryis",
+        "innerboundaryis",
+        "polygonpatch",
+        "triangle",
+        "tin",
+        "solid",
+        "multisolid",
+        "orientablecurve",
+        "orientablesurface",
+        "directposition",
+        "position",
+        "vector",
+        "offsetvector",
+        "x",
+        "y",
+        "z",
+    }
+)
+_GML_DESC_KEYS = frozenset(
+    {"description", "desc", "comment", "notes", "note", "remark", "remarks"}
+)
+_GML_OTHER_NAME_KEYS = _OSM_NAME_KEYS | {"title", "label"}
+# 人读属性键：值是给人看的名称类文
+# 字（单英文词也算），不按分类代码
+# 丢弃口径处理（同 OSM 人读标签）。
+_GML_HUMAN_KEYS = _OSM_HUMAN_KEYS | frozenset(
+    {
+        "city",
+        "province",
+        "district",
+        "county",
+        "town",
+        "village",
+        "country",
+        "address",
+        "street",
+        "road",
+        "building",
+        "owner",
+        "manager",
+    }
+)
+# 机器 id 与元数据元素：要素编号、
+# 范围与样式不是地名说明，整棵跳
+# 过（敏感/元数据键另走结构化单
+# 点，样式键同 GeoJSON）。
+_GML_SKIP_TAGS = frozenset(
+    {
+        "fid",
+        "gid",
+        "oid",
+        "uid",
+        "objectid",
+        "object_id",
+        "featureid",
+        "feature_id",
+        "metadata",
+        "metadataproperty",
+        "descriptionreference",
+        "codespace",
+        "srs",
+        "crs",
+    }
+)
+
+
+def _gml_namespace(tag: str) -> str:
+    """元素/属性名 → 命名空间 URI（无则空串）。"""
+    if tag.startswith("{"):
+        return tag[1:].split("}", 1)[0]
+    return ""
+
+
+def _gml_geo_namespace(namespace: str) -> bool:
+    """命名空间是否 GML/WFS/GDAL 地理形。"""
+    return (
+        "opengis.net/gml" in namespace
+        or "opengis.net/wfs" in namespace
+        or "ogr.maptools.org" in namespace
+    )
+
+
+def _gml_is_machine_code(value: str) -> bool:
+    """identifier 是否机器码（编号/URN/URL/UUID）。
+
+    含汉字或空格的标识是人读文字，不
+    按机器码丢弃；单串字母数字与分隔
+    符（places.1、urn:ogc:…、A123）
+    是编码，不进正文。
+    """
+    if (
+        _DATABASE_URL_RE.match(value)
+        or _DATABASE_UUID_RE.match(value)
+        or _STRUCTURED_PLAIN_NON_TEXT.match(value)
+    ):
+        return True
+    if _osm_has_cjk(value) or " " in value:
+        return False
+    return re.fullmatch(r"[A-Za-z0-9._:/+\-]+", value) is not None
+
+
+def _gml_is_numeric_value(value: str) -> bool:
+    """值是否纯数值/日期串（量测与坐标对不进正文）。"""
+    tokens = value.replace(",", " ").split()
+    return bool(tokens) and all(
+        _STRUCTURED_PLAIN_NON_TEXT.match(token) for token in tokens
+    )
+
+
+def _gml_other_lines(
+    label: str, elem: ElementTree.Element, budget: list[int], depth: int = 0
+) -> list[str]:
+    """一个属性元素 → 「名：值」行（嵌套有界展开）。
+
+    叶元素文字作值（纯 URL/UUID/纯数
+    值与分类代码值不进，同 OSM 人读
+    标签口径：含汉字/假名/谚文的值、
+    人读键的值、含空格的字母值进）；
+    复合属性按「名.子名」展开，几何
+    与敏感/元数据子元素整棵跳过。
+    """
+    if depth > 8:
+        return []
+    children = list(elem)
+    if children:
+        lines: list[str] = []
+        for child in children:
+            if budget[0] <= 0:
+                break
+            budget[0] -= 1
+            local = _local_tag(child.tag)
+            lowered = local.lower()
+            if (
+                lowered in _GML_GEOMETRY_TAGS
+                or lowered in _GML_SKIP_TAGS
+                or lowered in _GEOJSON_STYLE_KEYS
+                or lowered.startswith(_OSM_SKIP_PREFIXES)
+                or _structured_skip_key(local)
+            ):
+                continue
+            if any(
+                _local_tag(grand.tag).lower() in _GML_GEOMETRY_TAGS for grand in child
+            ):
+                continue
+            lines.extend(_gml_other_lines(f"{label}.{local}", child, budget, depth + 1))
+        return lines
+    cleaned = _docbook_clean("".join(elem.itertext()))
+    if not cleaned:
+        return []
+    if (
+        _DATABASE_URL_RE.match(cleaned)
+        or _DATABASE_UUID_RE.match(cleaned)
+        or _gml_is_numeric_value(cleaned)
+    ):
+        return []
+    segment = label.rsplit(".", 1)[-1]
+    lowered = segment.lower()
+    human = (
+        lowered in _GML_HUMAN_KEYS
+        or lowered == "name"
+        or lowered in _GML_OTHER_NAME_KEYS
+        or lowered in _GML_DESC_KEYS
+        or _osm_has_cjk(segment)
+        or _osm_has_cjk(cleaned)
+        or (" " in cleaned and any(char.isalpha() for char in cleaned))
+    )
+    if not human:
+        return []
+    return [f"{label}：{cleaned}"]
+
+
+def _gml_feature_lines(elem: ElementTree.Element, budget: list[int]) -> list[str]:
+    """一个要素 → 名称/说明/人读属性行。
+
+    name 先行、其余名称元素（title/
+    label/official_name/name_en/
+    park_name 等）随后、说明元素
+    （description/note/remark 等，
+    HTML 说明走网页抽取器）再后、其
+    余人读属性按文档序写「名：值」；
+    同一要素内同名不重复。几何子树、
+    机器 id（gml:id/fid 与机器码
+    identifier）、样式/元数据/敏感
+    键、纯 URL/纯数值不进正文。
+    """
+    names: list[str] = []
+    other_names: list[str] = []
+    descs: list[str] = []
+    others: list[str] = []
+    identifiers: list[str] = []
+    seen: set[str] = set()
+    for child in elem:
+        if budget[0] <= 0:
+            break
+        budget[0] -= 1
+        local = _local_tag(child.tag)
+        lowered = local.lower()
+        if lowered in _GML_GEOMETRY_TAGS:
+            continue
+        if any(_local_tag(grand.tag).lower() in _GML_GEOMETRY_TAGS for grand in child):
+            # 任意命名的几何属性元素（geom/
+            # shape/location 等包 gml:Point
+            # 一类几何）整棵不进。
+            continue
+        if lowered == "name":
+            cleaned = _docbook_clean("".join(child.itertext()))
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                names.append(cleaned)
+            continue
+        if (
+            lowered in _GML_OTHER_NAME_KEYS
+            or lowered.startswith("name_")
+            or lowered.endswith("_name")
+        ):
+            cleaned = _docbook_clean("".join(child.itertext()))
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                other_names.append(cleaned)
+            continue
+        if lowered in _GML_DESC_KEYS:
+            for line in _osm_clean_lines("".join(child.itertext())):
+                if line not in seen:
+                    seen.add(line)
+                    descs.append(line)
+            continue
+        if lowered == "identifier":
+            cleaned = _docbook_clean("".join(child.itertext()))
+            if cleaned and not _gml_is_machine_code(cleaned):
+                identifiers.append(cleaned)
+            continue
+        if (
+            lowered in _GML_SKIP_TAGS
+            or lowered in _GEOJSON_STYLE_KEYS
+            or lowered.startswith(_OSM_SKIP_PREFIXES)
+            or _structured_skip_key(local)
+        ):
+            continue
+        for line in _gml_other_lines(local, child, budget):
+            if line not in seen:
+                seen.add(line)
+                others.append(line)
+    for cleaned in identifiers:
+        line = f"identifier：{cleaned}"
+        if cleaned not in seen and line not in seen:
+            seen.add(line)
+            others.append(line)
+    return names + other_names + descs + others
+
+
+def _gml_collect(
+    elem: ElementTree.Element,
+    budget: list[int],
+    blocks: list[tuple[list[str], bool]],
+    depth: int = 0,
+) -> None:
+    """集合/成员容器/要素 → (行块, 是否要素正文) 列表。
+
+    FeatureCollection 的 name/
+    description 作集合题名块（非正
+    文，只有题名不认）；featureMember/
+    featureMembers/member 包的要素与
+    直接挂的要素按文档序收；boundedBy
+    与元数据元素不进。调用方已为 elem
+    本身计过预算。
+    """
+    if budget[0] <= 0 or depth > 32:
+        return
+    lowered = _local_tag(elem.tag).lower()
+    if lowered == "featurecollection":
+        heading: list[str] = []
+        seen: set[str] = set()
+        body_blocks: list[tuple[list[str], bool]] = []
+        for child in elem:
+            if budget[0] <= 0:
+                break
+            budget[0] -= 1
+            child_lowered = _local_tag(child.tag).lower()
+            if child_lowered == "name" or child_lowered in _GML_OTHER_NAME_KEYS:
+                cleaned = _docbook_clean("".join(child.itertext()))
+                if cleaned and cleaned not in seen:
+                    seen.add(cleaned)
+                    heading.append(cleaned)
+                continue
+            if child_lowered in _GML_DESC_KEYS:
+                for line in _osm_clean_lines("".join(child.itertext())):
+                    if line not in seen:
+                        seen.add(line)
+                        heading.append(line)
+                continue
+            if (
+                child_lowered in _GML_GEOMETRY_TAGS
+                or child_lowered in _GML_SKIP_TAGS
+                or _structured_skip_key(_local_tag(child.tag))
+            ):
+                continue
+            _gml_collect(child, budget, body_blocks, depth + 1)
+        if heading:
+            blocks.append((heading, False))
+        blocks.extend(body_blocks)
+        return
+    if lowered in _GML_MEMBER_TAGS:
+        for child in elem:
+            if budget[0] <= 0:
+                break
+            budget[0] -= 1
+            _gml_collect(child, budget, blocks, depth + 1)
+        return
+    block = _gml_feature_lines(elem, budget)
+    if block:
+        blocks.append((block, True))
+
+
+def _gml_is_single_feature(root: ElementTree.Element) -> bool:
+    """根是否单个要素形（改扩展名的普通 XML 不冒充）。
+
+    要素形证据：根或直属子/孙元素在
+    GML/WFS/GDAL 命名空间（gml:name/
+    gml:boundedBy/ogr:geom 包几何
+    等），或根带 gml:id/fid 要素编号
+    属性。只有应用 schema 属性、无任
+    何地理形证据的普通 XML 不认。
+    """
+    if _gml_geo_namespace(_gml_namespace(root.tag)):
+        return True
+    for attr in root.attrib:
+        if _gml_geo_namespace(_gml_namespace(attr)) and _local_tag(attr) in (
+            "id",
+            "identifier",
+        ):
+            return True
+        if _local_tag(attr).lower() == "fid":
+            return True
+    for child in root:
+        if _gml_geo_namespace(_gml_namespace(child.tag)):
+            return True
+        for grand in child:
+            if _gml_geo_namespace(_gml_namespace(grand.tag)):
+                return True
+    return False
+
+
+def _gml_lines(document: Path) -> list[str]:
+    """一份 GML → 地名说明行（坏文件回空）。
+
+    只认 FeatureCollection/成员容器
+    根与单个要素形根（后缀与内容形不
+    符整份拒绝）；集合题名先行、要素
+    按文档序，只有集合题名或只有几何
+    没有要素文字不认。行/字数/扫描
+    全封顶，大数据只取前部。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_GML_SCAN_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None:
+        return []
+    lowered = _local_tag(root.tag).lower()
+    if lowered != "featurecollection" and lowered not in _GML_MEMBER_TAGS:
+        if not _gml_is_single_feature(root):
+            return []
+    budget = [_MAX_GML_SCAN_ELEMENTS]
+    blocks: list[tuple[list[str], bool]] = []
+    _gml_collect(root, budget, blocks)
+    lines: list[str] = []
+    total = 0
+    has_body = False
+    for block, body in blocks:
+        for line in block:
+            if len(lines) >= _MAX_GML_LINES:
+                return lines if has_body else []
+            if total + len(line) > _MAX_GML_TEXT_CHARS:
+                return lines if has_body else []
+            lines.append(line)
+            total += len(line)
+            has_body = has_body or body
+    return lines if has_body else []
+
+
+def _expand_gml(document: Path) -> list[tuple[str, str]]:
+    """展开 GML 地理标记 → [(text, URL)]。
+
+    与 OSM 同缓存口径（ADR-951）：
+    地名与说明抽成单个纯文本 .txt 进
+    typetype-import-gml 缓存；坏文
+    件/只有几何没有名称说明回 []，
+    调用方按空包承接。只读本地文件。
+    """
+    if not document.name.lower().endswith(GML_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-gml")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "GML 地理标记", _gml_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -26228,6 +26706,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_osm(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(GML_SUFFIXES):
+            # ADR-951：GML 地理标记地名说
+            # 明抽成单个文本进文本组（占
+            # 原文件在队列中的位置）；不
+            # 存在的无从展开、不按后缀照
+            # 收（同 OSM）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_gml(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

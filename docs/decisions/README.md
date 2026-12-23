@@ -967,6 +967,7 @@
 | 948 | [GEDCOM 家谱 .ged 导入](./948-gedcom-import.md) | 2026-12-23 | accepted |
 | 949 | [GeoJSON/TopoJSON 地理数据 .geojson/.topojson 导入](./949-geojson-import.md) | 2026-12-23 | accepted |
 | 950 | [OSM 地图数据 .osm 导入](./950-osm-import.md) | 2026-12-23 | accepted |
+| 951 | [GML 地理标记 .gml 导入](./951-gml-import.md) | 2026-12-23 | accepted |
 
 ---
 

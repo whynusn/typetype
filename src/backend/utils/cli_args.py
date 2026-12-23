@@ -121,6 +121,7 @@ from .import_expand import (
     GEDCOM_SUFFIXES,
     GEOJSON_SUFFIXES,
     OSM_SUFFIXES,
+    GML_SUFFIXES,
     NOTEBOOK_SUFFIXES,
     OFD_SUFFIXES,
     OUTLINE_SUFFIXES,
@@ -336,7 +337,8 @@ def usage_text(version: str) -> str:
         "  GEDCOM 家谱 .ged 抽人物/关系/备注为文本（至多 20 个）、\n"
         "  GeoJSON/TopoJSON 地理数据 .geojson/.topojson 抽地名与说明为文本"
         "（至多 20 个）、\n"
-        "  OSM 地图数据 .osm 抽地名与说明为文本（至多 20 个）\n"
+        "  OSM 地图数据 .osm 抽地名与说明为文本（至多 20 个）、\n"
+        "  GML 地理标记 .gml 抽地名与说明为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -1244,6 +1246,20 @@ def _open_arg_kind(
                 "没有名称说明的地图数据读不出文字）"
             )
         return "osm", None
+    if lowered.endswith(GML_SUFFIXES):
+        # ADR-951：GML 地理标记与 OSM
+        # 同口径预扫分类单点，无名称说
+        # 明/坏文件明说退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"GML 地理标记里没有可导入的文本: {_echo(arg)}"
+                "（抽地名与说明，损坏或只有几何"
+                "没有名称说明的地理标记读不出文字）"
+            )
+        return "gml", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -1464,6 +1480,7 @@ def evaluate_cli_args(
                 "gedcom",
                 "geojson",
                 "osm",
+                "gml",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -1605,6 +1622,8 @@ def evaluate_cli_args(
                 if kind == "geojson"
                 else "OSM 地图数据"
                 if kind == "osm"
+                else "GML 地理标记"
+                if kind == "gml"
                 else _KIND_LABELS[kind]
             )
             return _error(
