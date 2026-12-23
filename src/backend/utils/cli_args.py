@@ -129,6 +129,7 @@ from .import_expand import (
     KRITA_SUFFIXES,
     KICAD_SUFFIXES,
     FREECAD_SUFFIXES,
+    GIMP_SUFFIXES,
     NOTEBOOK_SUFFIXES,
     OFD_SUFFIXES,
     OUTLINE_SUFFIXES,
@@ -354,7 +355,8 @@ def usage_text(version: str) -> str:
         "  Krita 文档 .kra/.krz 抽题名与文字形状为文本（至多 20 个）、\n"
         "  KiCad 设计文件 .kicad_sch/.kicad_pcb/.kicad_sym/.kicad_mod "
         "抽题名与文字标签为文本（至多 20 个）、\n"
-        "  FreeCAD 文档 .FCStd 抽标签与标注文字为文本（至多 20 个）\n"
+        "  FreeCAD 文档 .FCStd 抽标签与标注文字为文本（至多 20 个）、\n"
+        "  GIMP 文档 .xcf 抽注释与文字图层为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -1375,6 +1377,21 @@ def _open_arg_kind(
                 "没有文字的文档读不出文字）"
             )
         return "freecad", None
+    if lowered.endswith(GIMP_SUFFIXES):
+        # ADR-960：GIMP 文档与
+        # FreeCAD 同口径预扫分类单
+        # 点，无文字图层/坏文件明说
+        # 退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"GIMP 文档里没有可导入的文本: {_echo(arg)}"
+                "（抽注释与文字图层，损坏或只有像素"
+                "没有文字图层的文档读不出文字）"
+            )
+        return "gimp", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -1603,6 +1620,7 @@ def evaluate_cli_args(
                 "krita",
                 "kicad",
                 "freecad",
+                "gimp",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -1760,6 +1778,8 @@ def evaluate_cli_args(
                 if kind == "kicad"
                 else "FreeCAD 文档"
                 if kind == "freecad"
+                else "GIMP 文档"
+                if kind == "gimp"
                 else _KIND_LABELS[kind]
             )
             return _error(

@@ -1277,6 +1277,16 @@ KICAD_SUFFIXES = (".kicad_sch", ".kicad_pcb", ".kicad_sym", ".kicad_mod")
 # 对象内部名相同）/几何/公式不
 # 进正文。只认专用扩展名。
 FREECAD_SUFFIXES = (".fcstd",)
+# GIMP 文档后缀（ADR-960）：
+# .xcf 是 GIMP 的原生图像文
+# 档，文字图层文字与图像注释
+# 存寄生虫，像素瓦片不读。判
+# 定一律 name.lower().endswith；
+# 头不是 gimp xcf、没有文字图
+# 层不认，图层名/通道/路径不
+# 进正文。压缩形 .xcf.gz 等与
+# CinePaint 的 v100 起不认。
+GIMP_SUFFIXES = (".xcf",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1881,6 +1891,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 档同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_freecad(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(GIMP_SUFFIXES):
+                # ADR-960：夹内 GIMP 文档
+                # 同顶层口径展开，抽出的正
+                # 文占原文件位置。
+                for member_kind, member_url in _expand_gimp(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -27877,6 +27894,353 @@ def _expand_freecad(document: Path) -> list[tuple[str, str]]:
     )
 
 
+# ---- GIMP 文档展开（ADR-960） ----
+# .xcf 是 GIMP 的原生图像文档：
+# 头 + 属性表 + 图层指针表，文
+# 字图层把文字与排版存进
+# gimp-text-layer 寄生虫（序列化
+# 的 text/markup），图像注释存
+# gimp-comment 寄生虫。像素瓦
+# 片/通道/路径/选区/色彩配置不
+# 读，图层名是组织标记（文字图
+# 层名由文字自动生成）不进正
+# 文；没有文字图层不认。只
+# seek 读头/属性/图层结构，大
+# 文件不全量进内存。
+_MAX_GIMP_LINES = 100_000
+_MAX_GIMP_TEXT_CHARS = 16_000_000
+_MAX_GIMP_LAYERS = 4096
+_MAX_GIMP_PROPS = 4096
+_MAX_GIMP_PARASITES = 1024
+_MAX_GIMP_PARASITE_BYTES = 16 * 1024 * 1024
+_GIMP_PROP_END = 0
+_GIMP_PROP_COLORMAP = 1
+_GIMP_PROP_PARASITES = 21
+_GIMP_TAG_RE = re.compile(r"<[^>]*>")
+
+
+def _gimp_u32(raw, offset: int, size: int) -> int | None:
+    """有界读大端 uint32，越界回 None。"""
+    if offset < 0 or offset + 4 > size:
+        return None
+    raw.seek(offset)
+    data = raw.read(4)
+    if len(data) != 4:
+        return None
+    return struct.unpack(">I", data)[0]
+
+
+def _gimp_string(raw, offset: int, size: int, cap: int = 1 << 20):
+    """有界读 XCF 字符串 → (文本, 下一偏移) 或 None。
+
+    长度含结尾零字节，0 是空串；
+    不以零字节结尾或超封顶是损坏
+    形状，整串拒绝。
+    """
+    length = _gimp_u32(raw, offset, size)
+    if length is None:
+        return None
+    if length == 0:
+        return "", offset + 4
+    if length > cap or offset + 4 + length > size:
+        return None
+    raw.seek(offset + 4)
+    data = raw.read(length)
+    if len(data) != length or not data.endswith(b"\x00"):
+        return None
+    return data[:-1].decode("utf-8", "replace"), offset + 4 + length
+
+
+def _gimp_parasites(raw, start: int, end: int, wanted: set[str]):
+    """属性负载区间 → {寄生虫名: 数据}（只收 wanted）。
+
+    逐条按名/标志/长度跳读，不收
+    的寄生虫（色彩配置/元数据等）
+    只 seek 跳过不进内存；收的数
+    据封顶只取前部。区间内形状坏
+    掉就停，已收的照用。
+    """
+    found: dict[str, bytes] = {}
+    offset = start
+    for _ in range(_MAX_GIMP_PARASITES):
+        if offset >= end:
+            break
+        named = _gimp_string(raw, offset, end, cap=4096)
+        if named is None:
+            break
+        name, offset = named
+        flags = _gimp_u32(raw, offset, end)
+        length = _gimp_u32(raw, offset + 4, end)
+        if flags is None or length is None or offset + 8 + length > end:
+            break
+        offset += 8
+        if name in wanted and name not in found:
+            raw.seek(offset)
+            found[name] = raw.read(min(length, _MAX_GIMP_PARASITE_BYTES))
+        offset += length
+    return found
+
+
+def _gimp_props(raw, offset: int, size: int, wanted: set[str]):
+    """属性表 → ({寄生虫名: 数据}, 表后偏移) 或 None。
+
+    每条 type/length/负载，负载只
+    seek 跳过，唯寄生虫表逐条看；
+    PROP_END 收尾。长度越界/表不
+    收尾是损坏形状，整表拒绝。
+    """
+    found: dict[str, bytes] = {}
+    for _ in range(_MAX_GIMP_PROPS):
+        prop_type = _gimp_u32(raw, offset, size)
+        length = _gimp_u32(raw, offset + 4, size)
+        if prop_type is None or length is None:
+            return None
+        offset += 8
+        if prop_type == _GIMP_PROP_END:
+            return found, offset
+        if offset + length > size:
+            return None
+        if prop_type == _GIMP_PROP_COLORMAP and length >= 4:
+            # 历史版本长度词误写 n+4 而
+            # 非 3n+4，负载实际仍是
+            # 3n+4：按实际长度跳，不让
+            # 后面的属性错位。
+            count = _gimp_u32(raw, offset, size)
+            if count is not None and length == count + 4 != 4 + 3 * count:
+                length = 4 + 3 * count
+                if offset + length > size:
+                    return None
+        if prop_type == _GIMP_PROP_PARASITES:
+            for name, data in _gimp_parasites(
+                raw, offset, offset + length, wanted
+            ).items():
+                found.setdefault(name, data)
+        offset += length
+    return None
+
+
+def _gimp_config_string(data: bytes, key: bytes) -> str:
+    """序列化文本里 (key "…") 的字符串值（无则空串）。
+
+    按字节解转义：\\n/\\t/\\r、
+    \\"、\\\\ 与八进制字节（非
+    ASCII 的 UTF-8 字节常被写成八
+    进制），解完再按 UTF-8 还原；
+    字符串没收尾（数据封顶截断）
+    就取已读到的前部。
+    """
+    marker = b"(" + key + b' "'
+    start = data.find(marker)
+    if start < 0:
+        return ""
+    index = start + len(marker)
+    out = bytearray()
+    while index < len(data):
+        byte = data[index]
+        index += 1
+        if byte == 0x22:  # 收尾引号
+            break
+        if byte != 0x5C:  # 非反斜杠原样
+            out.append(byte)
+            continue
+        if index >= len(data):
+            break
+        esc = data[index]
+        index += 1
+        if 0x30 <= esc <= 0x37:  # 八进制字节，至多三位
+            value = esc - 0x30
+            digits = 1
+            while digits < 3 and index < len(data) and 0x30 <= data[index] <= 0x37:
+                value = value * 8 + data[index] - 0x30
+                index += 1
+                digits += 1
+            out.append(value & 0xFF)
+        elif esc == ord("n"):
+            out.append(0x0A)
+        elif esc == ord("t"):
+            out.append(0x09)
+        elif esc == ord("r"):
+            out.append(0x0D)
+        else:
+            out.append(esc)
+    return bytes(out).decode("utf-8", "replace")
+
+
+def _gimp_clean_lines(text: str) -> list[str]:
+    """多行文本 → 清洗后的非空行（压连续空白）。"""
+    return [
+        line for line in (" ".join(part.split()) for part in text.splitlines()) if line
+    ]
+
+
+def _gimp_text_lines(data: bytes) -> list[str]:
+    """一个 gimp-text-layer 寄生虫 → 文字行。
+
+    纯文本 text 先行；只有排版
+    markup 时剥 Pango 标签再解实
+    体（标签先剥、&lt; 一类后解，
+    正文里的尖括号不误删）。字体/
+    字号/颜色等排版键不进正文。
+    """
+    lines = _gimp_clean_lines(_gimp_config_string(data, b"text"))
+    if lines:
+        return lines
+    markup = _gimp_config_string(data, b"markup")
+    if not markup:
+        return []
+    return _gimp_clean_lines(_html_unescape(_GIMP_TAG_RE.sub("", markup)))
+
+
+def _gimp_lines(document: Path) -> list[str]:
+    """一份 GIMP 文档 → 注释与文字图层行（坏文件回空）。
+
+    只认 gimp xcf 头（file/vNNN，
+    CinePaint 的 v100 起不认）与
+    画布/图层结构对账；图像注释
+    先行，文字图层按图层表序（面
+    板自上而下）、块间空一行、同
+    文去重。没有文字图层（只有像
+    素/图层名/注释）不认。图层/
+    属性/寄生虫/行/字数全封顶，
+    大画布只取前部。
+    """
+    try:
+        raw = open_regular_file(document, "rb")
+    except OSError:
+        return []
+    with raw:
+        try:
+            size = os.fstat(raw.fileno()).st_size
+        except OSError:
+            return []
+        if size < 26:
+            return []
+        raw.seek(0)
+        header = raw.read(14)
+        if len(header) != 14 or not header.startswith(b"gimp xcf ") or header[13] != 0:
+            return []
+        token = header[9:13]
+        if token == b"file":
+            version = 0
+        elif token[:1] == b"v" and token[1:].isdigit():
+            version = int(token[1:])
+        else:
+            return []
+        if version >= 100:
+            return []
+        width = _gimp_u32(raw, 14, size)
+        height = _gimp_u32(raw, 18, size)
+        base_type = _gimp_u32(raw, 22, size)
+        if not width or not height or base_type not in (0, 1, 2):
+            return []
+        # 精度字段 v4 起才有；指针 v11
+        # 起 64 位，此前 32 位。
+        offset = 30 if version >= 4 else 26
+        props = _gimp_props(raw, offset, size, {"gimp-comment"})
+        if props is None:
+            return []
+        image_parasites, offset = props
+        pointer_size = 8 if version >= 11 else 4
+        layer_offsets: list[int] = []
+        while len(layer_offsets) < _MAX_GIMP_LAYERS:
+            if offset + pointer_size > size:
+                return []
+            raw.seek(offset)
+            data = raw.read(pointer_size)
+            offset += pointer_size
+            if len(data) != pointer_size:
+                return []
+            pointer = int.from_bytes(data, "big")
+            if pointer == 0:
+                break
+            if pointer >= size:
+                return []
+            layer_offsets.append(pointer)
+        blocks: list[list[str]] = []
+        for layer_offset in layer_offsets:
+            layer_width = _gimp_u32(raw, layer_offset, size)
+            layer_height = _gimp_u32(raw, layer_offset + 4, size)
+            layer_type = _gimp_u32(raw, layer_offset + 8, size)
+            if (
+                layer_width is None
+                or layer_height is None
+                or layer_type is None
+                or layer_type > 5
+            ):
+                continue
+            named = _gimp_string(raw, layer_offset + 12, size)
+            if named is None:
+                continue
+            _name, props_offset = named
+            props = _gimp_props(raw, props_offset, size, {"gimp-text-layer"})
+            if props is None:
+                continue
+            data = props[0].get("gimp-text-layer")
+            if data:
+                lines = _gimp_text_lines(data)
+                if lines:
+                    blocks.append(lines)
+        if not blocks:
+            return []
+        comment = image_parasites.get("gimp-comment", b"")
+        head = _gimp_clean_lines(comment.decode("utf-8", "replace"))
+    lines: list[str] = []
+    seen: set[str] = set()
+    total = 0
+
+    def add(line: str) -> bool:
+        nonlocal total
+        if len(lines) >= _MAX_GIMP_LINES:
+            return False
+        if total + len(line) > _MAX_GIMP_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        return True
+
+    for line in head:
+        if line not in seen:
+            seen.add(line)
+            if not add(line):
+                return lines
+    for block in blocks:
+        fresh = []
+        for line in block:
+            if line not in seen:
+                seen.add(line)
+                fresh.append(line)
+        if not fresh:
+            continue
+        if lines and not add(""):
+            return lines
+        for line in fresh:
+            if not add(line):
+                return lines
+    return lines
+
+
+def _expand_gimp(document: Path) -> list[tuple[str, str]]:
+    """展开 GIMP 文档 → [(text, URL)]。
+
+    与 FreeCAD 同缓存口径
+    （ADR-960）：注释与文字图层抽
+    成单个纯文本 .txt 进
+    typetype-import-gimp 缓存；坏
+    文件/没有文字图层回 []，调用
+    方按空包承接。只读本地文件，
+    不跟随链接图层的外链文件。
+    """
+    if not document.name.lower().endswith(GIMP_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-gimp")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "GIMP 文档", _gimp_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -28691,6 +29055,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_freecad(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(GIMP_SUFFIXES):
+            # ADR-960：GIMP 文档注释与
+            # 文字图层抽成单个文本进文
+            # 本组（占原文件在队列中的
+            # 位置）；不存在的无从展
+            # 开、不按后缀照收（同
+            # FreeCAD）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_gimp(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
