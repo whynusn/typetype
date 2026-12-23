@@ -132,6 +132,7 @@ from .import_expand import (
     GIMP_SUFFIXES,
     IDML_SUFFIXES,
     ILLUSTRATOR_SUFFIXES,
+    MMAP_SUFFIXES,
     NOTEBOOK_SUFFIXES,
     OFD_SUFFIXES,
     OUTLINE_SUFFIXES,
@@ -360,7 +361,9 @@ def usage_text(version: str) -> str:
         "  FreeCAD 文档 .FCStd 抽标签与标注文字为文本（至多 20 个）、\n"
         "  GIMP 文档 .xcf 抽注释与文字图层为文本（至多 20 个）、\n"
         "  InDesign IDML 文档 .idml 抽题名与故事正文为文本（至多 20 个）、\n"
-        "  Illustrator 文档 .ai/.ait 抽画板文字为文本（至多 20 个）\n"
+        "  Illustrator 文档 .ai/.ait 抽画板文字为文本（至多 20 个）、\n"
+        "  MindManager 导图 .mmap/.mmat/.xmmap/.xmmat 抽主题与备注为文本"
+        "（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -1425,6 +1428,21 @@ def _open_arg_kind(
                 "或文字已转曲的文档读不出文字）"
             )
         return "illustrator", None
+    if lowered.endswith(MMAP_SUFFIXES):
+        # ADR-963：MindManager 导图与
+        # Illustrator 同口径预扫分类
+        # 单点，无主题文字/坏包明说
+        # 退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"MindManager 导图里没有可导入的文本: {_echo(arg)}"
+                "（抽主题与备注，损坏或没有主题"
+                "文字的导图读不出文字）"
+            )
+        return "mmap", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -1656,6 +1674,7 @@ def evaluate_cli_args(
                 "gimp",
                 "idml",
                 "illustrator",
+                "mmap",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -1819,6 +1838,8 @@ def evaluate_cli_args(
                 if kind == "idml"
                 else "Illustrator 文档"
                 if kind == "illustrator"
+                else "MindManager 导图"
+                if kind == "mmap"
                 else _KIND_LABELS[kind]
             )
             return _error(

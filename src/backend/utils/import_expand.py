@@ -1320,6 +1320,20 @@ IDML_SUFFIXES = (".idml",)
 # 文字已转曲读不出文字。只认
 # 专用扩展名。
 ILLUSTRATOR_SUFFIXES = (".ai", ".ait")
+# MindManager 导图后缀
+# （ADR-963）：.mmap 是
+# MindManager 原生导图、.mmat
+# 是其模板同容器（zip 包、
+# Document.xml 是导图本体，
+# 主题树 Text/@PlainText 与
+# Notes XHTML 备注）；.xmmap/
+# .xmmat 是同一 XML 裸存。判
+# 定一律 name.lower()-
+# .endswith；根不是 Map、没有
+# 主题文字不认，样式/图标/任
+# 务/附件不进正文。只认专用
+# 扩展名。
+MMAP_SUFFIXES = (".mmap", ".mmat", ".xmmap", ".xmmat")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1945,6 +1959,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 文档同顶层口径展开，抽出
                 # 的正文占原文件位置。
                 for member_kind, member_url in _expand_illustrator(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(MMAP_SUFFIXES):
+                # ADR-963：夹内 MindManager
+                # 导图同顶层口径展开，抽出
+                # 的正文占原文件位置。
+                for member_kind, member_url in _expand_mmap(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -28669,6 +28690,248 @@ def _expand_illustrator(document: Path) -> list[tuple[str, str]]:
     return []
 
 
+# ---- MindManager 导图展开（ADR-963） ----
+
+_MAX_MMAP_ELEMENTS = 400_000
+_MMAP_SKIP_SUBTREES = frozenset(
+    {
+        "Styles",
+        "Style",
+        "Markers",
+        "IconMarkers",
+        "Legend",
+        "DocumentProperties",
+        "Attachments",
+        "Attachment",
+    }
+)
+_MMAP_NOTE_BLOCKS = frozenset(
+    {"p", "li", "div", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre", "tr"}
+)
+
+
+def _mmap_clean(text: str) -> str:
+    """一行清洗：去软连字符、压连续空白、去首尾空白。"""
+    return " ".join(text.replace("\u00ad", "").split())
+
+
+def _mmap_direct_text(node: ElementTree.Element) -> str:
+    """主题/关系/边界的直接 Text 子元素 → 纯文本。
+
+    PlainText 属性是显示文字的单点；
+    缺失时退到 Text 元素内文本（字体
+    子元素无文本，不会混入）。
+    """
+    for child in node:
+        if _local_tag(child.tag) != "Text":
+            continue
+        plain = child.get("PlainText") or ""
+        if plain.strip():
+            return plain
+        return "".join(child.itertext())
+    return ""
+
+
+def _mmap_notes_lines(topic: ElementTree.Element) -> list[str]:
+    """主题 Notes → 备注行（XHTML 块序/纯文本）。
+
+    备注是 XHTML 文档：段落/列表/标题
+    逐块成行、表格行以制表符分格；
+    无 XHTML 元素时退到元素文本，文本
+    本身是转义标记时走网页片段抽取。
+    同一备注只取一种表示，不重复。
+    """
+    notes = None
+    for child in topic:
+        if _local_tag(child.tag) == "Notes":
+            notes = child
+            break
+    if notes is None:
+        return []
+    plain_attr = notes.get("PlainText") or ""
+    if plain_attr.strip():
+        return [
+            line
+            for line in (_mmap_clean(part) for part in plain_attr.splitlines())
+            if line
+        ]
+    html_root = None
+    for element in notes.iter():
+        if _local_tag(element.tag).lower() == "html":
+            html_root = element
+            break
+    if html_root is not None:
+        lines: list[str] = []
+        stack = list(reversed(list(html_root)))
+        while stack:
+            element = stack.pop()
+            tag = _local_tag(element.tag).lower()
+            if tag in ("script", "style", "head"):
+                continue
+            if tag == "tr":
+                cells = [
+                    _mmap_clean("".join(cell.itertext()))
+                    for cell in element
+                    if _local_tag(cell.tag).lower() in ("td", "th")
+                ]
+                while cells and not cells[-1]:
+                    cells.pop()
+                if any(cells):
+                    lines.append("\t".join(cells))
+                continue
+            if tag in _MMAP_NOTE_BLOCKS and not any(
+                _local_tag(sub.tag).lower() in _MMAP_NOTE_BLOCKS
+                for sub in element.iter()
+                if sub is not element
+            ):
+                line = _mmap_clean("".join(element.itertext()))
+                if line:
+                    lines.append(line)
+                continue
+            stack.extend(reversed(list(element)))
+        if lines:
+            return lines
+    raw = "".join(notes.itertext())
+    if "<" in raw and ">" in raw:
+        lines = [
+            line
+            for line in (_mmap_clean(part) for part in _html_fragment_lines(raw))
+            if line
+        ]
+        if lines:
+            return lines
+    return [line for line in (_mmap_clean(part) for part in raw.splitlines()) if line]
+
+
+def _mmap_items(root: ElementTree.Element) -> list[tuple[int, str, list[str], list]]:
+    """导图根 → 节点流 (深度, 主题, 备注, 标签)。
+
+    中心主题在前，子主题递归、标注
+    主题随后（同缩进一层），浮动主
+    题回顶层殿后；关系/边界标签作
+    顶层节点、其标注主题缩进一层。
+    样式/图例/附件等非正文子树不进。
+    迭代栈走树，深嵌套不爆递归；
+    元素封顶，大图只取前部。
+    """
+    items: list[tuple[int, str, list[str], list]] = []
+    elements = _MAX_MMAP_ELEMENTS
+    stack: list[tuple[ElementTree.Element, int]] = [
+        (child, 0) for child in reversed(list(root))
+    ]
+    while stack:
+        if elements <= 0:
+            break
+        node, depth = stack.pop()
+        elements -= 1
+        tag = _local_tag(node.tag)
+        if tag in _MMAP_SKIP_SUBTREES:
+            continue
+        if tag == "Topic":
+            items.append((depth, _mmap_direct_text(node), _mmap_notes_lines(node), []))
+            containers = [
+                child for child in node if _local_tag(child.tag).endswith("Topics")
+            ]
+            order = {"SubTopics": 0, "CalloutTopics": 1, "FloatingTopics": 3}
+            containers.sort(key=lambda c: order.get(_local_tag(c.tag), 2))
+            for container in reversed(containers):
+                child_depth = (
+                    0 if _local_tag(container.tag) == "FloatingTopics" else depth + 1
+                )
+                stack.append((container, child_depth))
+            continue
+        if tag in ("Relationship", "Boundary"):
+            label = _mmap_direct_text(node)
+            if label.strip():
+                items.append((depth, label, _mmap_notes_lines(node), []))
+            for child in reversed(list(node)):
+                child_depth = (
+                    depth + 1 if _local_tag(child.tag) == "CalloutTopics" else depth
+                )
+                stack.append((child, child_depth))
+            continue
+        if tag == "FloatingTopics":
+            for child in reversed(list(node)):
+                stack.append((child, 0))
+            continue
+        for child in reversed(list(node)):
+            stack.append((child, depth))
+    return items
+
+
+def _mmap_lines(document: Path) -> list[str]:
+    """一份 MindManager 导图 → 主题与备注行（坏包回空）。
+
+    .mmap/.mmat 是 zip 包、Document.xml
+    是导图本体；.xmmap/.xmmat 是同一
+    XML 裸存。根须是 Map 且带 Mindjet
+    命名空间或 OneTopic 中心主题
+    （后缀与内容形不符整份拒绝）。
+    层级由缩进表达（同大纲口径，
+    ADR-882），备注缩进一层跟在主题
+    后；图标/任务/链接/附件/样式不
+    进正文。成员 XML 封顶 64MiB、带
+    ENTITY 的拒绝（同办公文档口径）；
+    节点/字数封顶同大纲。没有主题
+    文字与备注不认。
+    """
+    root = None
+    try:
+        bundle = zipfile.ZipFile(document)
+    except (OSError, zipfile.BadZipFile):
+        bundle = None
+    if bundle is not None:
+        budget = [_MAX_ZIP_TOTAL_BYTES]
+        with bundle:
+            names = {info.filename for info in bundle.infolist()}
+            member = next(
+                (name for name in names if name.lower() == "document.xml"),
+                "",
+            )
+            if not member:
+                return []
+            root = _office_xml(bundle, member, budget)
+    else:
+        try:
+            data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+        except OSError:
+            return []
+        root = _parse_outline_xml(data)
+    if root is None or _local_tag(root.tag) != "Map":
+        return []
+    namespace = root.tag[1:].split("}", 1)[0] if root.tag.startswith("{") else ""
+    has_center = any(_local_tag(child.tag) == "OneTopic" for child in root)
+    if "mindjet" not in namespace.lower() and not has_center:
+        return []
+    items = _mmap_items(root)
+    if not any(title.strip() or notes for _d, title, notes, _l in items):
+        return []
+    return _collect_outline(items)
+
+
+def _expand_mmap(document: Path) -> list[tuple[str, str]]:
+    """展开 MindManager 导图 → [(text, URL)]。
+
+    与 IDML 同缓存口径（ADR-963）：
+    主题与备注抽成单个纯文本 .txt
+    进 typetype-import-mmap 缓存；
+    坏包/没有主题文字回 []，调用方
+    按空包承接。只读本地文件，不跟
+    随链接与附件。
+    """
+    if not document.name.lower().endswith(MMAP_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-mmap")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(
+        document, cache, "MindManager 导图", _mmap_lines(document)
+    )
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -29519,6 +29782,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_illustrator(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(MMAP_SUFFIXES):
+            # ADR-963：MindManager 导图
+            # 主题与备注抽成单个文本进
+            # 文本组（占原文件在队列中
+            # 的位置）；不存在的无从展
+            # 开、不按后缀照收（同
+            # Illustrator）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_mmap(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
