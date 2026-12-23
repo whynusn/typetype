@@ -1346,6 +1346,19 @@ MMAP_SUFFIXES = (".mmap", ".mmat", ".xmmap", ".xmmat")
 # 题文字不认，样式/图标/位置/
 # 附件不进正文。只认专用扩展名。
 SMMX_SUFFIXES = (".smmx",)
+# CmapTools 概念图后缀
+# （ADR-965）：.cxl 是
+# CmapTools 概念图的 XML 交换
+# 形（根 cmap、map 内 concept/
+# linking-phrase/connection 三
+# 表靠 id 互指，命题是概念—连
+# 接词—概念）。判定一律
+# name.lower().endswith；根形
+# 不符、没有概念文字不认，样
+# 式/位置/资源链接不进正文。
+# 只认专用扩展名，.cmap 专有
+# 二进制不认。
+CXL_SUFFIXES = (".cxl",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1985,6 +1998,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 导图同顶层口径展开，抽出
                 # 的正文占原文件位置。
                 for member_kind, member_url in _expand_smmx(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(CXL_SUFFIXES):
+                # ADR-965：夹内 CmapTools
+                # 概念图同顶层口径展开，抽
+                # 出的正文占原文件位置。
+                for member_kind, member_url in _expand_cxl(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -29198,6 +29218,183 @@ def _expand_smmx(document: Path) -> list[tuple[str, str]]:
     )
 
 
+# ---- CmapTools 概念图展开（ADR-965） ----
+_MAX_CXL_NODES = 100_000
+
+
+def _cxl_label(element: ElementTree.Element) -> str:
+    """概念/连接词文字：@label 优先，缺失退到元素文本。"""
+    raw = element.get("label") or ""
+    if not raw.strip():
+        raw = "".join(element.itertext())
+    return raw.strip()
+
+
+def _cxl_table(
+    cmap_map: ElementTree.Element, list_tag: str, item_tag: str
+) -> list[tuple[str, str]]:
+    """map 内一张表 → [(id, label)] 文档序（重 id 首个胜）。"""
+    rows: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for container in cmap_map:
+        if _local_tag(container.tag).lower() != list_tag:
+            continue
+        for element in container:
+            if _local_tag(element.tag).lower() != item_tag:
+                continue
+            node_id = element.get("id") or ""
+            if not node_id or node_id in seen:
+                continue
+            seen.add(node_id)
+            rows.append((node_id, _cxl_label(element)))
+            if len(rows) >= _MAX_CXL_NODES:
+                return rows
+    return rows
+
+
+def _cxl_lines(document: Path) -> list[str]:
+    """一份 CmapTools 概念图 → 命题与概念行（坏文件回空）。
+
+    .cxl 是 XML：根 cmap、map 内
+    concept/linking-phrase/
+    connection 三表靠 id 互指。
+    命题链（概念—连接词—概念）
+    成行：proposition-list 在场
+    时按其 prop-conn 序串链，缺
+    席时由连接表把概念→连接词→
+    概念配对、概念直连概念成箭
+    头行；没进任何命题的孤立概
+    念殿后逐行，res-meta 题名居
+    首。样式/位置/资源链接/嵌套
+    容器不进正文。文件封顶
+    64MiB、带 ENTITY 的拒绝（同
+    大纲口径）；节点/字数封顶同
+    大纲。没有概念文字不认。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None or _local_tag(root.tag).lower() != "cmap":
+        return []
+    cmap_map = next(
+        (c for c in root if _local_tag(c.tag).lower() == "map"),
+        None,
+    )
+    if cmap_map is None:
+        return []
+    concepts = _cxl_table(cmap_map, "concept-list", "concept")
+    phrases = _cxl_table(cmap_map, "linking-phrase-list", "linking-phrase")
+    labels = dict(concepts)
+    labels.update(dict(phrases))
+    if not any(label for _node_id, label in concepts):
+        return []
+    connections: dict[str, tuple[str, str]] = {}
+    ordered: list[tuple[str, str]] = []
+    for container in cmap_map:
+        if _local_tag(container.tag).lower() != "connection-list":
+            continue
+        for element in container:
+            if _local_tag(element.tag).lower() != "connection":
+                continue
+            from_id = element.get("from-id") or ""
+            to_id = element.get("to-id") or ""
+            if not from_id or not to_id:
+                continue
+            conn_id = element.get("id") or ""
+            if conn_id and conn_id not in connections:
+                connections[conn_id] = (from_id, to_id)
+            ordered.append((from_id, to_id))
+            if len(ordered) >= _MAX_CXL_NODES:
+                break
+    used: set[str] = set()
+    lines: list[str] = []
+
+    def emit(node_ids: list[str], separator: str) -> None:
+        parts = [labels.get(node_id, "") for node_id in node_ids]
+        if len(parts) < 2 or not all(parts):
+            return
+        used.update(node_ids)
+        if len(lines) < _MAX_CXL_NODES:
+            lines.append(separator.join(parts))
+
+    for container in cmap_map:
+        if _local_tag(container.tag).lower() != "proposition-list":
+            continue
+        for proposition in container:
+            if _local_tag(proposition.tag).lower() != "proposition":
+                continue
+            chain: list[str] = []
+            for prop_conn in proposition:
+                if _local_tag(prop_conn.tag).lower() != "prop-conn":
+                    continue
+                pair = connections.get(prop_conn.get("conn-id") or "")
+                if pair is None:
+                    continue
+                if not chain:
+                    chain.append(pair[0])
+                chain.append(pair[1])
+            emit(chain, " — ")
+    if not lines:
+        phrase_ids = {node_id for node_id, _label in phrases}
+        incoming: dict[str, list[str]] = {}
+        outgoing: dict[str, list[str]] = {}
+        for from_id, to_id in ordered:
+            if to_id in phrase_ids and from_id not in phrase_ids:
+                incoming.setdefault(to_id, []).append(from_id)
+            elif from_id in phrase_ids and to_id not in phrase_ids:
+                outgoing.setdefault(from_id, []).append(to_id)
+            elif from_id not in phrase_ids and to_id not in phrase_ids:
+                emit([from_id, to_id], " → ")
+        for phrase_id, _label in phrases:
+            for source in incoming.get(phrase_id, []):
+                for target in outgoing.get(phrase_id, []):
+                    emit([source, phrase_id, target], " — ")
+    items: list[tuple[int, str, list[str], list[str]]] = []
+    for container in root:
+        if _local_tag(container.tag).lower() != "res-meta":
+            continue
+        for element in container.iter():
+            if _local_tag(element.tag).lower() == "title":
+                title = "".join(element.itertext()).strip()
+                if title:
+                    items.append((0, title, [], []))
+                break
+        break
+    items.extend((0, line, [], []) for line in lines)
+    items.extend(
+        (0, label, [], [])
+        for node_id, label in concepts
+        if label and node_id not in used
+    )
+    return _collect_outline(items)
+
+
+def _expand_cxl(document: Path) -> list[tuple[str, str]]:
+    """展开 CmapTools 概念图 → [(text, URL)]。
+
+    与 SimpleMind 同缓存口径
+    （ADR-965）：命题与概念抽成
+    单个纯文本 .txt 进
+    typetype-import-cxl 缓存；坏
+    文件/没有概念文字回 []，调
+    用方按空包承接。只读本地文
+    件，不跟随资源链接。
+    """
+    if not document.name.lower().endswith(CXL_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-cxl")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(
+        document, cache, "CmapTools 概念图", _cxl_lines(document)
+    )
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -30072,6 +30269,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_smmx(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(CXL_SUFFIXES):
+            # ADR-965：CmapTools 概念图
+            # 命题与概念抽成单个文本进
+            # 文本组（占原文件在队列中
+            # 的位置）；不存在的无从展
+            # 开、不按后缀照收（同
+            # SimpleMind）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_cxl(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
