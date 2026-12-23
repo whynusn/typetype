@@ -982,6 +982,7 @@
 | 963 | [MindManager 导图 .mmap/.mmat/.xmmap/.xmmat 导入](./963-mmap-import.md) | 2026-12-23 | accepted |
 | 964 | [SimpleMind 导图 .smmx 导入](./964-smmx-import.md) | 2026-12-23 | accepted |
 | 965 | [CmapTools 概念图 .cxl 导入](./965-cxl-import.md) | 2026-12-23 | accepted |
+| 966 | [GEXF 图 .gexf 导入](./966-gexf-import.md) | 2026-12-24 | accepted |
 
 ---
 

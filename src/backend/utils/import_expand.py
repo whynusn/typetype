@@ -1359,6 +1359,16 @@ SMMX_SUFFIXES = (".smmx",)
 # 只认专用扩展名，.cmap 专有
 # 二进制不认。
 CXL_SUFFIXES = (".cxl",)
+# GEXF 图后缀（ADR-966）：.gexf 是
+# Gephi 的图交换 XML 形（根 gexf、
+# graph 内 nodes/edges 靠 id 互指，
+# 文字在 node/edge 的 @label 与
+# attributes 声明的 attvalues）。
+# 判定一律 name.lower().endswith；
+# 根不是 gexf、没有节点/边文字不
+# 认，数值/颜色/坐标/viz 不进正
+# 文。只认专用扩展名 .gexf。
+GEXF_SUFFIXES = (".gexf",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2005,6 +2015,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 概念图同顶层口径展开，抽
                 # 出的正文占原文件位置。
                 for member_kind, member_url in _expand_cxl(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(GEXF_SUFFIXES):
+                # ADR-966：夹内 GEXF 图同
+                # 顶层口径展开，抽出的正
+                # 文占原文件位置。
+                for member_kind, member_url in _expand_gexf(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -29395,6 +29412,221 @@ def _expand_cxl(document: Path) -> list[tuple[str, str]]:
     )
 
 
+# ---- GEXF 图展开（ADR-966） ----
+_MAX_GEXF_LINES = 100_000
+_MAX_GEXF_TEXT_CHARS = 16_000_000
+_GEXF_TEXT_TYPES = frozenset({"string", "liststring", "anyuri"})
+_GEXF_LABEL_TITLES = frozenset({"label", "name", "title", "text"})
+
+
+def _gexf_attvalues(
+    element: ElementTree.Element,
+    declared: dict[str, tuple[str, str]],
+) -> list[tuple[str, str]]:
+    """元素 attvalues → [(属性题, 文本值)]，只认声明过的文本型。"""
+    rows: list[tuple[str, str]] = []
+    for container in element:
+        if _local_tag(container.tag).lower() != "attvalues":
+            continue
+        for attvalue in container:
+            if _local_tag(attvalue.tag).lower() != "attvalue":
+                continue
+            title, attr_type = declared.get(attvalue.get("for") or "", ("", ""))
+            if attr_type not in _GEXF_TEXT_TYPES:
+                continue
+            raw = attvalue.get("value") or ""
+            if attr_type == "liststring":
+                raw = "、".join(part.strip() for part in raw.split("|") if part.strip())
+            value = _docbook_clean(raw)
+            if value:
+                rows.append((title, value))
+    return rows
+
+
+def _gexf_lines(document: Path) -> list[str]:
+    """一份 GEXF 图 → 说明与节点/边标签行（坏文件回空）。
+
+    .gexf 是 Gephi 图交换 XML：根
+    gexf、graph 内 nodes/edges 靠
+    id 互指，文字在 node/edge 的
+    @label 与 attributes 声明的
+    attvalues。meta 说明居首、节
+    点标签逐行（嵌套 nodes 同
+    走、@label 缺失退题为
+    label/name/title/text 的文本
+    型 attvalue）、边按方向拼关系
+    行（有向箭头、无向横线、双向
+    双箭头，边标签缀后；端点无标
+    签时只出边标签），文本型
+    attvalues 作「题：值」行随节
+    点/边。数值/布尔/日期型属性、
+    颜色/坐标/viz/权重/spells/
+    creator/keywords 不进正文，
+    未声明的 attvalue 与属性
+    default（模式而非正文）不
+    取。文件封顶 64MiB、带 ENTITY
+    拒绝（同大纲口径）；行/字数
+    封顶同 GraphML。没有节点与边
+    文字不认，同文不去重。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None or _local_tag(root.tag).lower() != "gexf":
+        return []
+    graph = next(
+        (c for c in root if _local_tag(c.tag).lower() == "graph"),
+        None,
+    )
+    if graph is None:
+        return []
+    declared: dict[str, dict[str, tuple[str, str]]] = {"node": {}, "edge": {}}
+    for container in graph:
+        if _local_tag(container.tag).lower() != "attributes":
+            continue
+        scope = (container.get("class") or "").strip().lower()
+        if scope not in declared:
+            continue
+        for attribute in container:
+            if _local_tag(attribute.tag).lower() != "attribute":
+                continue
+            attr_id = attribute.get("id") or ""
+            if attr_id and attr_id not in declared[scope]:
+                declared[scope][attr_id] = (
+                    _docbook_clean(attribute.get("title") or ""),
+                    (attribute.get("type") or "").strip().lower(),
+                )
+
+    def node_label(element: ElementTree.Element) -> str:
+        label = _docbook_clean(element.get("label") or "")
+        if label:
+            return label
+        for title, value in _gexf_attvalues(element, declared["node"]):
+            if title.lower() in _GEXF_LABEL_TITLES:
+                return value
+        return ""
+
+    node_labels: dict[str, str] = {}
+    for element in graph.iter():
+        if _local_tag(element.tag).lower() != "node":
+            continue
+        node_id = element.get("id") or ""
+        label = node_label(element)
+        if node_id and label and node_id not in node_labels:
+            node_labels[node_id] = label
+
+    lines: list[str] = []
+    total = 0
+    has_body = False
+
+    def add(line: str, *, body: bool) -> bool:
+        nonlocal total, has_body
+        if not line:
+            return True
+        if len(lines) >= _MAX_GEXF_LINES or total + len(line) > _MAX_GEXF_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        has_body = has_body or body
+        return True
+
+    for container in root:
+        if _local_tag(container.tag).lower() != "meta":
+            continue
+        for element in container:
+            if _local_tag(element.tag).lower() == "description":
+                if not add(_docbook_clean("".join(element.itertext())), body=False):
+                    return lines if has_body else []
+                break
+        break
+
+    default_type = (graph.get("defaultedgetype") or "undirected").strip().lower()
+
+    def walk_nodes(container: ElementTree.Element) -> bool:
+        for element in container:
+            if _local_tag(element.tag).lower() != "node":
+                continue
+            label = node_label(element)
+            if label and not add(label, body=True):
+                return False
+            label_from_attvalue = not _docbook_clean(element.get("label") or "")
+            for title, value in _gexf_attvalues(element, declared["node"]):
+                if (
+                    label_from_attvalue
+                    and title.lower() in _GEXF_LABEL_TITLES
+                    and value == label
+                ):
+                    label_from_attvalue = False
+                    continue
+                line = f"{title}：{value}" if title else value
+                if not add(line, body=True):
+                    return False
+            for child in element:
+                if _local_tag(child.tag).lower() == "nodes" and not walk_nodes(child):
+                    return False
+        return True
+
+    for container in graph:
+        tag = _local_tag(container.tag).lower()
+        if tag == "nodes":
+            if not walk_nodes(container):
+                return lines if has_body else []
+        elif tag == "edges":
+            for element in container:
+                if _local_tag(element.tag).lower() != "edge":
+                    continue
+                label = _docbook_clean(element.get("label") or "")
+                source = node_labels.get(element.get("source") or "", "")
+                target = node_labels.get(element.get("target") or "", "")
+                if source and target:
+                    edge_type = (
+                        element.get("type") or ""
+                    ).strip().lower() or default_type
+                    arrow = (
+                        " → "
+                        if edge_type == "directed"
+                        else " ↔ "
+                        if edge_type == "mutual"
+                        else " — "
+                    )
+                    relation = f"{source}{arrow}{target}"
+                    if label:
+                        relation = f"{relation}：{label}"
+                    if not add(relation, body=True):
+                        return lines if has_body else []
+                elif label and not add(label, body=True):
+                    return lines if has_body else []
+                for title, value in _gexf_attvalues(element, declared["edge"]):
+                    line = f"{title}：{value}" if title else value
+                    if not add(line, body=True):
+                        return lines if has_body else []
+    return lines if has_body else []
+
+
+def _expand_gexf(document: Path) -> list[tuple[str, str]]:
+    """展开 GEXF 图 → [(text, URL)]。
+
+    与 CmapTools 同缓存口径
+    （ADR-966）：节点与边抽成单
+    个纯文本 .txt 进
+    typetype-import-gexf 缓存；坏
+    文件/没有节点与边文字回 []，
+    调用方按空包承接。只读本地文
+    件。
+    """
+    if not document.name.lower().endswith(GEXF_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-gexf")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "GEXF 图", _gexf_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -30281,6 +30513,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_cxl(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(GEXF_SUFFIXES):
+            # ADR-966：GEXF 图节点与边
+            # 抽成单个文本进文本组（占
+            # 原文件在队列中的位置）；
+            # 不存在的无从展开、不按后
+            # 缀照收（同 CmapTools）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_gexf(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

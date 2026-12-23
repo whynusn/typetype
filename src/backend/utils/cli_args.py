@@ -135,6 +135,7 @@ from .import_expand import (
     MMAP_SUFFIXES,
     SMMX_SUFFIXES,
     CXL_SUFFIXES,
+    GEXF_SUFFIXES,
     NOTEBOOK_SUFFIXES,
     OFD_SUFFIXES,
     OUTLINE_SUFFIXES,
@@ -367,7 +368,8 @@ def usage_text(version: str) -> str:
         "  MindManager 导图 .mmap/.mmat/.xmmap/.xmmat 抽主题与备注为文本"
         "（至多 20 个）、\n"
         "  SimpleMind 导图 .smmx 抽主题与备注为文本（至多 20 个）、\n"
-        "  CmapTools 概念图 .cxl 抽命题与概念为文本（至多 20 个）\n"
+        "  CmapTools 概念图 .cxl 抽命题与概念为文本（至多 20 个）、\n"
+        "  GEXF 图 .gexf 抽节点与边标签为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -1477,6 +1479,21 @@ def _open_arg_kind(
                 "文字的概念图读不出文字）"
             )
         return "cxl", None
+    if lowered.endswith(GEXF_SUFFIXES):
+        # ADR-966：GEXF 图与
+        # CmapTools 同口径预扫分类
+        # 单点，无节点/边文字/坏文
+        # 件明说退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"GEXF 图里没有可导入的文本: {_echo(arg)}"
+                "（抽节点与边标签，损坏或没有节点"
+                "文字的图读不出文字）"
+            )
+        return "gexf", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -1711,6 +1728,7 @@ def evaluate_cli_args(
                 "mmap",
                 "smmx",
                 "cxl",
+                "gexf",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -1880,6 +1898,8 @@ def evaluate_cli_args(
                 if kind == "smmx"
                 else "CmapTools 概念图"
                 if kind == "cxl"
+                else "GEXF 图"
+                if kind == "gexf"
                 else _KIND_LABELS[kind]
             )
             return _error(
