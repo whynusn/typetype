@@ -972,6 +972,7 @@
 | 953 | [TCX 运动记录 .tcx 导入](./953-tcx-import.md) | 2026-12-23 | accepted |
 | 954 | [HWPX 文档 .hwpx 导入](./954-hwpx-import.md) | 2026-12-23 | accepted |
 | 955 | [OpenOffice.org 1.x XML 家族导入](./955-legacy-ooo-import.md) | 2026-12-23 | accepted |
+| 956 | [Scribus 文档 .sla/.scd 导入](./956-scribus-import.md) | 2026-12-23 | accepted |
 
 ---
 

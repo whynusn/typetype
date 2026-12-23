@@ -1223,6 +1223,21 @@ TCX_SUFFIXES = (".tcx",)
 # 二进制 .hwp 不认，只认专用扩展
 # 名。
 HWPX_SUFFIXES = (".hwpx",)
+# Scribus 排版文档后缀（ADR-956）：
+# .sla 是 Scribus 桌面排版的 XML
+# 文档（1.3 起 SCRIBUSUTF8NEW、
+# 更早 SCRIBUSUTF8/SCRIBUS，旧扩
+# 展名 .scd），正文在 PAGEOBJECT
+# 文本框的 StoryText/ITEXT CH 属
+# 性里，ElementTree 零依赖抽纯文
+# 本。判定一律 name.lower()-
+# .endswith；根不是 Scribus 三形
+# 或无 DOCUMENT 不认，母版页对
+# 象/样式/颜色/字体定义不进正
+# 文。gzip 压缩的 .sla.gz 内层无
+# 类不猜（同单文件压缩口径），只
+# 认专用扩展名。
+SCRIBUS_SUFFIXES = (".sla", ".scd")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1799,6 +1814,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 顶层口径展开，抽出的正文占
                 # 原文件位置。
                 for member_kind, member_url in _expand_hwpx(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(SCRIBUS_SUFFIXES):
+                # ADR-956：夹内 Scribus 文档
+                # 同顶层口径展开，抽出的正文
+                # 占原文件位置。
+                for member_kind, member_url in _expand_scribus(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -26996,6 +27018,193 @@ def _expand_hwpx(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "HWPX 文档", _hwpx_lines(document))
 
 
+# ---- Scribus 文档展开（ADR-956） ----
+# .sla/.scd 是 Scribus 桌面排版的
+# XML 文档：根 SCRIBUSUTF8NEW
+# （1.3 起）/SCRIBUSUTF8/SCRIBUS
+# （更早），DOCUMENT 下 PAGEOBJECT
+# 是页上对象，文本框正文在
+# StoryText 子树的 ITEXT CH 属性
+# （1.5 起，para/breakline 分段分
+# 行）或 PAGEOBJECT 直属 ITEXT
+# （1.4 及以前，段落分隔是 CH 里
+# 的控制符）。母版页 MASTEROBJECT
+# 是每页重复的版式件，同页眉页脚
+# 口径不进正文；样式/颜色/字体/
+# 图片路径等定义不进。组/表格的
+# 嵌套 PAGEOBJECT 各自成框照收。
+_MAX_SCRIBUS_LINES = 100_000
+_MAX_SCRIBUS_TEXT_CHARS = 16_000_000
+_MAX_SCRIBUS_SCAN_BYTES = 64 * 1024 * 1024
+_MAX_SCRIBUS_SCAN_ELEMENTS = 400_000
+_SCRIBUS_ROOTS = frozenset({"SCRIBUS", "SCRIBUSUTF8", "SCRIBUSUTF8NEW"})
+_SCRIBUS_BREAK_TAGS = frozenset({"para", "breakline", "breakframe", "breakcol"})
+_SCRIBUS_SKIP_SUBTREES = frozenset({"MASTEROBJECT", "MASTERPAGE"})
+
+
+def _scribus_clean_line(line: str) -> str:
+    """一行清洗：压连续空格、去首尾空白，制表符保留。"""
+    return re.sub(r" {2,}", " ", line).strip(" \t")
+
+
+def _scribus_ch_text(raw: str) -> str:
+    """ITEXT CH → 纯文本（段落/行分隔控制符归一为换行）。
+
+    旧版段落分隔是 CH 里的 \x05，
+    2028/2029 与 CR/LF 同为分行；
+    其余 C0 控制符是版式标记不进
+    正文，制表符保留。
+    """
+    out = []
+    for char in raw:
+        if char in "\x05\u2028\u2029\r\n":
+            out.append("\n")
+        elif char == "\t" or ord(char) >= 0x20:
+            out.append(char)
+    return "".join(out)
+
+
+def _scribus_frame_lines(frame: ElementTree.Element) -> list[str]:
+    """一个 PAGEOBJECT 文本框 → 行（无正文回空）。
+
+    只取直属 StoryText（1.5 起）或
+    直属 ITEXT（1.4 及以前），嵌套
+    PAGEOBJECT 由外层遍历各自成框，
+    不在此重复收。para/breakline
+    分段分行、tab 元素成制表符，
+    其余子元素（样式引用/标记）跳
+    过。
+    """
+    story = None
+    for child in frame:
+        if _local_tag(child.tag) == "StoryText":
+            story = child
+            break
+    parts: list[str] = []
+    children = list(story) if story is not None else list(frame)
+    for child in children:
+        tag = _local_tag(child.tag)
+        if tag == "ITEXT":
+            parts.append(_scribus_ch_text(child.get("CH") or ""))
+        elif tag in _SCRIBUS_BREAK_TAGS:
+            parts.append("\n")
+        elif tag == "tab":
+            parts.append("\t")
+    lines = [_scribus_clean_line(line) for line in "".join(parts).split("\n")]
+    return [line for line in lines if line]
+
+
+def _scribus_collect(
+    elem: ElementTree.Element, budget: list[int], blocks: list[list[str]]
+) -> None:
+    """文档序收集 PAGEOBJECT 文本框块。
+
+    MASTEROBJECT/MASTERPAGE 整棵跳
+    过（母版重复件）；PAGEOBJECT 收
+    本框后仍向下找嵌套框（组/表格
+    单元格）。扫描元素封顶，大排版
+    只取前部。
+    """
+    for child in elem:
+        if budget[0] <= 0:
+            return
+        budget[0] -= 1
+        tag = _local_tag(child.tag)
+        if tag in _SCRIBUS_SKIP_SUBTREES:
+            continue
+        if tag == "PAGEOBJECT":
+            block = _scribus_frame_lines(child)
+            if block:
+                blocks.append(block)
+        _scribus_collect(child, budget, blocks)
+
+
+def _scribus_lines(document: Path) -> list[str]:
+    """一份 Scribus 文档 → 题名与正文行（坏文件回空）。
+
+    只认 Scribus 三形根 + DOCUMENT
+    （后缀与内容形不符整份拒绝）；
+    题名（DOCUMENT TITLE）先行，
+    文本框按文档序、框间空一行。
+    只有题名/只有母版件不认。行/
+    字数/扫描全封顶。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_SCRIBUS_SCAN_BYTES)
+    except OSError:
+        return []
+
+    # 旧版段落分隔以 &#x5; 字符引用写
+    # 进 CH，expat 拒 <0x20 的字符引
+    # 用（制表/换行除外）；解析前把这
+    # 类引用归一为换行引用，字面控制
+    # 字节同口径。
+    def _control_ref(match: re.Match[bytes]) -> bytes:
+        code = int(match.group(1), 16) if match.group(1) else int(match.group(2))
+        return b"&#10;" if code < 0x20 and code not in (9, 10, 13) else match.group(0)
+
+    data = re.sub(rb"&#x([0-9a-fA-F]+);|&#(\d+);", _control_ref, data)
+    data = re.sub(rb"[\x00-\x08\x0b\x0c\x0e-\x1f]", b"\n", data)
+    root = _parse_outline_xml(data)
+    if root is None or _local_tag(root.tag) not in _SCRIBUS_ROOTS:
+        return []
+    document_elem = None
+    for child in root:
+        if _local_tag(child.tag) == "DOCUMENT":
+            document_elem = child
+            break
+    if document_elem is None:
+        return []
+    budget = [_MAX_SCRIBUS_SCAN_ELEMENTS]
+    blocks: list[list[str]] = []
+    _scribus_collect(document_elem, budget, blocks)
+    if not blocks:
+        return []
+    lines: list[str] = []
+    total = 0
+    title = _scribus_clean_line(document_elem.get("TITLE") or "")
+    if title and title != blocks[0][0]:
+        lines.append(title)
+        total += len(title)
+    for block in blocks:
+        if lines and lines[-1] != "" and len(lines) > (1 if title else 0):
+            if len(lines) >= _MAX_SCRIBUS_LINES:
+                return lines
+            lines.append("")
+            total += 1
+        for line in block:
+            if len(lines) >= _MAX_SCRIBUS_LINES:
+                return lines
+            if total + len(line) > _MAX_SCRIBUS_TEXT_CHARS:
+                return lines
+            lines.append(line)
+            total += len(line)
+    return lines
+
+
+def _expand_scribus(document: Path) -> list[tuple[str, str]]:
+    """展开 Scribus 文档 → [(text, URL)]。
+
+    与 HWPX 同缓存口径（ADR-956）：
+    题名与正文抽成单个纯文本 .txt
+    进 typetype-import-scribus 缓
+    存；坏文件/只有题名没有正文回
+    []，调用方按空包承接。只读本
+    地文件，不跟随图片外链。
+    """
+    if not document.name.lower().endswith(SCRIBUS_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-scribus")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(
+        document, cache, "Scribus 文档", _scribus_lines(document)
+    )
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -27764,6 +27973,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_hwpx(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(SCRIBUS_SUFFIXES):
+            # ADR-956：Scribus 文档题名与
+            # 正文抽成单个文本进文本组
+            # （占原文件在队列中的位
+            # 置）；不存在的无从展开、不
+            # 按后缀照收（同 HWPX）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_scribus(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
