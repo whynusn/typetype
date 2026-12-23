@@ -1264,6 +1264,19 @@ KRITA_SUFFIXES = (".kra", ".krz")
 # 几何不进正文。只认专用扩展
 # 名。
 KICAD_SUFFIXES = (".kicad_sch", ".kicad_pcb", ".kicad_sym", ".kicad_mod")
+# FreeCAD 文档后缀（ADR-959）：
+# .FCStd 是 FreeCAD 三维建模的
+# 原生文档，zip 容器：
+# Document.xml 载对象树与属性
+# （标签/注释/标注文字/电子表
+# 格文字格），形状 .brp 与视图
+# GuiDocument.xml 不读。判定一
+# 律 name.lower().endswith；包
+# 内无 Document.xml 或根不是
+# Document 不认，自动标签（与
+# 对象内部名相同）/几何/公式不
+# 进正文。只认专用扩展名。
+FREECAD_SUFFIXES = (".fcstd",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1861,6 +1874,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 文件同顶层口径展开，抽出
                 # 的正文占原文件位置。
                 for member_kind, member_url in _expand_kicad(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(FREECAD_SUFFIXES):
+                # ADR-959：夹内 FreeCAD 文
+                # 档同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_freecad(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -27666,6 +27686,197 @@ def _expand_kicad(document: Path) -> list[tuple[str, str]]:
     )
 
 
+# ---- FreeCAD 文档展开（ADR-959） ----
+# .FCStd 是 FreeCAD 三维建模的原
+# 生文档（zip 容器）：Document.xml
+# 载对象树与属性——文档标签与注
+# 释、对象改名标签、注释/说明、
+# 标注文字（Text 字符串表）、电
+# 子表格文字格。自动标签（与对
+# 象内部名相同）是组织标记、公
+# 式与纯数字格是数据、形状 .brp
+# 与视图 GuiDocument.xml 不读；
+# 只有几何没有文字不认。
+_MAX_FREECAD_LINES = 100_000
+_MAX_FREECAD_TEXT_CHARS = 16_000_000
+_MAX_FREECAD_ELEMENTS = 400_000
+_FREECAD_TEXT_PROPS = frozenset({"Comment", "Description", "Text", "Title"})
+
+
+def _freecad_clean(text: str) -> str:
+    """一行清洗：压连续空白、去首尾空白。"""
+    return " ".join(text.split())
+
+
+def _freecad_prop_lines(prop: ElementTree.Element) -> list[str]:
+    """一个字符串/字符串表属性 → 文字行。
+
+    String 取 value，StringList 逐
+    项取 value；多行值按行拆。其
+    他类型（长度/枚举/链接等）不
+    是文字，回空。
+    """
+    lines: list[str] = []
+    for child in prop:
+        tag = _local_tag(child.tag)
+        if tag == "String":
+            values = [child.get("value") or ""]
+        elif tag == "StringList":
+            values = [
+                item.get("value") or ""
+                for item in child
+                if _local_tag(item.tag) == "String"
+            ]
+        else:
+            continue
+        for value in values:
+            for part in value.splitlines():
+                line = _freecad_clean(part)
+                if line:
+                    lines.append(line)
+    return lines
+
+
+def _freecad_cell_line(content: str) -> str:
+    """电子表格格 content → 文字行（公式/纯数字回空）。
+
+    公式以 = 开头、纯数字（含小
+    数/正负号）是数据不进正文；
+    文字格原样（FreeCAD 存文字格
+    时可能带前导单引号标记，去掉
+    一层）。
+    """
+    text = content.strip()
+    if text.startswith("'"):
+        text = text[1:].strip()
+    if not text or text.startswith("="):
+        return ""
+    try:
+        float(text.replace(",", ""))
+    except ValueError:
+        return _freecad_clean(text)
+    return ""
+
+
+def _freecad_lines(document: Path) -> list[str]:
+    """一份 FreeCAD 文档 → 题名与文字行（坏文件回空）。
+
+    只认 zip 容器 + Document.xml
+    根 Document（后缀与内容形不
+    符整份拒绝）；文档标签与注释
+    先行，正文按对象文档序收改名
+    标签（与内部名不同才算用户命
+    名）、注释/说明/标题、标注文
+    字与电子表格文字格，同文去
+    重。没有正文（只有几何/只有
+    自动标签）不认。成员 XML 合
+    计封顶 64MiB、带 ENTITY 的成
+    员拒绝（同办公文档口径）；
+    行/字数/元素全封顶，大模型只
+    取前部。
+    """
+    try:
+        bundle = zipfile.ZipFile(document)
+    except (OSError, zipfile.BadZipFile):
+        return []
+    budget = [_MAX_ZIP_TOTAL_BYTES]
+    with bundle:
+        names = {info.filename for info in bundle.infolist()}
+        if "Document.xml" not in names:
+            return []
+        root = _office_xml(bundle, "Document.xml", budget)
+        if root is None or _local_tag(root.tag) != "Document":
+            return []
+        head: list[str] = []
+        body: list[str] = []
+        seen: set[str] = set()
+        elements = [_MAX_FREECAD_ELEMENTS]
+
+        def add(lines: list[str], line: str) -> None:
+            if line and line not in seen:
+                seen.add(line)
+                lines.append(line)
+
+        def take_props(
+            props: ElementTree.Element, lines: list[str], object_name: str
+        ) -> None:
+            for prop in props:
+                if elements[0] <= 0:
+                    return
+                elements[0] -= 1
+                if _local_tag(prop.tag) != "Property":
+                    continue
+                name = prop.get("name") or ""
+                if name == "Label":
+                    for line in _freecad_prop_lines(prop):
+                        if line != object_name:
+                            add(lines, line)
+                elif name in _FREECAD_TEXT_PROPS:
+                    for line in _freecad_prop_lines(prop):
+                        add(lines, line)
+                elif name == "cells":
+                    for cell in prop.iter():
+                        if elements[0] <= 0:
+                            return
+                        elements[0] -= 1
+                        if _local_tag(cell.tag) == "Cell":
+                            add(body, _freecad_cell_line(cell.get("content") or ""))
+
+        for child in root:
+            if elements[0] <= 0:
+                break
+            elements[0] -= 1
+            tag = _local_tag(child.tag)
+            if tag == "Properties":
+                take_props(child, head, "")
+            elif tag == "Objects":
+                for obj in child:
+                    if elements[0] <= 0:
+                        break
+                    elements[0] -= 1
+                    if _local_tag(obj.tag) != "Object":
+                        continue
+                    for part in obj:
+                        if _local_tag(part.tag) == "Properties":
+                            take_props(part, body, obj.get("name") or "")
+        if not body:
+            return []
+    lines: list[str] = []
+    total = 0
+    for line in head + body:
+        if len(lines) >= _MAX_FREECAD_LINES:
+            return lines
+        if total + len(line) > _MAX_FREECAD_TEXT_CHARS:
+            return lines
+        lines.append(line)
+        total += len(line)
+    return lines
+
+
+def _expand_freecad(document: Path) -> list[tuple[str, str]]:
+    """展开 FreeCAD 文档 → [(text, URL)]。
+
+    与 KiCad 同缓存口径
+    （ADR-959）：标签与标注文字
+    抽成单个纯文本 .txt 进
+    typetype-import-freecad 缓
+    存；坏文件/没有正文回 []，调
+    用方按空包承接。只读本地文
+    件，不跟随外部链接对象。
+    """
+    if not document.name.lower().endswith(FREECAD_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-freecad")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(
+        document, cache, "FreeCAD 文档", _freecad_lines(document)
+    )
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -28468,6 +28679,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_kicad(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(FREECAD_SUFFIXES):
+            # ADR-959：FreeCAD 文档标签
+            # 与标注文字抽成单个文本进
+            # 文本组（占原文件在队列中
+            # 的位置）；不存在的无从展
+            # 开、不按后缀照收（同
+            # KiCad）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_freecad(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

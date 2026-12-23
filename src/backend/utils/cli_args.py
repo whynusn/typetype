@@ -128,6 +128,7 @@ from .import_expand import (
     SCRIBUS_SUFFIXES,
     KRITA_SUFFIXES,
     KICAD_SUFFIXES,
+    FREECAD_SUFFIXES,
     NOTEBOOK_SUFFIXES,
     OFD_SUFFIXES,
     OUTLINE_SUFFIXES,
@@ -352,7 +353,8 @@ def usage_text(version: str) -> str:
         "  Scribus 文档 .sla/.scd 抽题名与正文为文本（至多 20 个）、\n"
         "  Krita 文档 .kra/.krz 抽题名与文字形状为文本（至多 20 个）、\n"
         "  KiCad 设计文件 .kicad_sch/.kicad_pcb/.kicad_sym/.kicad_mod "
-        "抽题名与文字标签为文本（至多 20 个）\n"
+        "抽题名与文字标签为文本（至多 20 个）、\n"
+        "  FreeCAD 文档 .FCStd 抽标签与标注文字为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -1359,6 +1361,20 @@ def _open_arg_kind(
                 "没有正文的设计文件读不出文字）"
             )
         return "kicad", None
+    if lowered.endswith(FREECAD_SUFFIXES):
+        # ADR-959：FreeCAD 文档与
+        # KiCad 同口径预扫分类单点，
+        # 无正文/坏文件明说退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"FreeCAD 文档里没有可导入的文本: {_echo(arg)}"
+                "（抽标签与标注文字，损坏或只有几何"
+                "没有文字的文档读不出文字）"
+            )
+        return "freecad", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -1586,6 +1602,7 @@ def evaluate_cli_args(
                 "scribus",
                 "krita",
                 "kicad",
+                "freecad",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -1741,6 +1758,8 @@ def evaluate_cli_args(
                 if kind == "krita"
                 else "KiCad 设计文件"
                 if kind == "kicad"
+                else "FreeCAD 文档"
+                if kind == "freecad"
                 else _KIND_LABELS[kind]
             )
             return _error(
