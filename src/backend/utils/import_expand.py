@@ -1170,6 +1170,17 @@ OSM_SUFFIXES = (".osm",)
 # 走结构化口径（ADR-926），只认
 # 专用扩展名。
 GML_SUFFIXES = (".gml",)
+# DBF 属性表后缀（ADR-952）：
+# .dbf 是 dBASE 表格、也是
+# Shapefile 的属性表（同名 .shp
+# 几何旁的 .dbf 以定宽字段记录
+# 载地名说明），定宽记录解析零
+# 依赖抽纯文本。判定一律
+# name.lower().endswith；表头/
+# 字段描述不合 dBASE 形不认，数
+# 值/日期/逻辑/备注指针/机器
+# id 不进正文。只认专用扩展名。
+DBF_SUFFIXES = (".dbf",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1725,6 +1736,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的正文
                 # 占原文件位置。
                 for member_kind, member_url in _expand_gml(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(DBF_SUFFIXES):
+                # ADR-952：夹内 DBF 属性表同
+                # 顶层口径展开，抽出的正文占
+                # 原文件位置。
+                for member_kind, member_url in _expand_dbf(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -25982,6 +26000,397 @@ def _expand_gml(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "GML 地理标记", _gml_lines(document))
 
 
+# ---- DBF 属性表展开（ADR-952） ----
+# .dbf 是 dBASE 表格、也是
+# Shapefile 的属性表（.shp 几何
+# 旁的同名 .dbf 以定宽字段记录
+# 载地名说明，QGIS/GDAL/开放数
+# 据门户都导出），地名与说明正
+# 是跟打素材。数值/日期/逻辑/
+# 备注指针/二进制字段与机器 id
+# 不进正文，名称/说明/人读字段
+# 抽成行；只有数值字段或只有分
+# 类代码不认（同 GML）。编码认
+# 同名 .cpg 与表头语言驱动号，
+# 无标记时 UTF-8 优先、GB18030
+# 回落。只读本地文件、不联网
+# （零服务器铁律），备注伴随文
+# 件（.dbt/.fpt）不跟随。
+_MAX_DBF_LINES = 100_000
+_MAX_DBF_TEXT_CHARS = 16_000_000
+_MAX_DBF_SCAN_BYTES = 64 * 1024 * 1024
+_MAX_DBF_SCAN_RECORDS = 400_000
+# 已知 dBASE/FoxPro 表版本字节：
+# III/IV/V、Visual FoxPro 与带
+# 备注形；不在表内整份拒绝，改
+# 扩展名的普通二进制不冒充。
+_DBF_VERSIONS = frozenset(
+    {
+        0x02,
+        0x03,
+        0x04,
+        0x05,
+        0x30,
+        0x31,
+        0x32,
+        0x43,
+        0x63,
+        0x7B,
+        0x83,
+        0x8B,
+        0x8E,
+        0xCB,
+        0xF5,
+        0xFB,
+    }
+)
+# 已知字段类型字母（字符/数值/
+# 浮点/日期/逻辑/备注/整数/双
+# 精度/货币/日期时间与 FoxPro
+# 变长/二进制/通用/图片形）；
+# 只抽字符字段 C，其余类型是量
+# 测/开关/指针，不进正文。
+_DBF_FIELD_TYPES = frozenset("CNFDLMIBYT") | frozenset("VGWQP+O@")
+# 说明字段名：Shapefile 字段名
+# 截断到 10 字符，description
+# 常写作 DESCRIPTIO，一并认。
+_DBF_DESC_KEYS = _GML_DESC_KEYS | frozenset(
+    {"descriptio", "descript", "descr", "inscription", "inscriptio"}
+)
+# 机器 id 与编码字段：要素编号
+# 与行政/分类编码不是名称说明，
+# 整字段跳过（敏感/元数据字段
+# 另走结构化单点，样式字段同
+# GeoJSON）。
+_DBF_SKIP_KEYS = _GML_SKIP_TAGS | frozenset(
+    {"id", "code", "codes", "typecode", "classcode", "adcode", "gbcode"}
+)
+# 表头语言驱动号（LDID）→ 编码：
+# 只登记确知映射，中文三形
+# （GBK/Big5/韩文/日文）与常用
+# 西文代码页；不在表内走无标记
+# 回落，不猜。
+_DBF_LDID_CODECS = {
+    0x01: "cp437",
+    0x02: "cp850",
+    0x03: "cp1252",
+    0x13: "shift_jis",
+    0x4D: "gbk",
+    0x4E: "euc_kr",
+    0x4F: "big5",
+    0x50: "cp874",
+    0x57: "cp1252",
+    0x58: "cp1252",
+    0x59: "cp1252",
+    0x64: "cp852",
+    0x65: "cp866",
+    0x66: "cp865",
+    0x67: "cp861",
+    0x6A: "cp737",
+    0x6B: "cp857",
+    0x78: "big5",
+    0x79: "euc_kr",
+    0x7A: "gbk",
+    0x7B: "shift_jis",
+    0x7C: "cp874",
+    0x88: "cp857",
+    0x96: "cp866",
+    0x97: "cp852",
+    0x98: "cp737",
+    0xC8: "cp1250",
+    0xC9: "cp1251",
+    0xCA: "cp1254",
+    0xCB: "cp1253",
+    0xCC: "cp1257",
+}
+# 同名 .cpg 编码声明 → 编码：
+# Shapefile 标准伴随文件，内容
+# 是代码页号（936/65001 等）或
+# 编码名（UTF-8/GBK 等）；只认
+# 白名单，不把文件内容当任意
+# codec 名透传。
+_DBF_CPG_CODECS = {
+    "936": "gbk",
+    "950": "big5",
+    "932": "shift_jis",
+    "949": "euc_kr",
+    "874": "cp874",
+    "65001": "utf-8",
+    "1250": "cp1250",
+    "1251": "cp1251",
+    "1252": "cp1252",
+    "1253": "cp1253",
+    "1254": "cp1254",
+    "1257": "cp1257",
+    "437": "cp437",
+    "850": "cp850",
+    "852": "cp852",
+    "866": "cp866",
+    "utf-8": "utf-8",
+    "utf8": "utf-8",
+    "gbk": "gbk",
+    "gb2312": "gbk",
+    "gb18030": "gb18030",
+    "big5": "big5",
+    "shift_jis": "shift_jis",
+    "shift-jis": "shift_jis",
+    "sjis": "shift_jis",
+    "euc-kr": "euc_kr",
+    "euc_kr": "euc_kr",
+    "windows-1252": "cp1252",
+    "iso-8859-1": "latin-1",
+    "latin1": "latin-1",
+    "latin-1": "latin-1",
+    "ascii": "ascii",
+}
+
+
+def _dbf_cpg_codec(document: Path) -> str | None:
+    """同名 .cpg 声明 → 编码（无/不认回 None）。
+
+    只读同目录同主干的 .cpg/.CPG
+    小文件（Shapefile 编码伴随），
+    内容不在白名单内不猜。
+    """
+    for suffix in (".cpg", ".CPG"):
+        try:
+            raw = read_bytes_limited(document.with_suffix(suffix), 256)
+        except OSError:
+            continue
+        declared = raw.decode("ascii", errors="ignore").strip().lower()
+        codec = _DBF_CPG_CODECS.get(declared)
+        if codec is not None:
+            return codec
+    return None
+
+
+def _dbf_decode_values(document: Path, ldid: int, raws: list[bytes]) -> list[str]:
+    """字符字段字节 → 文字（编码判定单点）。
+
+    顺序：.cpg 声明优先；无声明时
+    全部字段能按 UTF-8 严格解且含
+    多字节就按 UTF-8（QGIS 导出的
+    UTF-8 表常带 ANSI 语言号，不
+    让它把中文解成乱码）；再认表头
+    语言驱动号；都没有时 GB18030
+    严格解、失败回落 cp1252。
+    """
+    codec = _dbf_cpg_codec(document)
+    if codec is not None:
+        return [raw.decode(codec, errors="replace") for raw in raws]
+    if any(any(byte >= 0x80 for byte in raw) for raw in raws):
+        try:
+            return [raw.decode("utf-8") for raw in raws]
+        except UnicodeDecodeError:
+            pass
+    else:
+        return [raw.decode("ascii", errors="replace") for raw in raws]
+    codec = _DBF_LDID_CODECS.get(ldid)
+    if codec is not None:
+        return [raw.decode(codec, errors="replace") for raw in raws]
+    try:
+        return [raw.decode("gb18030") for raw in raws]
+    except UnicodeDecodeError:
+        return [raw.decode("cp1252", errors="replace") for raw in raws]
+
+
+def _dbf_record_lines(record: list[tuple[str, str]]) -> list[str]:
+    """一条记录 → 名称/说明/人读字段行。
+
+    NAME 先行、其余名称字段
+    （TITLE/LABEL/OFFICIAL_N/
+    NAME_EN/*_NAME 等，含 10 字
+    符截断形）随后、说明字段
+    （DESCRIPTION/DESCRIPTIO/
+    NOTE/REMARK 等，HTML 说明走
+    网页抽取器）再后、其余人读字
+    段按字段序写「名：值」；同一
+    记录内同名不重复。机器 id/编
+    码字段、样式/元数据/敏感字
+    段、分类代码值（单英文词）、
+    纯 URL/UUID/纯数值/纯日期值
+    不进正文（同 GML 人读口径：
+    含汉字/假名/谚文的值、人读字
+    段的值、含空格的字母值进）。
+    """
+    names: list[str] = []
+    other_names: list[str] = []
+    descs: list[str] = []
+    others: list[str] = []
+    seen: set[str] = set()
+    for field, raw in record:
+        lowered = field.lower()
+        if lowered in _DBF_SKIP_KEYS:
+            continue
+        if lowered == "name":
+            cleaned = _docbook_clean(raw)
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                names.append(cleaned)
+            continue
+        if lowered in _DBF_DESC_KEYS:
+            for line in _osm_clean_lines(raw):
+                if line not in seen:
+                    seen.add(line)
+                    descs.append(line)
+            continue
+        if _structured_skip_key(field):
+            continue
+        if (
+            lowered in _GML_OTHER_NAME_KEYS
+            or lowered == "official_n"
+            or lowered.startswith("name_")
+            or lowered.endswith("_name")
+        ):
+            cleaned = _docbook_clean(raw)
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                other_names.append(cleaned)
+            continue
+        if lowered in _GEOJSON_STYLE_KEYS or lowered.startswith(_OSM_SKIP_PREFIXES):
+            continue
+        cleaned = _docbook_clean(raw)
+        if not cleaned:
+            continue
+        if (
+            _DATABASE_URL_RE.match(cleaned)
+            or _DATABASE_UUID_RE.match(cleaned)
+            or _gml_is_numeric_value(cleaned)
+        ):
+            continue
+        human = (
+            lowered in _GML_HUMAN_KEYS
+            or _osm_has_cjk(cleaned)
+            or (" " in cleaned and any(char.isalpha() for char in cleaned))
+        )
+        if not human:
+            continue
+        line = f"{field}：{cleaned}"
+        if line not in seen:
+            seen.add(line)
+            others.append(line)
+    return names + other_names + descs + others
+
+
+def _dbf_lines(document: Path) -> list[str]:
+    """一份 DBF → 名称说明行（坏文件回空）。
+
+    表头版本字节、字段描述（名/
+    类型/长度）、0x0D 终止符与记
+    录长度逐项校验，任一不合
+    dBASE 形整份拒绝；已删记录
+    （0x2A 标记）不进，截断的尾
+    记录不读。字符字段按编码判定
+    单点解码。行/字数/扫描全封
+    顶，大表只取前部。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_DBF_SCAN_BYTES)
+    except OSError:
+        return []
+    if len(data) < 33 or data[0] not in _DBF_VERSIONS:
+        return []
+    record_count = int.from_bytes(data[4:8], "little")
+    header_len = int.from_bytes(data[8:10], "little")
+    record_len = int.from_bytes(data[10:12], "little")
+    if record_count == 0 or header_len < 33 or header_len > len(data) or record_len < 2:
+        return []
+    fields: list[tuple[str, str, int, int]] = []
+    offset = 32
+    while offset + 32 <= header_len and data[offset] != 0x0D:
+        desc = data[offset : offset + 32]
+        try:
+            field = desc[:11].split(b"\x00", 1)[0].decode("ascii").strip()
+        except UnicodeDecodeError:
+            return []
+        field_type = chr(desc[11]).upper()
+        if (
+            re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", field) is None
+            or field_type not in _DBF_FIELD_TYPES
+            or desc[16] == 0
+        ):
+            return []
+        # 字符字段长度扩展形：个别写
+        # 入方把小数位字节当长度高字
+        # 节（长度 = 低字节 + 高字节
+        # ×256），与普通形靠记录长度
+        # 精确匹配区分，下方判定。
+        extended = desc[16] + desc[17] * 256 if field_type == "C" else desc[16]
+        fields.append((field, field_type, desc[16], extended))
+        offset += 32
+    if not fields or offset >= header_len or data[offset] != 0x0D:
+        return []
+    plain_total = 1 + sum(item[2] for item in fields)
+    extended_total = 1 + sum(item[3] for item in fields)
+    if record_len == extended_total and extended_total != plain_total:
+        widths = [item[3] for item in fields]
+    elif record_len >= plain_total:
+        widths = [item[2] for item in fields]
+    else:
+        return []
+    if not any(item[1] == "C" for item in fields):
+        return []
+    available = (len(data) - header_len) // record_len
+    count = min(record_count, available, _MAX_DBF_SCAN_RECORDS)
+    if count == 0:
+        return []
+    rows: list[list[tuple[str, bytes]]] = []
+    raws: list[bytes] = []
+    for index in range(count):
+        start = header_len + index * record_len
+        flag = data[start]
+        if flag not in (0x20, 0x00):
+            # 0x2A 已删记录与其余标记的
+            # 坏记录都不进正文。
+            continue
+        row: list[tuple[str, bytes]] = []
+        pos = start + 1
+        for (field, field_type, _plain, _ext), width in zip(
+            fields, widths, strict=True
+        ):
+            if field_type == "C":
+                raw = data[pos : pos + width].split(b"\x00", 1)[0].strip()
+                row.append((field, raw))
+                raws.append(raw)
+            pos += width
+        rows.append(row)
+    values = iter(_dbf_decode_values(document, data[29], raws))
+    lines: list[str] = []
+    total = 0
+    for row in rows:
+        record = [(field, next(values)) for field, _raw in row]
+        for line in _dbf_record_lines(record):
+            if len(lines) >= _MAX_DBF_LINES:
+                return lines
+            if total + len(line) > _MAX_DBF_TEXT_CHARS:
+                return lines
+            lines.append(line)
+            total += len(line)
+    return lines
+
+
+def _expand_dbf(document: Path) -> list[tuple[str, str]]:
+    """展开 DBF 属性表 → [(text, URL)]。
+
+    与 GML 同缓存口径（ADR-952）：
+    名称与说明抽成单个纯文本 .txt
+    进 typetype-import-dbf 缓存；
+    坏文件/只有数值分类没有名称说
+    明回 []，调用方按空包承接。只
+    读本地文件（同名 .cpg 编码声
+    明除外，不跟随备注伴随文件）。
+    """
+    if not document.name.lower().endswith(DBF_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-dbf")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "DBF 属性表", _dbf_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -26717,6 +27126,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_gml(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(DBF_SUFFIXES):
+            # ADR-952：DBF 属性表名称说明
+            # 抽成单个文本进文本组（占原
+            # 文件在队列中的位置）；不存
+            # 在的无从展开、不按后缀照收
+            # （同 GML）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_dbf(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

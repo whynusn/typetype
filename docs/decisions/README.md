@@ -1,4 +1,4 @@
-<!-- 状态: active | 最后验证: 2026-12-22 -->
+<!-- 状态: active | 最后验证: 2026-12-23 -->
 # 架构决策记录
 
 > 记录重要的架构决策及其上下文。每个 ADR 包含：背景、选项、决策、影响。
@@ -968,6 +968,7 @@
 | 949 | [GeoJSON/TopoJSON 地理数据 .geojson/.topojson 导入](./949-geojson-import.md) | 2026-12-23 | accepted |
 | 950 | [OSM 地图数据 .osm 导入](./950-osm-import.md) | 2026-12-23 | accepted |
 | 951 | [GML 地理标记 .gml 导入](./951-gml-import.md) | 2026-12-23 | accepted |
+| 952 | [DBF 属性表 .dbf 导入](./952-dbf-import.md) | 2026-12-23 | accepted |
 
 ---
 
