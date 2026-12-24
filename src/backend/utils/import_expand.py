@@ -1603,6 +1603,16 @@ TTL_SUFFIXES = (".ttl",)
 # .jsonld（.json 是快照，
 # 不冒认）。
 JSONLD_SUFFIXES = (".jsonld",)
+# N-Triples/N-Quads 后缀
+# （ADR-988）：.nt/.nq 是
+# W3C RDF 的逐行形（一行
+# 一条主谓宾三元组，.nq
+# 多一列图名）。判定一律
+# name.lower().endswith；
+# 句法损坏、没有三元组、
+# 没有可抽文字整份拒绝。
+# 只认专用扩展名 .nt/.nq。
+NT_SUFFIXES = (".nt", ".nq")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2412,6 +2422,15 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 展开，抽出的正文占
                 # 原文件位置。
                 for member_kind, member_url in _expand_jsonld(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(NT_SUFFIXES):
+                # ADR-988：夹内
+                # N-Triples/N-Quads
+                # 同顶层口径展开，抽
+                # 出的正文占原文件位
+                # 置。
+                for member_kind, member_url in _expand_nt(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -37402,6 +37421,351 @@ def _expand_jsonld(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "JSON-LD", _jsonld_lines(document))
 
 
+# ---- N-Triples/N-Quads 展开（ADR-988） ----
+_MAX_NT_LINES = 100_000
+_MAX_NT_TEXT_CHARS = 16_000_000
+_MAX_NT_DEPTH = 32
+_NT_LABEL_PREDICATES = _TTL_LABEL_PREDICATES | {"name"}
+
+
+def _nt_term(line: str, index: int) -> tuple[tuple[str, str], int] | None:
+    """一行里的一个词元 → ((类, 值), 新位置)，坏形回 None。
+
+    类：iri（<…>，\\u 转义还原）/ blank（_:标签）/
+    lit（"…"，可带 @语言或 ^^<类型>，只留正文）。
+    """
+    length = len(line)
+    if index >= length:
+        return None
+    char = line[index]
+    if char == "<":
+        end = line.find(">", index + 1)
+        if end < 0:
+            return None
+        iri = line[index + 1 : end]
+        if any(ch.isspace() or ch in '<>"{}|^`' for ch in iri):
+            return None
+        return ("iri", _ttl_unescape(iri)), end + 1
+    if line.startswith("_:", index):
+        end = index + 2
+        while end < length and (line[end].isalnum() or line[end] in "_-"):
+            end += 1
+        if end == index + 2:
+            return None
+        return ("blank", line[index + 2 : end]), end
+    if char == '"':
+        end = index + 1
+        pieces: list[str] = []
+        while end < length:
+            if line[end] == "\\" and end + 1 < length:
+                pieces.append(line[end : end + 2])
+                end += 2
+                continue
+            if line[end] == '"':
+                break
+            pieces.append(line[end])
+            end += 1
+        if end >= length:
+            return None
+        value = _ttl_unescape("".join(pieces))
+        end += 1
+        if end < length and line[end] == "@":
+            end += 1
+            start = end
+            while end < length and (line[end].isalnum() or line[end] == "-"):
+                end += 1
+            if end == start:
+                return None
+        elif line.startswith("^^", end):
+            datatype = _nt_term(line, end + 2)
+            if datatype is None or datatype[0][0] != "iri":
+                return None
+            end = datatype[1]
+        return ("lit", value), end
+    return None
+
+
+def _nt_statement(line: str, quads: bool) -> list[tuple[str, str]] | None:
+    """一行 → 词元列（.nt 三个、.nq 三或四个），坏形回 None。"""
+    terms: list[tuple[str, str]] = []
+    index = 0
+    length = len(line)
+    while True:
+        while index < length and line[index] in " \t":
+            index += 1
+        if index >= length:
+            return None
+        if line[index] == ".":
+            index += 1
+            break
+        if terms and line[index - 1] not in " \t":
+            return None
+        parsed = _nt_term(line, index)
+        if parsed is None:
+            return None
+        term, index = parsed
+        terms.append(term)
+        if len(terms) > 4:
+            return None
+    while index < length and line[index] in " \t":
+        index += 1
+    if index < length and line[index] != "#":
+        return None
+    if len(terms) != 3 and not (quads and len(terms) == 4):
+        return None
+    if terms[0][0] == "lit" or terms[1][0] != "iri":
+        return None
+    if len(terms) == 4 and terms[3][0] == "lit":
+        return None
+    return terms
+
+
+def _nt_lines(document: Path) -> list[str]:
+    """一份 N-Triples/N-Quads → 主体与关系行（坏文件回空）。
+
+    .nt/.nq 是 W3C RDF 的逐
+    行形：每行一条主谓宾三
+    元组（.nq 多一列图名），
+    词元只有 <IRI>、_:空白
+    节点、"字面量"（可带语
+    言/类型）三种。与
+    JSON-LD（ADR-987）同口
+    径抽取：主体按首次出现
+    序逐行（同主体多行合
+    并、.nq 按图分段出图名
+    行），标签/注释随行，
+    类型/父类/父属性拼箭头
+    行，等价/不交/逆属性、
+    定义域/值域、导入与一
+    般断言逐行出；被引用的
+    空白节点内联（OWL 限制
+    出「属性（存在/任意/取
+    值/基数 目标）」，rdf
+    集合 first/rest 链以、
+    连），不另占主体行。IRI
+    按片段末名解、百分号编
+    码解回原文；版本/first/
+    rest 等机器字段不进正
+    文。编码走 decode_local_
+    text 本地文本单点；文件
+    封顶 64MiB，行/字数封
+    顶同 JSON-LD。任一行句
+    法损坏、没有三元组、没
+    有可抽文字整份拒绝。
+    """
+    quads = document.name.lower().endswith(".nq")
+    try:
+        text = decode_local_text(read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return []
+    # 主体键：(图词元或 None, 主体词元)；值 [(谓词名, 宾语词元)]。
+    order: list[tuple] = []
+    pairs_by_subject: dict[tuple, list] = {}
+    referenced_blanks: set[tuple] = set()
+    statements = 0
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        terms = _nt_statement(line, quads)
+        if terms is None:
+            return []
+        statements += 1
+        subject, predicate, obj = terms[0], terms[1], terms[2]
+        graph = terms[3] if len(terms) == 4 else None
+        key = (graph, subject)
+        if key not in pairs_by_subject:
+            pairs_by_subject[key] = []
+            order.append(key)
+        pairs_by_subject[key].append((_owl_iri_name(predicate[1]), obj))
+        if obj[0] == "blank":
+            referenced_blanks.add((graph, obj))
+    if not statements:
+        return []
+
+    def is_list_cell(key: tuple) -> bool:
+        return any(
+            pred.lower() in {"first", "rest"}
+            for pred, _obj in pairs_by_subject.get(key, [])
+        )
+
+    def render(graph: object, term: tuple, depth: int, seen: frozenset) -> str:
+        kind, value = term
+        if kind == "iri":
+            if value.endswith("#nil"):
+                return ""
+            return _owl_iri_name(value)
+        if kind == "lit":
+            return _docbook_clean(value)
+        key = (graph, term)
+        if depth > _MAX_NT_DEPTH or key in seen:
+            return ""
+        pairs = pairs_by_subject.get(key, [])
+        if is_list_cell(key):
+            items: list[str] = []
+            cell = key
+            walked: set[tuple] = set()
+            while cell not in walked and len(items) <= _MAX_NT_LINES:
+                walked.add(cell)
+                first = rest = None
+                for pred, obj in pairs_by_subject.get(cell, []):
+                    if pred.lower() == "first":
+                        first = obj
+                    elif pred.lower() == "rest":
+                        rest = obj
+                if first is not None:
+                    piece = render(graph, first, depth + 1, seen | {key})
+                    if piece:
+                        items.append(piece)
+                if rest is None or rest[0] != "blank":
+                    break
+                cell = (graph, rest)
+            return "、".join(items)
+        prop = ""
+        pieces: list[str] = []
+        generic: list[str] = []
+        for pred, obj in pairs:
+            lowered = pred.lower()
+            if lowered in _TTL_SKIP_PREDICATES:
+                continue
+            target = render(graph, obj, depth + 1, seen | {key})
+            if lowered in {"onproperty", "onproperties"}:
+                prop = target
+            elif lowered in _OWL_RESTRICTION_WORDS:
+                word = _OWL_RESTRICTION_WORDS[lowered]
+                pieces.append(f"{word} {target}" if target else word)
+            elif lowered in {"onclass", "ondatarange"}:
+                if target:
+                    pieces.append(target)
+            elif lowered in _NT_LABEL_PREDICATES and obj[0] == "lit":
+                if target:
+                    generic.append(target)
+            elif lowered == "type":
+                continue
+            elif target:
+                generic.append(f"{pred} {target}")
+        if prop and pieces:
+            return f"{prop}（{'，'.join(pieces)}）"
+        if prop:
+            return prop
+        return "；".join(generic)
+
+    lines: list[str] = []
+    total = 0
+
+    def add(line: str) -> bool:
+        nonlocal total
+        if not line:
+            return True
+        if len(lines) >= _MAX_NT_LINES or total + len(line) > _MAX_NT_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        return True
+
+    def add_block(raw: str) -> bool:
+        for piece in raw.splitlines():
+            if not add(_docbook_clean(piece)):
+                return False
+        return True
+
+    current_graph: object = False
+    for graph, subject in order:
+        key = (graph, subject)
+        if is_list_cell(key):
+            continue
+        if subject[0] == "blank" and key in referenced_blanks:
+            continue
+        name = _owl_iri_name(subject[1]) if subject[0] == "iri" else ""
+        labels: list[str] = []
+        comments: list[str] = []
+        relations: list[str] = []
+        for pred, obj in pairs_by_subject[key]:
+            lowered = pred.lower()
+            if lowered in _TTL_SKIP_PREDICATES:
+                continue
+            target = render(graph, obj, 0, frozenset())
+            if lowered in _NT_LABEL_PREDICATES and obj[0] == "lit":
+                if target and target != name:
+                    labels.append(obj[1])
+            elif lowered in _TTL_COMMENT_PREDICATES and obj[0] == "lit":
+                comments.append(obj[1])
+            elif not target:
+                continue
+            elif lowered == "imports":
+                relations.append(f"导入 {target}")
+            elif lowered in {"type", "subclassof", "subpropertyof"}:
+                if name:
+                    relations.append(f"{name} → {target}")
+            elif lowered in {"equivalentclass", "equivalentproperty", "sameas"}:
+                if name:
+                    relations.append(f"{name} = {target}")
+            elif lowered in {
+                "disjointwith",
+                "propertydisjointwith",
+                "differentfrom",
+            }:
+                if name:
+                    relations.append(f"{name} ≠ {target}")
+            elif lowered == "inverseof":
+                if name:
+                    relations.append(f"{name} ↔ {target}")
+            elif lowered == "domain":
+                if name:
+                    relations.append(f"{name} 定义域 {target}")
+            elif lowered == "range":
+                if name:
+                    relations.append(f"{name} 值域 {target}")
+            elif lowered in {"unionof", "intersectionof", "oneof"}:
+                if name:
+                    relations.append(f"{name} = {target}")
+            elif name:
+                relations.append(f"{name} {pred} {target}")
+            else:
+                relations.append(f"{pred} {target}")
+        if not name and not labels and not comments and not relations:
+            continue
+        if graph != current_graph:
+            current_graph = graph
+            if graph is not None and graph[0] == "iri":
+                if not add(_owl_iri_name(graph[1])):
+                    return lines
+        if name and not add(name):
+            return lines
+        for label in labels:
+            if not add_block(label):
+                return lines
+        for comment in comments:
+            if not add_block(comment):
+                return lines
+        for relation in relations:
+            if not add(relation):
+                return lines
+    return lines
+
+
+def _expand_nt(document: Path) -> list[tuple[str, str]]:
+    """展开 N-Triples/N-Quads → [(text, URL)]。
+
+    与 JSON-LD 同缓存口径
+    （ADR-988）：主体与关系
+    抽成单个纯文本 .txt 进
+    typetype-import-nt 缓
+    存；坏文件/没有可抽文
+    字回 []，调用方按空包承
+    接。只读本地文件。
+    """
+    if not document.name.lower().endswith(NT_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-nt")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "N-Triples", _nt_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -38546,6 +38910,19 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_jsonld(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(NT_SUFFIXES):
+            # ADR-988：N-Triples/
+            # N-Quads 主体与关系抽
+            # 成单个文本进文本组
+            # （占原文件在队列中的
+            # 位置）；不存在的无从
+            # 展开、不按后缀照收
+            # （同 JSON-LD）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_nt(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
