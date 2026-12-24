@@ -153,6 +153,7 @@ from .import_expand import (
     CMMN_SUFFIXES,
     ARCHIMATE_SUFFIXES,
     XMI_SUFFIXES,
+    ECORE_SUFFIXES,
     NOTEBOOK_SUFFIXES,
     OFD_SUFFIXES,
     OUTLINE_SUFFIXES,
@@ -403,7 +404,8 @@ def usage_text(version: str) -> str:
         "  DMN 决策模型 .dmn 抽决策与规则为文本（至多 20 个）、\n"
         "  CMMN 案例模型 .cmmn 抽案例与准则为文本（至多 20 个）、\n"
         "  ArchiMate 架构模型 .archimate 抽元素与关系为文本（至多 20 个）、\n"
-        "  UML XMI 模型 .xmi/.uml 抽元素与关系为文本（至多 20 个）\n"
+        "  UML XMI 模型 .xmi/.uml 抽元素与关系为文本（至多 20 个）、\n"
+        "  EMF Ecore 元模型 .ecore 抽包/类/成员为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -1778,6 +1780,21 @@ def _open_arg_kind(
                 "文字的模型读不出文字）"
             )
         return "xmi", None
+    if lowered.endswith(ECORE_SUFFIXES):
+        # ADR-984：EMF Ecore 元
+        # 模型与 XMI 同口径预扫分
+        # 类单点，无可抽文字/坏文
+        # 件明说退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"EMF Ecore 元模型里没有可导入的文本: {_echo(arg)}"
+                "（抽包/类/成员，损坏或没有可抽"
+                "文字的元模型读不出文字）"
+            )
+        return "ecore", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -2030,6 +2047,7 @@ def evaluate_cli_args(
                 "cmmn",
                 "archimate",
                 "xmi",
+                "ecore",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -2235,6 +2253,8 @@ def evaluate_cli_args(
                 if kind == "archimate"
                 else "UML XMI 模型"
                 if kind == "xmi"
+                else "EMF Ecore 元模型"
+                if kind == "ecore"
                 else _KIND_LABELS[kind]
             )
             return _error(

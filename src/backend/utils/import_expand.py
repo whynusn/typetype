@@ -1559,6 +1559,18 @@ ARCHIMATE_SUFFIXES = (".archimate",)
 # 整份拒绝。只认专用扩展
 # 名 .xmi/.uml。
 XMI_SUFFIXES = (".xmi", ".uml")
+# EMF Ecore 元模型后缀
+# （ADR-984）：.ecore 是
+# Eclipse EMF 的元模型形
+# （根 ecore:EPackage，
+# eClassifiers 分型、
+# eType 以 #//名互指）。
+# 判定一律
+# name.lower().endswith；
+# 根形不符、没有可抽文字
+# 整份拒绝。只认专用扩展
+# 名 .ecore。
+ECORE_SUFFIXES = (".ecore",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2337,6 +2349,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 开，抽出的正文占原文
                 # 件位置。
                 for member_kind, member_url in _expand_xmi(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(ECORE_SUFFIXES):
+                # ADR-984：夹内 EMF
+                # Ecore 元模型同顶层口
+                # 径展开，抽出的正文占
+                # 原文件位置。
+                for member_kind, member_url in _expand_ecore(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -35739,6 +35759,236 @@ def _expand_xmi(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "UML XMI 模型", _xmi_lines(document))
 
 
+# ---- EMF Ecore 元模型展开（ADR-984） ----
+_MAX_ECORE_LINES = 100_000
+_MAX_ECORE_TEXT_CHARS = 16_000_000
+
+
+def _ecore_type_name(ref: str) -> str:
+    """eType 引用 → 类型名（#//名、外部文件#//名、EMF 内置形）。"""
+    ref = ref.strip()
+    if not ref:
+        return ""
+    # EMF 内置形：eType="ecore:EDataType http://…/Ecore#//EString"
+    if " " in ref:
+        ref = ref.rsplit(" ", 1)[-1].strip()
+    fragment = ref.rsplit("#", 1)[-1].strip().strip("/")
+    if not fragment:
+        return ""
+    return _docbook_clean(fragment.rsplit("/", 1)[-1])
+
+
+def _ecore_lines(document: Path) -> list[str]:
+    """一份 EMF Ecore 元模型 → 包/类/成员行（坏文件回空）。
+
+    .ecore 是 Eclipse EMF 的
+    元模型形（根
+    ecore:EPackage，
+    eClassifiers 以 xsi:type
+    分 EClass/EEnum/
+    EDataType，成员是
+    eStructuralFeatures/
+    eOperations，类型以
+    eType="#//名"互指，父类
+    在 eSuperTypes，枚举值
+    在 eLiterals，文档在
+    eAnnotations 的
+    documentation detail）。
+    包/类/枚举/数据类型按文
+    档序逐行，属性/引用出
+    「名：类型 [下限..上限]
+    = 默认值」、操作出「名
+    （参数）→ 返回」、父类
+    拼箭头行、枚举值逐行、
+    文档正文逐行出；GenModel
+    等非文档注解、泛型形参
+    的界、eKeys 不进正文；
+    引用悬空仍按片段名出（片
+    段本身就是类型名）。文件
+    封顶 64MiB、带 ENTITY
+    拒绝（同大纲口径）；行/
+    字数封顶同 XMI。根不是
+    EPackage、没有分类器、
+    没有可抽文字整份拒绝。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None or _local_tag(root.tag).lower() != "epackage":
+        return []
+    elements = list(root.iter())
+    if not any(
+        _local_tag(element.tag).lower() in {"eclassifiers", "esubpackages"}
+        for element in elements
+        if element is not root
+    ):
+        return []
+
+    lines: list[str] = []
+    total = 0
+    has_body = False
+
+    def add(line: str) -> bool:
+        nonlocal total, has_body
+        if not line:
+            return True
+        if len(lines) >= _MAX_ECORE_LINES or total + len(line) > _MAX_ECORE_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        has_body = True
+        return True
+
+    def add_block(raw: str) -> bool:
+        for piece in raw.splitlines():
+            if not add(_docbook_clean(piece)):
+                return False
+        return True
+
+    def multiplicity(element: ElementTree.Element) -> str:
+        lower = (element.get("lowerBound") or "0").strip()
+        upper = (element.get("upperBound") or "1").strip()
+        if lower == "0" and upper == "1":
+            return ""
+        upper = "*" if upper == "-1" else upper
+        if lower == upper:
+            return f" [{lower}]"
+        return f" [{lower}..{upper}]"
+
+    def typed_line(element: ElementTree.Element) -> str:
+        name = _docbook_clean(element.get("name") or "")
+        resolved = _ecore_type_name(element.get("eType") or "")
+        if not resolved:
+            for child in element:
+                if _local_tag(child.tag).lower() == "etype":
+                    resolved = _ecore_type_name(
+                        child.get("href") or _xmi_attr(child, "idref") or ""
+                    )
+        if name and resolved:
+            line = f"{name}：{resolved}"
+        else:
+            line = name or resolved
+        if line:
+            line = f"{line}{multiplicity(element)}"
+            default = _docbook_clean(element.get("defaultValueLiteral") or "")
+            if default:
+                line = f"{line} = {default}"
+        return line
+
+    def operation_line(element: ElementTree.Element) -> str:
+        name = _docbook_clean(element.get("name") or "")
+        if not name:
+            return ""
+        params: list[str] = []
+        for child in element:
+            if _local_tag(child.tag).lower() == "eparameters":
+                piece = typed_line(child)
+                if piece:
+                    params.append(piece)
+        line = f"{name}（{'，'.join(params)}）" if params else f"{name}（）"
+        returns = _ecore_type_name(element.get("eType") or "")
+        if returns:
+            line = f"{line}{multiplicity(element)} → {returns}"
+        return line
+
+    def walk_children(element: ElementTree.Element, parent: str) -> bool:
+        for child in element:
+            if not walk(child, parent):
+                return False
+        return True
+
+    def walk(element: ElementTree.Element, parent: str) -> bool:
+        tag = _local_tag(element.tag).lower()
+        name = _docbook_clean(element.get("name") or "")
+        if tag == "eannotations":
+            for child in element:
+                if _local_tag(child.tag).lower() != "details":
+                    continue
+                if (child.get("key") or "") == "documentation":
+                    if not add_block(child.get("value") or ""):
+                        return False
+            return True
+        if tag in {"egenerictype", "egenericsupertypes", "ebounds", "ekeys"}:
+            return True
+        if tag == "eoperations":
+            if not add(operation_line(element)):
+                return False
+            for child in element:
+                if _local_tag(child.tag).lower() not in {
+                    "eparameters",
+                    "etype",
+                } and not walk(child, parent):
+                    return False
+            return True
+        if tag in {"estructuralfeatures", "eparameters"}:
+            if not add(typed_line(element)):
+                return False
+            for child in element:
+                if _local_tag(child.tag).lower() not in {
+                    "etype",
+                } and not walk(child, parent):
+                    return False
+            return True
+        if tag == "eliterals":
+            literal = _docbook_clean(element.get("literal") or "")
+            line = name
+            if literal and literal != name and line:
+                line = f"{line} = {literal}"
+            if not add(line or literal):
+                return False
+            return walk_children(element, parent)
+        if tag == "eclassifiers":
+            instance = _docbook_clean(element.get("instanceClassName") or "")
+            line = name
+            if instance and line:
+                line = f"{line}（{instance}）"
+            if not add(line):
+                return False
+            for ref in (element.get("eSuperTypes") or "").split():
+                target = _ecore_type_name(ref)
+                if name and target and not add(f"{name} → {target}"):
+                    return False
+            return walk_children(element, name or parent)
+        if tag in {"epackage", "esubpackages"}:
+            if not add(name):
+                return False
+            return walk_children(element, name or parent)
+        if tag == "etypeparameters":
+            if not add(name):
+                return False
+            return True
+        return walk_children(element, parent)
+
+    walk(root, "")
+    return lines if has_body else []
+
+
+def _expand_ecore(document: Path) -> list[tuple[str, str]]:
+    """展开 EMF Ecore 元模型 → [(text, URL)]。
+
+    与 XMI 同缓存口径
+    （ADR-984）：包/类/成员
+    抽成单个纯文本 .txt 进
+    typetype-import-ecore 缓
+    存；坏文件/没有可抽文字
+    回 []，调用方按空包承
+    接。只读本地文件。
+    """
+    if not document.name.lower().endswith(ECORE_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-ecore")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(
+        document, cache, "EMF Ecore 元模型", _ecore_lines(document)
+    )
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -36835,6 +37085,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_xmi(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(ECORE_SUFFIXES):
+            # ADR-984：EMF Ecore
+            # 元模型包/类/成员抽成单
+            # 个文本进文本组（占原文
+            # 件在队列中的位置）；不
+            # 存在的无从展开、不按后
+            # 缀照收（同 XMI）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_ecore(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

@@ -1000,6 +1000,7 @@
 | 981 | [CMMN 案例模型 .cmmn 导入](./981-cmmn-import.md) | 2026-12-24 | accepted |
 | 982 | [ArchiMate 架构模型 .archimate 导入](./982-archimate-import.md) | 2026-12-24 | accepted |
 | 983 | [UML XMI 模型 .xmi/.uml 导入](./983-xmi-import.md) | 2026-12-24 | accepted |
+| 984 | [EMF Ecore 元模型 .ecore 导入](./984-ecore-import.md) | 2026-12-24 | accepted |
 
 ---
 
