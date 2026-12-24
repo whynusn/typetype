@@ -1683,6 +1683,18 @@ CAPNP_SUFFIXES = (".capnp",)
 # 可抽文字整份拒绝。只认
 # 专用扩展名 .fbs。
 FBS_SUFFIXES = (".fbs",)
+# Avro 后缀（ADR-996）：
+# .avsc 是 Avro 模式定义形
+# （record/enum/fixed 的
+# JSON），.avpr 是协议形
+# （types + messages）。判
+# 定一律 name.lower()
+# .endswith；JSON 损坏、没
+# 有命名定义、没有可抽文字
+# 整份拒绝。只认专用扩展名
+# .avsc/.avpr，.json 仍是快
+# 照口径不在此列。
+AVRO_SUFFIXES = (".avsc", ".avpr")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2557,6 +2569,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 口径展开，抽出的正
                 # 文占原文件位置。
                 for member_kind, member_url in _expand_fbs(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(AVRO_SUFFIXES):
+                # ADR-996：夹内 Avro
+                # 同顶层口径展开，抽
+                # 出的正文占原文件位
+                # 置。
+                for member_kind, member_url in _expand_avro(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -41385,6 +41405,307 @@ def _expand_fbs(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "FlatBuffers", _fbs_lines(document))
 
 
+_MAX_AVRO_LINES = 100_000
+_MAX_AVRO_TEXT_CHARS = 16_000_000
+_AVRO_PRIMITIVES = frozenset(
+    ("null", "boolean", "int", "long", "float", "double", "bytes", "string")
+)
+
+
+def _avro_lines(document: Path) -> list[str]:
+    """一份 Avro 文档 → 记录与字段行（坏文件回空）。
+
+    .avsc 是 Avro 模式定义形（JSON）：record/enum/
+    fixed 命名类型、array/map/union 复合类型、字段
+    带 doc/default/order/aliases，logicalType 标注
+    语义类型；.avpr 是协议形（protocol/types/
+    messages）。抽取口径：doc 正文逐行出，记录/
+    枚举/定长/协议作段头（命名空间/别名/默认值附
+    注），字段逐行出「字段名 类型」（默认值/顺序/
+    别名附注，嵌套命名类型随字段之后展开），枚举
+    符号逐行出，消息出「消息 名称 参数 返回 结
+    果」。编码走 decode_local_text 本地文本单点，
+    JSON 走 bounded_json_loads 有界单点；文件封顶
+    64MiB，行/字数封顶同 FlatBuffers。JSON 损坏、
+    形状不对、没有命名定义、没有可抽文字整份拒绝。
+    """
+    try:
+        text = decode_local_text(read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES))
+        root = bounded_json_loads(text)
+    except (OSError, ValueError, UnicodeDecodeError):
+        return []
+
+    class Bad(Exception):
+        pass
+
+    lines: list[str] = []
+    state = {"total": 0, "definitions": 0, "nodes": 0}
+
+    def add(line: str) -> None:
+        line = " ".join(line.split())
+        if not line:
+            return
+        if len(lines) >= _MAX_AVRO_LINES:
+            return
+        if state["total"] + len(line) > _MAX_AVRO_TEXT_CHARS:
+            return
+        state["total"] += len(line)
+        lines.append(line)
+
+    def tick(depth: int) -> None:
+        state["nodes"] += 1
+        if depth > 100 or state["nodes"] > 1_000_000:
+            raise Bad
+
+    def name_of(obj: dict, key: str = "name") -> str:
+        value = obj.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise Bad
+        value = value.strip()
+        if any(ch.isspace() for ch in value):
+            raise Bad
+        return value
+
+    def doc_lines(obj: dict) -> None:
+        doc = obj.get("doc")
+        if doc is None:
+            return
+        if not isinstance(doc, str):
+            raise Bad
+        for raw in doc.splitlines():
+            add(raw)
+
+    def alias_notes(obj: dict) -> list[str]:
+        aliases = obj.get("aliases")
+        if aliases is None:
+            return []
+        if not isinstance(aliases, list) or not all(
+            isinstance(item, str) and item.strip() for item in aliases
+        ):
+            raise Bad
+        return ["别名 " + item.strip() for item in aliases]
+
+    def namespace_notes(obj: dict) -> list[str]:
+        namespace = obj.get("namespace")
+        if namespace is None:
+            return []
+        if not isinstance(namespace, str) or not namespace.strip():
+            raise Bad
+        return ["命名空间 " + namespace.strip()]
+
+    def render_value(value: object, depth: int) -> str:
+        tick(depth)
+        if value is None:
+            return "null"
+        if isinstance(value, bool):
+            return "true" if value else "false"
+        if isinstance(value, (int, float)):
+            return repr(value)
+        if isinstance(value, str):
+            return value
+        if isinstance(value, list):
+            inner = ", ".join(render_value(item, depth + 1) for item in value)
+            return "[" + inner + "]"
+        if isinstance(value, dict):
+            inner = ", ".join(
+                f"{key}: {render_value(item, depth + 1)}" for key, item in value.items()
+            )
+            return "{" + inner + "}"
+        raise Bad
+
+    def default_notes(obj: dict) -> list[str]:
+        if "default" not in obj:
+            return []
+        rendered = render_value(obj["default"], 0)
+        if len(rendered) > 200:
+            rendered = rendered[:200] + "…"
+        return ["默认 " + rendered] if rendered else []
+
+    def render(schema: object, depth: int, pending: list) -> str:
+        """类型 → 显示串；命名定义收进 pending 随后展开。"""
+        tick(depth)
+        if isinstance(schema, str):
+            if not schema.strip() or any(ch.isspace() for ch in schema):
+                raise Bad
+            return schema.strip()
+        if isinstance(schema, list):
+            if not schema:
+                raise Bad
+            return " | ".join(render(item, depth + 1, pending) for item in schema)
+        if not isinstance(schema, dict) or "type" not in schema:
+            raise Bad
+        kind = schema["type"]
+        if isinstance(kind, (dict, list)):
+            label = render(kind, depth + 1, pending)
+        elif isinstance(kind, str) and kind in ("record", "enum", "fixed"):
+            label = name_of(schema)
+            pending.append(schema)
+        elif kind == "array":
+            if "items" not in schema:
+                raise Bad
+            label = f"array<{render(schema['items'], depth + 1, pending)}>"
+        elif kind == "map":
+            if "values" not in schema:
+                raise Bad
+            label = f"map<{render(schema['values'], depth + 1, pending)}>"
+        elif isinstance(kind, str) and kind.strip():
+            if any(ch.isspace() for ch in kind):
+                raise Bad
+            label = kind.strip()
+        else:
+            raise Bad
+        logical = schema.get("logicalType")
+        if logical is not None:
+            if not isinstance(logical, str) or not logical.strip():
+                raise Bad
+            label = f"{label} {logical.strip()}"
+        return label
+
+    def emit_named(schema: dict, depth: int) -> None:
+        tick(depth)
+        kind = schema["type"]
+        doc_lines(schema)
+        head = namespace_notes(schema) + alias_notes(schema)
+        if kind == "record":
+            add(" ".join(["记录", name_of(schema), *head]))
+            state["definitions"] += 1
+            fields = schema.get("fields")
+            if not isinstance(fields, list):
+                raise Bad
+            for field in fields:
+                tick(depth + 1)
+                if not isinstance(field, dict) or "type" not in field:
+                    raise Bad
+                doc_lines(field)
+                pending: list = []
+                label = render(field["type"], depth + 1, pending)
+                notes = default_notes(field) + alias_notes(field)
+                order = field.get("order")
+                if order is not None:
+                    if order not in ("ascending", "descending", "ignore"):
+                        raise Bad
+                    if order != "ascending":
+                        notes.append("顺序 " + order)
+                add(" ".join([name_of(field), label, *notes]))
+                for nested in pending:
+                    emit_named(nested, depth + 1)
+        elif kind == "enum":
+            notes = head + default_notes(schema)
+            add(" ".join(["枚举", name_of(schema), *notes]))
+            state["definitions"] += 1
+            symbols = schema.get("symbols")
+            if (
+                not isinstance(symbols, list)
+                or not symbols
+                or not all(isinstance(item, str) and item.strip() for item in symbols)
+            ):
+                raise Bad
+            for symbol in symbols:
+                add(symbol.strip())
+        elif kind == "fixed":
+            size = schema.get("size")
+            if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
+                raise Bad
+            add(" ".join(["定长", name_of(schema), "大小", str(size), *head]))
+            state["definitions"] += 1
+        else:
+            raise Bad
+
+    def emit_schema(schema: object, depth: int) -> None:
+        pending: list = []
+        render(schema, depth, pending)
+        for nested in pending:
+            emit_named(nested, depth)
+
+    def emit_protocol(protocol: dict) -> None:
+        doc_lines(protocol)
+        add(
+            " ".join(
+                ["协议", name_of(protocol, "protocol"), *namespace_notes(protocol)]
+            )
+        )
+        state["definitions"] += 1
+        types = protocol.get("types", [])
+        if not isinstance(types, list):
+            raise Bad
+        for schema in types:
+            emit_schema(schema, 1)
+        messages = protocol.get("messages", {})
+        if not isinstance(messages, dict):
+            raise Bad
+        for msg_name, message in messages.items():
+            tick(1)
+            if not isinstance(message, dict) or "response" not in message:
+                raise Bad
+            if not isinstance(msg_name, str) or not msg_name.strip():
+                raise Bad
+            doc_lines(message)
+            pending: list = []
+            parts = ["消息", msg_name.strip()]
+            request = message.get("request", [])
+            if not isinstance(request, list):
+                raise Bad
+            for param in request:
+                if not isinstance(param, dict) or "type" not in param:
+                    raise Bad
+                label = render(param["type"], 2, pending)
+                parts.extend([name_of(param), label, *default_notes(param)])
+            parts.append("返回")
+            parts.append(render(message["response"], 2, pending))
+            if "errors" in message:
+                parts.append("错误")
+                parts.append(render(message["errors"], 2, pending))
+            one_way = message.get("one-way")
+            if one_way is not None:
+                if not isinstance(one_way, bool):
+                    raise Bad
+                if one_way:
+                    parts.append("单向")
+            add(" ".join(parts))
+            state["definitions"] += 1
+            for nested in pending:
+                emit_named(nested, 2)
+
+    try:
+        if isinstance(root, dict) and "protocol" in root:
+            emit_protocol(root)
+        elif isinstance(root, (str, list, dict)):
+            emit_schema(root, 0)
+        else:
+            return []
+    except Bad:
+        return []
+    if not state["definitions"] or not lines:
+        return []
+    # 只有协议头、没有任何类型/消息的协议不冒充。
+    if isinstance(root, dict) and "protocol" in root and state["definitions"] < 2:
+        return []
+    return lines
+
+
+def _expand_avro(document: Path) -> list[tuple[str, str]]:
+    """展开 Avro → [(text, URL)]。
+
+    与 FlatBuffers 同缓存口径
+    （ADR-996）：记录与字段抽
+    成单个纯文本 .txt 进
+    typetype-import-avro 缓存；
+    坏文件/没有可抽文字回 []，
+    调用方按空包承接。只读本地
+    文件。行/字数封顶同
+    FlatBuffers。
+    """
+    if not document.name.lower().endswith(AVRO_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-avro")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Avro", _avro_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -42632,6 +42953,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_fbs(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(AVRO_SUFFIXES):
+            # ADR-996：Avro 记录
+            # 与字段抽成单个文本进
+            # 文本组（占原文件在队
+            # 列中的位置）；不存在
+            # 的无从展开、不按后缀
+            # 照收（同 FlatBuffers）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_avro(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
