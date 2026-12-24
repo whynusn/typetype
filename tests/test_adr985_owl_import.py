@@ -334,7 +334,7 @@ def test_text_dialog_owl_expands_and_filter_lists_it(tmp_path):
     bridge.openTextFileDialog()
 
     assert (
-        "*.ecore *.owl *.ttl *.jsonld *.nt *.nq *.trig *.rq *.sparql *.graphql *.gql *.proto *.thrift *.capnp *.txt.gz"
+        "*.ecore *.owl *.ttl *.jsonld *.nt *.nq *.trig *.rq *.sparql *.graphql *.gql *.proto *.thrift *.capnp *.fbs *.txt.gz"
         in (_FakeFileDialog.filters[0])
     )
     assert [Path(file_url_to_path(u) or u).name for u in previews] == ["order.txt"]

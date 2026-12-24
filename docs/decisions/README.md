@@ -1011,6 +1011,7 @@
 | 992 | [Protobuf .proto 导入](./992-proto-import.md) | 2026-12-25 | accepted |
 | 993 | [Thrift .thrift 导入](./993-thrift-import.md) | 2026-12-25 | accepted |
 | 994 | [Cap'n Proto .capnp 导入](./994-capnp-import.md) | 2026-12-25 | accepted |
+| 995 | [FlatBuffers .fbs 导入](./995-fbs-import.md) | 2026-12-25 | accepted |
 
 ---
 

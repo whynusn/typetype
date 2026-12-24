@@ -1674,6 +1674,15 @@ THRIFT_SUFFIXES = (".thrift",)
 # 可抽文字整份拒绝。只认
 # 专用扩展名 .capnp。
 CAPNP_SUFFIXES = (".capnp",)
+# FlatBuffers 后缀（ADR-995）：
+# .fbs 是 FlatBuffers 模式
+# 定义形（table/struct/
+# enum/union）。判定一律
+# name.lower().endswith；
+# 句法损坏、没有定义、没有
+# 可抽文字整份拒绝。只认
+# 专用扩展名 .fbs。
+FBS_SUFFIXES = (".fbs",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2540,6 +2549,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 口径展开，抽出的正
                 # 文占原文件位置。
                 for member_kind, member_url in _expand_capnp(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(FBS_SUFFIXES):
+                # ADR-995：夹内
+                # FlatBuffers 同顶层
+                # 口径展开，抽出的正
+                # 文占原文件位置。
+                for member_kind, member_url in _expand_fbs(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -40999,6 +41016,375 @@ def _expand_capnp(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Cap'n Proto", _capnp_lines(document))
 
 
+_MAX_FBS_LINES = 100_000
+_MAX_FBS_TEXT_CHARS = 16_000_000
+
+
+def _fbs_tokens(text: str) -> list[tuple[str, str]] | None:
+    """FlatBuffers 文本 → 有界词元列（坏形回 None 整份拒绝）。
+
+    词元口径同 Cap'n Proto，注释只有 // 行注释
+    （/// 文档注释同），字符串只有双引号。未闭合
+    字符串、非法字符整份拒绝；词元封顶 100 万防
+    病态输入。
+    """
+    tokens: list[tuple[str, str]] = []
+    i, n = 0, len(text)
+    escapes = {
+        "n": chr(10),
+        "t": chr(9),
+        "r": chr(13),
+        chr(92): chr(92),
+        "'": "'",
+        '"': '"',
+        "a": chr(7),
+        "b": chr(8),
+        "f": chr(12),
+        "v": chr(11),
+        "0": chr(0),
+    }
+    while i < n:
+        ch = text[i]
+        if ch.isspace() or ch == chr(0xFEFF):
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            end = text.find(chr(10), i)
+            if end < 0:
+                end = n
+            tokens.append(("comment", text[i + 2 : end].lstrip("/").strip()))
+            i = end
+            continue
+        if ch == '"':
+            i += 1
+            buf: list[str] = []
+            closed = False
+            while i < n:
+                cur = text[i]
+                if cur == '"':
+                    closed = True
+                    i += 1
+                    break
+                if cur == chr(10):
+                    return None
+                if cur == chr(92):
+                    i += 1
+                    if i >= n:
+                        return None
+                    esc = text[i]
+                    if esc in escapes:
+                        buf.append(escapes[esc])
+                        i += 1
+                    elif esc == "x":
+                        digits = text[i + 1 : i + 3]
+                        if len(digits) != 2 or any(
+                            c not in "0123456789abcdefABCDEF" for c in digits
+                        ):
+                            return None
+                        buf.append(chr(int(digits, 16)))
+                        i += 3
+                    elif esc == "u":
+                        digits = text[i + 1 : i + 5]
+                        if len(digits) != 4 or any(
+                            c not in "0123456789abcdefABCDEF" for c in digits
+                        ):
+                            return None
+                        buf.append(chr(int(digits, 16)))
+                        i += 5
+                    else:
+                        buf.append(esc)
+                        i += 1
+                    continue
+                buf.append(cur)
+                i += 1
+            if not closed:
+                return None
+            tokens.append(("string", "".join(buf)))
+            continue
+        if ch.isalpha() or ch == "_":
+            j = i + 1
+            while j < n and (text[j].isalnum() or text[j] == "_"):
+                j += 1
+            tokens.append(("name", text[i:j]))
+            i = j
+            continue
+        if ch.isdigit() or (ch == "." and i + 1 < n and text[i + 1].isdigit()):
+            j = i
+            while j < n and (text[j].isalnum() or text[j] in "._+-"):
+                if text[j] in "+-" and text[j - 1] not in "eE":
+                    break
+                j += 1
+            tokens.append(("number", text[i:j]))
+            i = j
+            continue
+        if ch in "{}()[]:;=,.-":
+            tokens.append((ch, ch))
+            i += 1
+            continue
+        return None
+    if len(tokens) > 1_000_000:
+        return None
+    return tokens
+
+
+def _fbs_lines(document: Path) -> list[str]:
+    """一份 FlatBuffers 文档 → 表与字段行（坏文件回空）。
+
+    .fbs 是 FlatBuffers 模式定义形：include/namespace
+    与 table/struct/enum/union/rpc_service 定义混排，
+    字段带类型/默认值/括号属性，root_type 与文件
+    扩展名/标识收尾，注释（// 与 ///）写在定义与
+    字段之前。抽取口径：注释正文逐行出，导入/命名
+    空间/属性声明/根类型逐行出，表/结构体/枚举/
+    联合体/服务作段头，字段逐行出「字段名 类型」，
+    枚举值与联合体成员逐行出，方法出「方法 名称
+    参数 返回 结果」。编码走 decode_local_text 本地
+    文本单点；文件封顶 64MiB，行/字数封顶同
+    Cap'n Proto。句法损坏、没有定义、没有可抽
+    文字整份拒绝。
+    """
+    try:
+        text = decode_local_text(read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return []
+    tokens = _fbs_tokens(text)
+    if not tokens:
+        return []
+
+    class Bad(Exception):
+        pass
+
+    lines: list[str] = []
+    state = {"pos": 0, "total": 0, "definitions": 0}
+
+    def add(line: str) -> None:
+        line = " ".join(line.split())
+        if not line:
+            return
+        if len(lines) >= _MAX_FBS_LINES:
+            return
+        if state["total"] + len(line) > _MAX_FBS_TEXT_CHARS:
+            return
+        state["total"] += len(line)
+        lines.append(line)
+
+    def peek() -> tuple[str, str] | None:
+        pos = state["pos"]
+        return tokens[pos] if pos < len(tokens) else None
+
+    def take() -> tuple[str, str]:
+        tok = peek()
+        if tok is None:
+            raise Bad
+        state["pos"] += 1
+        return tok
+
+    def expect(kind: str) -> str:
+        tok = take()
+        if tok[0] != kind:
+            raise Bad
+        return tok[1]
+
+    def accept(kind: str, value: str | None = None) -> bool:
+        tok = peek()
+        if tok is not None and tok[0] == kind and (value is None or tok[1] == value):
+            state["pos"] += 1
+            return True
+        return False
+
+    def emit_comments() -> None:
+        while True:
+            tok = peek()
+            if tok is None or tok[0] != "comment":
+                return
+            state["pos"] += 1
+            for raw in tok[1].splitlines():
+                add(raw)
+
+    def qualified_name() -> str:
+        parts = [expect("name")]
+        while accept("."):
+            parts.append(expect("name"))
+        return ".".join(parts)
+
+    def type_name() -> str:
+        if accept("["):
+            inner = type_name()
+            size = ""
+            if accept(":"):
+                size = ":" + expect("number")
+            expect("]")
+            return f"[{inner}{size}]"
+        return qualified_name()
+
+    def scalar() -> str:
+        if accept("-"):
+            return "-" + expect("number")
+        tok = take()
+        if tok[0] in ("number", "string", "name"):
+            return tok[1]
+        raise Bad
+
+    def attributes() -> list[str]:
+        if not accept("("):
+            return []
+        notes = []
+        while True:
+            emit_comments()
+            name = expect("name")
+            if accept(":"):
+                notes.append(f"{name} {scalar()}")
+            else:
+                notes.append(name)
+            if accept(","):
+                continue
+            expect(")")
+            return notes
+
+    def parse_fields() -> None:
+        expect("{")
+        while True:
+            emit_comments()
+            if accept("}"):
+                return
+            name = expect("name")
+            expect(":")
+            kind = type_name()
+            notes = []
+            if accept("="):
+                notes.append("默认 " + scalar())
+            notes.extend(attributes())
+            expect(";")
+            add(" ".join([name, kind, *notes]))
+
+    def parse_members(with_type: bool) -> None:
+        expect("{")
+        count = 0
+        while True:
+            emit_comments()
+            if accept("}"):
+                break
+            name = expect("name")
+            parts = [name]
+            if with_type and accept(":"):
+                parts.append(qualified_name())
+            if accept("="):
+                sign = "-" if accept("-") else ""
+                parts.append(sign + expect("number"))
+            parts.extend(attributes())
+            add(" ".join(parts))
+            count += 1
+            emit_comments()
+            if accept(","):
+                continue
+            expect("}")
+            break
+        if not count:
+            raise Bad
+
+    def parse_service() -> None:
+        expect("{")
+        while True:
+            emit_comments()
+            if accept("}"):
+                return
+            name = expect("name")
+            expect("(")
+            argument = qualified_name()
+            expect(")")
+            expect(":")
+            result = qualified_name()
+            notes = attributes()
+            expect(";")
+            add(" ".join(["方法", name, argument, "返回", result, *notes]))
+
+    try:
+        while True:
+            emit_comments()
+            tok = peek()
+            if tok is None:
+                break
+            if tok[0] != "name":
+                raise Bad
+            word = take()[1]
+            if word == "include":
+                add("导入 " + expect("string"))
+                expect(";")
+            elif word == "namespace":
+                add("命名空间 " + qualified_name())
+                expect(";")
+            elif word == "attribute":
+                add("属性 " + expect("string"))
+                expect(";")
+            elif word == "root_type":
+                add("根类型 " + qualified_name())
+                expect(";")
+            elif word == "file_extension":
+                add("文件扩展名 " + expect("string"))
+                expect(";")
+            elif word == "file_identifier":
+                add("文件标识 " + expect("string"))
+                expect(";")
+            elif word in ("table", "struct"):
+                name = expect("name")
+                notes = attributes()
+                label = "表" if word == "table" else "结构体"
+                add(" ".join([label, name, *notes]))
+                state["definitions"] += 1
+                parse_fields()
+            elif word == "enum":
+                name = expect("name")
+                parts = ["枚举", name]
+                if accept(":"):
+                    parts.append(expect("name"))
+                parts.extend(attributes())
+                add(" ".join(parts))
+                state["definitions"] += 1
+                parse_members(with_type=False)
+            elif word == "union":
+                name = expect("name")
+                notes = attributes()
+                add(" ".join(["联合体", name, *notes]))
+                state["definitions"] += 1
+                parse_members(with_type=True)
+            elif word == "rpc_service":
+                name = expect("name")
+                notes = attributes()
+                add(" ".join(["服务", name, *notes]))
+                state["definitions"] += 1
+                parse_service()
+            else:
+                raise Bad
+    except (Bad, ValueError):
+        return []
+    if not state["definitions"] or not lines:
+        return []
+    return lines
+
+
+def _expand_fbs(document: Path) -> list[tuple[str, str]]:
+    """展开 FlatBuffers → [(text, URL)]。
+
+    与 Cap'n Proto 同缓存口径
+    （ADR-995）：表与字段抽成
+    单个纯文本 .txt 进
+    typetype-import-fbs 缓存；
+    坏文件/没有可抽文字回 []，
+    调用方按空包承接。只读本地
+    文件。行/字数封顶同
+    Cap'n Proto。
+    """
+    if not document.name.lower().endswith(FBS_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-fbs")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "FlatBuffers", _fbs_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -42233,6 +42619,19 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_capnp(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(FBS_SUFFIXES):
+            # ADR-995：FlatBuffers
+            # 表与字段抽成单个文本
+            # 进文本组（占原文件在
+            # 队列中的位置）；不存
+            # 在的无从展开、不按后
+            # 缀照收（同 Cap'n
+            # Proto）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_fbs(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
