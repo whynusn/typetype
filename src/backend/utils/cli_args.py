@@ -160,6 +160,7 @@ from .import_expand import (
     NT_SUFFIXES,
     TRIG_SUFFIXES,
     SPARQL_SUFFIXES,
+    GRAPHQL_SUFFIXES,
     NOTEBOOK_SUFFIXES,
     OFD_SUFFIXES,
     OUTLINE_SUFFIXES,
@@ -417,7 +418,8 @@ def usage_text(version: str) -> str:
         "  JSON-LD .jsonld 抽主体与关系为文本（至多 20 个）、\n"
         "  N-Triples/N-Quads .nt/.nq 抽主体与关系为文本（至多 20 个）、\n"
         "  TriG .trig 抽主体与关系为文本（至多 20 个）、\n"
-        "  SPARQL .rq/.sparql 抽变量与三元组模式为文本（至多 20 个）\n"
+        "  SPARQL .rq/.sparql 抽变量与三元组模式为文本（至多 20 个）、\n"
+        "  GraphQL .graphql/.gql 抽类型与字段为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -1899,6 +1901,21 @@ def _open_arg_kind(
                 "可抽文字的查询读不出文字）"
             )
         return "sparql", None
+    if lowered.endswith(GRAPHQL_SUFFIXES):
+        # ADR-991：GraphQL 与
+        # SPARQL 同口径预扫分类
+        # 单点，无可抽文字/坏
+        # 文件明说退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"GraphQL 里没有可导入的文本: {_echo(arg)}"
+                "（抽类型与字段，损坏或没有"
+                "可抽文字的文档读不出文字）"
+            )
+        return "graphql", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -2158,6 +2175,7 @@ def evaluate_cli_args(
                 "nt",
                 "trig",
                 "sparql",
+                "graphql",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -2377,6 +2395,8 @@ def evaluate_cli_args(
                 if kind == "trig"
                 else "SPARQL"
                 if kind == "sparql"
+                else "GraphQL"
+                if kind == "graphql"
                 else _KIND_LABELS[kind]
             )
             return _error(

@@ -1636,6 +1636,17 @@ TRIG_SUFFIXES = (".trig",)
 # 拒绝。只认专用扩展名
 # .rq/.sparql。
 SPARQL_SUFFIXES = (".rq", ".sparql")
+# GraphQL 后缀（ADR-991）：
+# .graphql/.gql 是 GraphQL
+# 类型系统与可执行文档形
+# （schema/type/enum 与
+# query/mutation/fragment）。
+# 判定一律
+# name.lower().endswith；
+# 句法损坏、没有定义、没有
+# 可抽文字整份拒绝。只认
+# 专用扩展名 .graphql/.gql。
+GRAPHQL_SUFFIXES = (".graphql", ".gql")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2470,6 +2481,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 展开，抽出的正文占
                 # 原文件位置。
                 for member_kind, member_url in _expand_sparql(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(GRAPHQL_SUFFIXES):
+                # ADR-991：夹内
+                # GraphQL 同顶层口径
+                # 展开，抽出的正文占
+                # 原文件位置。
+                for member_kind, member_url in _expand_graphql(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -38699,6 +38718,588 @@ def _expand_sparql(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "SPARQL", _sparql_lines(document))
 
 
+# ---- GraphQL 展开（ADR-991） ----
+_MAX_GRAPHQL_LINES = 100_000
+_MAX_GRAPHQL_TEXT_CHARS = 16_000_000
+_MAX_GRAPHQL_DEPTH = 32
+_GRAPHQL_OPERATIONS = {"query": "查询", "mutation": "变更", "subscription": "订阅"}
+
+
+def _graphql_tokens(text: str) -> list[tuple[str, str]] | None:
+    """GraphQL 文本 → 有界词元列（坏形回 None 整份拒绝）。
+
+    词元形：("name", 名字)、("string", 正文)、
+    ("number", 字面)、("punct", 符号)。逗号与注释按
+    规范是忽略符；块字符串按规范去公共缩进。
+    """
+    tokens: list[tuple[str, str]] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        if len(tokens) > 1_000_000:
+            return None
+        char = text[index]
+        if char.isspace() or char in ",\ufeff":
+            index += 1
+            continue
+        if char == "#":
+            while index < length and text[index] not in "\r\n":
+                index += 1
+            continue
+        if text.startswith("...", index):
+            tokens.append(("punct", "..."))
+            index += 3
+            continue
+        if char in "!$&():=@[]{}|":
+            tokens.append(("punct", char))
+            index += 1
+            continue
+        if char == '"':
+            if text.startswith('"""', index):
+                cursor = index + 3
+                pieces: list[str] = []
+                closed = False
+                while cursor < length:
+                    if text.startswith('\\"""', cursor):
+                        pieces.append('"""')
+                        cursor += 4
+                        continue
+                    if text.startswith('"""', cursor):
+                        closed = True
+                        break
+                    pieces.append(text[cursor])
+                    cursor += 1
+                if not closed:
+                    return None
+                raw_lines = "".join(pieces).splitlines()
+                indents = [
+                    len(line) - len(line.lstrip())
+                    for line in raw_lines[1:]
+                    if line.strip()
+                ]
+                cut = min(indents) if indents else 0
+                body = [raw_lines[0]] + [line[cut:] for line in raw_lines[1:]]
+                while body and not body[0].strip():
+                    body.pop(0)
+                while body and not body[-1].strip():
+                    body.pop()
+                tokens.append(("string", "\n".join(body)))
+                index = cursor + 3
+                continue
+            cursor = index + 1
+            pieces = []
+            closed = False
+            escapes = {
+                '"': '"',
+                "/": "/",
+                "\\": "\\",
+                "b": "\b",
+                "f": "\f",
+                "n": "\n",
+                "r": "\r",
+                "t": "\t",
+            }
+            while cursor < length:
+                current = text[cursor]
+                if current in "\r\n":
+                    return None
+                if current == '"':
+                    closed = True
+                    break
+                if current == "\\":
+                    if cursor + 1 >= length:
+                        return None
+                    mark = text[cursor + 1]
+                    if mark == "u":
+                        hex_part = text[cursor + 2 : cursor + 6]
+                        if len(hex_part) != 4 or any(
+                            c not in "0123456789abcdefABCDEF" for c in hex_part
+                        ):
+                            return None
+                        pieces.append(chr(int(hex_part, 16)))
+                        cursor += 6
+                        continue
+                    if mark not in escapes:
+                        return None
+                    pieces.append(escapes[mark])
+                    cursor += 2
+                    continue
+                pieces.append(current)
+                cursor += 1
+            if not closed:
+                return None
+            tokens.append(("string", "".join(pieces)))
+            index = cursor + 1
+            continue
+        if char.isdigit() or (
+            char == "-" and index + 1 < length and text[index + 1].isdigit()
+        ):
+            cursor = index + 1
+            while cursor < length and text[cursor].isdigit():
+                cursor += 1
+            if cursor < length and text[cursor] == ".":
+                cursor += 1
+                if cursor >= length or not text[cursor].isdigit():
+                    return None
+                while cursor < length and text[cursor].isdigit():
+                    cursor += 1
+            if cursor < length and text[cursor] in "eE":
+                cursor += 1
+                if cursor < length and text[cursor] in "+-":
+                    cursor += 1
+                if cursor >= length or not text[cursor].isdigit():
+                    return None
+                while cursor < length and text[cursor].isdigit():
+                    cursor += 1
+            tokens.append(("number", text[index:cursor]))
+            index = cursor
+            continue
+        if char == "_" or char.isalpha():
+            cursor = index + 1
+            while cursor < length and (text[cursor] == "_" or text[cursor].isalnum()):
+                cursor += 1
+            tokens.append(("name", text[index:cursor]))
+            index = cursor
+            continue
+        return None
+    return tokens
+
+
+def _graphql_lines(document: Path) -> list[str]:
+    """一份 GraphQL 文档 → 类型与字段行（坏文件回空）。
+
+    .graphql/.gql 是 GraphQL 的常用扩展名：类型系统
+    定义（schema/scalar/type/interface/union/enum/
+    input/directive 与 extend 扩展）与可执行定义
+    （query/mutation/subscription/fragment）同文件
+    混排，描述字符串写在定义与字段之前。抽取口径：
+    描述正文逐行出，类型/接口/枚举/输入作段头，
+    字段逐行出「字段名(参数: 类型) 返回类型」，
+    枚举值逐行出，操作出「查询/变更/订阅 名称」+
+    变量行，选取字段逐行出（别名与原名同出、参数
+    值去 $ 与引号），片段展开与内联片段作段头。
+    编码走 decode_local_text 本地文本单点；文件封顶
+    64MiB，行/字数封顶同 SPARQL。句法损坏、没有
+    定义、没有可抽文字整份拒绝。
+    """
+    try:
+        text = decode_local_text(read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return []
+    tokens = _graphql_tokens(text)
+    if not tokens:
+        return []
+
+    class Bad(Exception):
+        pass
+
+    lines: list[str] = []
+    state = {"pos": 0, "total": 0, "definitions": 0}
+
+    def add(line: str) -> None:
+        line = " ".join(line.split())
+        if not line:
+            return
+        if len(lines) >= _MAX_GRAPHQL_LINES:
+            return
+        if state["total"] + len(line) > _MAX_GRAPHQL_TEXT_CHARS:
+            return
+        lines.append(line)
+        state["total"] += len(line)
+
+    def peek() -> tuple[str, str] | None:
+        pos = state["pos"]
+        return tokens[pos] if pos < len(tokens) else None
+
+    def take() -> tuple[str, str]:
+        token = peek()
+        if token is None:
+            raise Bad
+        state["pos"] += 1
+        return token
+
+    def is_punct(token: tuple[str, str] | None, mark: str) -> bool:
+        return token == ("punct", mark)
+
+    def expect_punct(mark: str) -> None:
+        if take() != ("punct", mark):
+            raise Bad
+
+    def expect_name() -> str:
+        kind, value = take()
+        if kind != "name":
+            raise Bad
+        return value
+
+    def skip_description() -> None:
+        token = peek()
+        if token is not None and token[0] == "string":
+            take()
+            for piece in token[1].splitlines():
+                add(piece)
+
+    def parse_type(depth: int) -> str:
+        if depth > _MAX_GRAPHQL_DEPTH:
+            raise Bad
+        if is_punct(peek(), "["):
+            take()
+            inner = parse_type(depth + 1)
+            expect_punct("]")
+            rendered = f"[{inner}]"
+        else:
+            rendered = expect_name()
+        if is_punct(peek(), "!"):
+            take()
+            rendered += "!"
+        return rendered
+
+    def parse_value(depth: int) -> str:
+        if depth > _MAX_GRAPHQL_DEPTH:
+            raise Bad
+        token = peek()
+        if token is None:
+            raise Bad
+        if is_punct(token, "$"):
+            take()
+            return expect_name()
+        if is_punct(token, "["):
+            take()
+            items = []
+            while not is_punct(peek(), "]"):
+                items.append(parse_value(depth + 1))
+            take()
+            return "、".join(items)
+        if is_punct(token, "{"):
+            take()
+            pairs = []
+            while not is_punct(peek(), "}"):
+                key = expect_name()
+                expect_punct(":")
+                pairs.append(f"{key} {parse_value(depth + 1)}")
+            take()
+            return "，".join(pairs)
+        kind, value = take()
+        if kind in ("string", "number", "name"):
+            return value
+        raise Bad
+
+    def parse_arguments() -> str:
+        if not is_punct(peek(), "("):
+            return ""
+        take()
+        pairs = []
+        while not is_punct(peek(), ")"):
+            key = expect_name()
+            expect_punct(":")
+            pairs.append(f"{key}: {parse_value(1)}")
+        take()
+        if not pairs:
+            raise Bad
+        return "(" + "，".join(pairs) + ")"
+
+    def parse_directives() -> str:
+        notes = []
+        while is_punct(peek(), "@"):
+            take()
+            name = expect_name()
+            arguments = parse_arguments()
+            if name == "deprecated":
+                reason = arguments.strip("()")
+                if reason.startswith("reason: "):
+                    reason = reason[len("reason: ") :]
+                notes.append(f"已弃用 {reason}".strip())
+            elif name in ("include", "skip"):
+                notes.append(
+                    ("包含条件" if name == "include" else "跳过条件") + arguments
+                )
+            else:
+                notes.append(f"@{name}{arguments}")
+        return (" " + " ".join(notes)) if notes else ""
+
+    def parse_input_fields() -> str:
+        # 参数定义表：(名字: 类型 = 默认值 指令, ...)
+        if not is_punct(peek(), "("):
+            return ""
+        take()
+        pairs = []
+        while not is_punct(peek(), ")"):
+            skip_description()
+            if is_punct(peek(), ")"):
+                break
+            name = expect_name()
+            expect_punct(":")
+            rendered = f"{name}: {parse_type(1)}"
+            if is_punct(peek(), "="):
+                take()
+                rendered += f" = {parse_value(1)}"
+            rendered += parse_directives()
+            pairs.append(rendered)
+        take()
+        if not pairs:
+            raise Bad
+        return "(" + "，".join(pairs) + ")"
+
+    def parse_fields_block() -> None:
+        expect_punct("{")
+        count = 0
+        while not is_punct(peek(), "}"):
+            skip_description()
+            if is_punct(peek(), "}"):
+                break
+            name = expect_name()
+            arguments = parse_input_fields()
+            expect_punct(":")
+            rendered = f"{name}{arguments} {parse_type(1)}"
+            rendered += parse_directives()
+            add(rendered)
+            count += 1
+        take()
+        if not count:
+            raise Bad
+
+    def parse_selection_set(depth: int) -> None:
+        if depth > _MAX_GRAPHQL_DEPTH:
+            raise Bad
+        expect_punct("{")
+        count = 0
+        while not is_punct(peek(), "}"):
+            token = peek()
+            if is_punct(token, "..."):
+                take()
+                following = peek()
+                if (
+                    following is not None
+                    and following[0] == "name"
+                    and (following[1] != "on")
+                ):
+                    add(f"片段 {take()[1]}{parse_directives()}")
+                else:
+                    label = "内联"
+                    if following == ("name", "on"):
+                        take()
+                        label = f"内联 {expect_name()}"
+                    add(label + parse_directives())
+                    parse_selection_set(depth + 1)
+            else:
+                name = expect_name()
+                if is_punct(peek(), ":"):
+                    take()
+                    alias, name = name, expect_name()
+                    rendered = f"{alias} {name}"
+                else:
+                    rendered = name
+                rendered += parse_arguments()
+                rendered += parse_directives()
+                add(rendered)
+                if is_punct(peek(), "{"):
+                    parse_selection_set(depth + 1)
+            count += 1
+        take()
+        if not count:
+            raise Bad
+
+    def parse_operation(keyword: str) -> None:
+        token = peek()
+        name = ""
+        if token is not None and token[0] == "name":
+            name = take()[1]
+        variables = ""
+        if is_punct(peek(), "("):
+            take()
+            pairs = []
+            while not is_punct(peek(), ")"):
+                expect_punct("$")
+                var_name = expect_name()
+                expect_punct(":")
+                rendered = f"{var_name}: {parse_type(1)}"
+                if is_punct(peek(), "="):
+                    take()
+                    rendered += f" = {parse_value(1)}"
+                rendered += parse_directives()
+                pairs.append(rendered)
+            take()
+            if not pairs:
+                raise Bad
+            variables = "变量 " + "，".join(pairs)
+        directives = parse_directives()
+        add(f"{_GRAPHQL_OPERATIONS[keyword]} {name}{directives}".strip())
+        if variables:
+            add(variables)
+        parse_selection_set(1)
+
+    def parse_definition() -> None:
+        skip_description()
+        token = peek()
+        if token is None:
+            raise Bad
+        if is_punct(token, "{"):
+            add("查询")
+            parse_selection_set(1)
+            state["definitions"] += 1
+            return
+        if token[0] != "name":
+            raise Bad
+        keyword = take()[1]
+        prefix = ""
+        if keyword == "extend":
+            prefix = "扩展"
+            keyword = expect_name()
+        if keyword in _GRAPHQL_OPERATIONS and not prefix:
+            parse_operation(keyword)
+        elif keyword == "fragment" and not prefix:
+            name = expect_name()
+            if expect_name() != "on":
+                raise Bad
+            add(f"片段 {name} 适用于 {expect_name()}{parse_directives()}")
+            parse_selection_set(1)
+        elif keyword == "schema":
+            directives = parse_directives()
+            entries = []
+            if is_punct(peek(), "{"):
+                take()
+                while not is_punct(peek(), "}"):
+                    role = expect_name()
+                    expect_punct(":")
+                    entries.append(f"{role} {expect_name()}")
+                take()
+                if not entries:
+                    raise Bad
+            elif not prefix:
+                raise Bad
+            add(f"{prefix}模式{directives} " + "，".join(entries))
+        elif keyword == "scalar":
+            add(f"{prefix}标量 {expect_name()}{parse_directives()}")
+        elif keyword in ("type", "interface"):
+            name = expect_name()
+            implements = []
+            if peek() == ("name", "implements"):
+                take()
+                if is_punct(peek(), "&"):
+                    take()
+                implements.append(expect_name())
+                while is_punct(peek(), "&"):
+                    take()
+                    implements.append(expect_name())
+            directives = parse_directives()
+            label = "类型" if keyword == "type" else "接口"
+            header = f"{prefix}{label} {name}"
+            if implements:
+                header += " 实现 " + "、".join(implements)
+            add(header + directives)
+            if is_punct(peek(), "{"):
+                parse_fields_block()
+            elif not prefix and not implements and not directives:
+                pass
+        elif keyword == "union":
+            name = expect_name()
+            directives = parse_directives()
+            members = []
+            if is_punct(peek(), "="):
+                take()
+                if is_punct(peek(), "|"):
+                    take()
+                members.append(expect_name())
+                while is_punct(peek(), "|"):
+                    take()
+                    members.append(expect_name())
+            elif not prefix:
+                raise Bad
+            add(f"{prefix}联合 {name}{directives}：" + "、".join(members))
+        elif keyword == "enum":
+            name = expect_name()
+            add(f"{prefix}枚举 {name}{parse_directives()}")
+            if is_punct(peek(), "{"):
+                take()
+                count = 0
+                while not is_punct(peek(), "}"):
+                    skip_description()
+                    if is_punct(peek(), "}"):
+                        break
+                    add(f"{expect_name()}{parse_directives()}")
+                    count += 1
+                take()
+                if not count:
+                    raise Bad
+            elif not prefix:
+                raise Bad
+        elif keyword == "input":
+            name = expect_name()
+            add(f"{prefix}输入 {name}{parse_directives()}")
+            if is_punct(peek(), "{"):
+                take()
+                count = 0
+                while not is_punct(peek(), "}"):
+                    skip_description()
+                    if is_punct(peek(), "}"):
+                        break
+                    field = expect_name()
+                    expect_punct(":")
+                    rendered = f"{field}: {parse_type(1)}"
+                    if is_punct(peek(), "="):
+                        take()
+                        rendered += f" = {parse_value(1)}"
+                    rendered += parse_directives()
+                    add(rendered)
+                    count += 1
+                take()
+                if not count:
+                    raise Bad
+            elif not prefix:
+                raise Bad
+        elif keyword == "directive" and not prefix:
+            expect_punct("@")
+            name = expect_name()
+            arguments = parse_input_fields()
+            repeatable = ""
+            if peek() == ("name", "repeatable"):
+                take()
+                repeatable = " 可重复"
+            if expect_name() != "on":
+                raise Bad
+            if is_punct(peek(), "|"):
+                take()
+            locations = [expect_name()]
+            while is_punct(peek(), "|"):
+                take()
+                locations.append(expect_name())
+            add(f"指令 @{name}{arguments}{repeatable} 位置 " + "、".join(locations))
+        else:
+            raise Bad
+        state["definitions"] += 1
+
+    try:
+        while peek() is not None:
+            parse_definition()
+    except Bad:
+        return []
+    if not state["definitions"] or not lines:
+        return []
+    return lines
+
+
+def _expand_graphql(document: Path) -> list[tuple[str, str]]:
+    """展开 GraphQL → [(text, URL)]。
+
+    与 SPARQL 同缓存口径
+    （ADR-991）：类型与字段
+    抽成单个纯文本 .txt 进
+    typetype-import-graphql
+    缓存；坏文件/没有可抽文
+    字回 []，调用方按空包承
+    接。只读本地文件。行/字
+    数封顶同 SPARQL。
+    """
+    if not document.name.lower().endswith(GRAPHQL_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-graphql")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "GraphQL", _graphql_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -39882,6 +40483,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_sparql(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(GRAPHQL_SUFFIXES):
+            # ADR-991：GraphQL 类
+            # 型与字段抽成单个文本
+            # 进文本组（占原文件在
+            # 队列中的位置）；不存
+            # 在的无从展开、不按后
+            # 缀照收（同 SPARQL）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_graphql(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

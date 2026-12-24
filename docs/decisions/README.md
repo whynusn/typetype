@@ -1007,6 +1007,7 @@
 | 988 | [N-Triples/N-Quads .nt/.nq 导入](./988-nt-import.md) | 2026-12-24 | accepted |
 | 989 | [TriG .trig 导入](./989-trig-import.md) | 2026-12-24 | accepted |
 | 990 | [SPARQL .rq/.sparql 导入](./990-sparql-import.md) | 2026-12-25 | accepted |
+| 991 | [GraphQL .graphql/.gql 导入](./991-graphql-import.md) | 2026-12-25 | accepted |
 
 ---
 
