@@ -995,6 +995,7 @@
 | 976 | [PlantUML 图 .puml/.plantuml 导入](./976-puml-import.md) | 2026-12-24 | accepted |
 | 977 | [Mermaid 图 .mmd/.mermaid 导入](./977-mmd-import.md) | 2026-12-24 | accepted |
 | 978 | [D2 图 .d2 导入](./978-d2-import.md) | 2026-12-24 | accepted |
+| 979 | [BPMN 图 .bpmn 导入](./979-bpmn-import.md) | 2026-12-24 | accepted |
 
 ---
 

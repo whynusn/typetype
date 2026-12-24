@@ -1498,6 +1498,17 @@ MMD_SUFFIXES = (".mmd", ".mermaid")
 # 文字整份拒绝。只认专用扩展
 # 名 .d2。
 D2_SUFFIXES = (".d2",)
+# BPMN 图后缀（ADR-979）：
+# .bpmn 是 BPMN 2.0 流程图
+# 的 XML 交换形（根
+# definitions，参与者/泳道/
+# 事件/任务/网关/子流程靠
+# id 互指，顺序流/消息流连
+# 接）。判定一律 name.lower()
+# .endswith；根形不符、没有
+# 可抽文字整份拒绝。只认专
+# 用扩展名 .bpmn。
+BPMN_SUFFIXES = (".bpmn",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2237,6 +2248,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 顶层口径展开，抽出的正
                 # 文占原文件位置。
                 for member_kind, member_url in _expand_d2(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(BPMN_SUFFIXES):
+                # ADR-979：夹内 BPMN 图
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_bpmn(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -34225,6 +34243,257 @@ def _expand_d2(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "D2 图", _d2_lines(document))
 
 
+# ---- BPMN 图展开（ADR-979） ----
+_MAX_BPMN_LINES = 100_000
+_MAX_BPMN_TEXT_CHARS = 16_000_000
+_BPMN_NODE_TAGS = frozenset(
+    {
+        "collaboration",
+        "choreography",
+        "subchoreography",
+        "choreographytask",
+        "conversation",
+        "process",
+        "participant",
+        "lane",
+        "startevent",
+        "endevent",
+        "intermediatecatchevent",
+        "intermediatethrowevent",
+        "boundaryevent",
+        "task",
+        "usertask",
+        "servicetask",
+        "scripttask",
+        "manualtask",
+        "businessruletask",
+        "sendtask",
+        "receivetask",
+        "callactivity",
+        "exclusivegateway",
+        "parallelgateway",
+        "inclusivegateway",
+        "eventbasedgateway",
+        "complexgateway",
+        "subprocess",
+        "transaction",
+        "adhocsubprocess",
+        "dataobject",
+        "dataobjectreference",
+        "datastore",
+        "datastorereference",
+        "group",
+        "message",
+        "error",
+        "signal",
+        "escalation",
+        "categoryvalue",
+    }
+)
+_BPMN_FLOW_TAGS = frozenset({"sequenceflow", "messageflow", "conversationlink"})
+_BPMN_SKIP_TAGS = frozenset(
+    {
+        "extensionelements",
+        "bpmndiagram",
+        "incoming",
+        "outgoing",
+        "flownoderef",
+        "categoryvalueref",
+        "conditionexpression",
+        "script",
+        "iospecification",
+        "property",
+        "auditing",
+        "monitoring",
+    }
+)
+
+
+def _bpmn_name(element: ElementTree.Element) -> str:
+    """元素显示名：@name，categoryValue 退 @value。"""
+    raw = element.get("name") or ""
+    if not raw.strip() and _local_tag(element.tag).lower() == "categoryvalue":
+        raw = element.get("value") or ""
+    return _docbook_clean(raw)
+
+
+def _bpmn_lines(document: Path) -> list[str]:
+    """一份 BPMN 图 → 流程与节点/连线行（坏文件回空）。
+
+    .bpmn 是 BPMN 2.0 的 XML
+    交换形：根 definitions、
+    collaboration/process 内参
+    与者/泳道/事件/任务/网关/
+    子流程靠 id 互指，文字在
+    @name、documentation 与
+    textAnnotation 的 text 里。
+    参与者/泳道/节点名按文档
+    序逐行，顺序流/消息流拼箭
+    头行（端点回指 @name、流
+    名缀后，端点无名时只出流
+    名），association 拼横线
+    行，数据关联同箭头行，注
+    释与文档逐行出。图元坐标
+    （BPMNDiagram）、扩展元素、
+    条件/脚本表达式、入出引用
+    不进正文。文件封顶 64MiB、
+    带 ENTITY 拒绝（同大纲口
+    径）；行/字数封顶同 D2。根
+    不是 definitions、没有
+    process/collaboration/
+    choreography、没有可抽文
+    字整份拒绝。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None or _local_tag(root.tag).lower() != "definitions":
+        return []
+    containers = {"process", "collaboration", "choreography"}
+    if not any(_local_tag(child.tag).lower() in containers for child in root):
+        return []
+
+    labels: dict[str, str] = {}
+    references: list[tuple[str, str]] = []
+    for element in root.iter():
+        tag = _local_tag(element.tag).lower()
+        node_id = element.get("id") or ""
+        if not node_id or node_id in labels:
+            continue
+        name = _bpmn_name(element)
+        if tag == "textannotation" and not name:
+            for child in element:
+                if _local_tag(child.tag).lower() == "text":
+                    name = _docbook_clean("".join(child.itertext()))
+                    break
+        if name:
+            labels[node_id] = name
+        ref = (
+            element.get("dataObjectRef")
+            or element.get("dataStoreRef")
+            or element.get("categoryValueRef")
+            or ""
+        )
+        if ref:
+            references.append((node_id, ref))
+    for node_id, ref in references:
+        if node_id not in labels and ref in labels:
+            labels[node_id] = labels[ref]
+
+    lines: list[str] = []
+    total = 0
+    has_body = False
+
+    def add(line: str) -> bool:
+        nonlocal total, has_body
+        if not line:
+            return True
+        if len(lines) >= _MAX_BPMN_LINES or total + len(line) > _MAX_BPMN_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        has_body = True
+        return True
+
+    def add_block(raw: str) -> bool:
+        for piece in raw.splitlines():
+            if not add(_docbook_clean(piece)):
+                return False
+        return True
+
+    def add_flow(element: ElementTree.Element, arrow: str) -> bool:
+        name = _bpmn_name(element)
+        source = labels.get(element.get("sourceRef") or "", "")
+        target = labels.get(element.get("targetRef") or "", "")
+        if source and target:
+            relation = f"{source}{arrow}{target}"
+            if name:
+                relation = f"{relation}：{name}"
+            return add(relation)
+        return add(name)
+
+    def walk(element: ElementTree.Element) -> bool:
+        tag = _local_tag(element.tag).lower()
+        if tag in _BPMN_SKIP_TAGS:
+            return True
+        if tag == "documentation":
+            return add_block("".join(element.itertext()))
+        if tag == "textannotation":
+            name = _bpmn_name(element)
+            if name and not add(name):
+                return False
+            for child in element:
+                if _local_tag(child.tag).lower() == "text":
+                    if not add_block("".join(child.itertext())):
+                        return False
+                elif not walk(child):
+                    return False
+            return True
+        if tag in _BPMN_FLOW_TAGS:
+            if not add_flow(element, " → "):
+                return False
+        elif tag == "association":
+            if not add_flow(element, " — "):
+                return False
+        elif tag in {"datainputassociation", "dataoutputassociation"}:
+            sources = [
+                labels.get("".join(child.itertext()).strip(), "")
+                for child in element
+                if _local_tag(child.tag).lower() == "sourceref"
+            ]
+            targets = [
+                labels.get("".join(child.itertext()).strip(), "")
+                for child in element
+                if _local_tag(child.tag).lower() == "targetref"
+            ]
+            named = [(s, t) for s in sources for t in targets if s and t]
+            if named:
+                for source, target in named:
+                    if not add(f"{source} → {target}"):
+                        return False
+            elif not add(_bpmn_name(element)):
+                return False
+        elif tag in _BPMN_NODE_TAGS:
+            name = _bpmn_name(element)
+            if not name and tag == "group":
+                name = labels.get(element.get("id") or "", "")
+            if not add(name):
+                return False
+        for child in element:
+            if not walk(child):
+                return False
+        return True
+
+    for child in root:
+        if not walk(child):
+            break
+    return lines if has_body else []
+
+
+def _expand_bpmn(document: Path) -> list[tuple[str, str]]:
+    """展开 BPMN 图 → [(text, URL)]。
+
+    与 D2 同缓存口径
+    （ADR-979）：流程/节点/连
+    线抽成单个纯文本 .txt 进
+    typetype-import-bpmn 缓
+    存；坏文件/没有可抽文字回
+    []，调用方按空包承接。只
+    读本地文件。
+    """
+    if not document.name.lower().endswith(BPMN_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-bpmn")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "BPMN 图", _bpmn_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -35261,6 +35530,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_d2(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(BPMN_SUFFIXES):
+            # ADR-979：BPMN 图流程与
+            # 节点/连线抽成单个文本
+            # 进文本组（占原文件在队
+            # 列中的位置）；不存在的
+            # 无从展开、不按后缀照收
+            # （同 D2）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_bpmn(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

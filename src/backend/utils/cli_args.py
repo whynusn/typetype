@@ -148,6 +148,7 @@ from .import_expand import (
     PUML_SUFFIXES,
     MMD_SUFFIXES,
     D2_SUFFIXES,
+    BPMN_SUFFIXES,
     NOTEBOOK_SUFFIXES,
     OFD_SUFFIXES,
     OUTLINE_SUFFIXES,
@@ -393,7 +394,8 @@ def usage_text(version: str) -> str:
         "  UCINET DL 图 .dl 抽标签与关系为文本（至多 20 个）、\n"
         "  PlantUML 图 .puml/.plantuml 抽参与者与消息为文本（至多 20 个）、\n"
         "  Mermaid 图 .mmd/.mermaid 抽节点与消息为文本（至多 20 个）、\n"
-        "  D2 图 .d2 抽形状与连线为文本（至多 20 个）\n"
+        "  D2 图 .d2 抽形状与连线为文本（至多 20 个）、\n"
+        "  BPMN 图 .bpmn 抽流程与节点/连线为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -1694,6 +1696,20 @@ def _open_arg_kind(
                 "文字的图读不出文字）"
             )
         return "d2", None
+    if lowered.endswith(BPMN_SUFFIXES):
+        # ADR-979：BPMN 图与 D2
+        # 同口径预扫分类单点，无
+        # 可抽文字/坏文件明说退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"BPMN 图里没有可导入的文本: {_echo(arg)}"
+                "（抽流程与节点/连线，损坏或没有可抽"
+                "文字的图读不出文字）"
+            )
+        return "bpmn", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -1941,6 +1957,7 @@ def evaluate_cli_args(
                 "puml",
                 "mmd",
                 "d2",
+                "bpmn",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -2136,6 +2153,8 @@ def evaluate_cli_args(
                 if kind == "mmd"
                 else "D2 图"
                 if kind == "d2"
+                else "BPMN 图"
+                if kind == "bpmn"
                 else _KIND_LABELS[kind]
             )
             return _error(
