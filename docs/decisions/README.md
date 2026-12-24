@@ -1005,6 +1005,7 @@
 | 986 | [Turtle RDF .ttl 导入](./986-ttl-import.md) | 2026-12-24 | accepted |
 | 987 | [JSON-LD .jsonld 导入](./987-jsonld-import.md) | 2026-12-24 | accepted |
 | 988 | [N-Triples/N-Quads .nt/.nq 导入](./988-nt-import.md) | 2026-12-24 | accepted |
+| 989 | [TriG .trig 导入](./989-trig-import.md) | 2026-12-24 | accepted |
 
 ---
 

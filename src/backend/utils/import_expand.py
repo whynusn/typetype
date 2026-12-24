@@ -1613,6 +1613,16 @@ JSONLD_SUFFIXES = (".jsonld",)
 # 没有可抽文字整份拒绝。
 # 只认专用扩展名 .nt/.nq。
 NT_SUFFIXES = (".nt", ".nq")
+# TriG 后缀（ADR-989）：
+# .trig 是 W3C TriG 形
+# （Turtle 超集 + 命名图
+# 块 GRAPH 图名 { … }）。
+# 判定一律
+# name.lower().endswith；
+# 句法损坏、没有三元组、
+# 没有可抽文字整份拒绝。
+# 只认专用扩展名 .trig。
+TRIG_SUFFIXES = (".trig",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2431,6 +2441,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 出的正文占原文件位
                 # 置。
                 for member_kind, member_url in _expand_nt(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(TRIG_SUFFIXES):
+                # ADR-989：夹内 TriG
+                # 同顶层口径展开，抽
+                # 出的正文占原文件位
+                # 置。
+                for member_kind, member_url in _expand_trig(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -36556,7 +36574,7 @@ def _ttl_unescape(text: str) -> str:
 
 
 def _ttl_tokens(text: str) -> list[tuple[str, str]] | None:
-    """Turtle 文本 → 有界词元列（坏形回 None 整份拒绝）。"""
+    """Turtle/TriG 文本 → 有界词元列（坏形回 None 整份拒绝）。"""
     tokens: list[tuple[str, str]] = []
     index = 0
     length = len(text)
@@ -36569,7 +36587,7 @@ def _ttl_tokens(text: str) -> list[tuple[str, str]] | None:
             while index < length and text[index] not in "\r\n":
                 index += 1
             continue
-        if char in ";,[]()":
+        if char in ";,[](){}":
             tokens.append(("punct", char))
             index += 1
             continue
@@ -36627,7 +36645,9 @@ def _ttl_tokens(text: str) -> list[tuple[str, str]] | None:
             continue
         end = index
         while (
-            end < length and not text[end].isspace() and text[end] not in ";,[]()<>\"'"
+            end < length
+            and not text[end].isspace()
+            and text[end] not in ";,[](){}<>\"'"
         ):
             if text[end] == "#" and end > index and text[end - 1] not in ":_":
                 # 词元中段的 # 是注释起（本地名不含 #）。
@@ -36660,7 +36680,7 @@ def _ttl_name(token: tuple[str, str]) -> str:
     return _owl_iri_name(_ttl_unescape(value))
 
 
-def _ttl_lines(document: Path) -> list[str]:
+def _ttl_lines(document: Path, trig: bool = False) -> list[str]:
     """一份 Turtle RDF → 主体与关系行（坏文件回空）。
 
     .ttl 是 W3C Turtle 的
@@ -36683,7 +36703,14 @@ def _ttl_lines(document: Path) -> list[str]:
     前缀/基址声明与版本字段
     不进正文，IRI 按片段末
     名解、百分号编码解回原
-    文。编码走 decode_local_
+    文。trig=True 时认
+    TriG 图块（ADR-989）：
+    GRAPH 图名 { … }、图
+    名 { … } 与裸 { … }
+    三形，按图分段、图名作
+    段头行、默认图不带段
+    头，空白节点图名不产段
+    头。编码走 decode_local_
     text 本地文本单点；文件
     封顶 64MiB，行/字数封
     顶同 OWL。没有三元组、
@@ -36758,7 +36785,7 @@ def _ttl_lines(document: Path) -> list[str]:
             token = peek()
             if token is None:
                 return None
-            if token in (("punct", "]"), ("punct", ".")):
+            if token in (("punct", "]"), ("punct", "."), ("punct", "}")):
                 return pairs
             predicate = take()
             if predicate == ("word", "a"):
@@ -36782,7 +36809,7 @@ def _ttl_lines(document: Path) -> list[str]:
             pairs.append((pred_name, objects))
             if peek() == ("punct", ";"):
                 take()
-                if peek() in (("punct", "]"), ("punct", ".")):
+                if peek() in (("punct", "]"), ("punct", "."), ("punct", "}")):
                     return pairs
                 continue
             return pairs
@@ -36821,9 +36848,98 @@ def _ttl_lines(document: Path) -> list[str]:
             return prop
         return "；".join(generic)
 
-    subjects: list[tuple[str, list]] = []
-    by_name: dict[str, list] = {}
+    # 主体按（图，名）合并（ADR-989）：图 None
+    # 是默认图，("name", 图名) 出段头行，
+    # ("blank", 标签) 是空白节点图名不产段头；
+    # .ttl 图恒为 None，行为与从前逐字一致。
+    subjects: list[tuple[object, str, list]] = []
+    by_key: dict[tuple[object, str], list] = {}
     triples = 0
+
+    def add_subject(graph, name, pairs, merge=True) -> None:
+        nonlocal triples
+        triples += sum(len(objs) for _, objs in pairs)
+        key = (graph, name)
+        if merge and name and key in by_key:
+            by_key[key].extend(pairs)
+        else:
+            subjects.append((graph, name, pairs))
+            if merge and name:
+                by_key[key] = pairs
+
+    def graph_key(token):
+        if token[0] == "word" and token[1].startswith("_:"):
+            return ("blank", token[1])
+        return ("name", _ttl_name(token))
+
+    def end_triple(in_block: bool) -> bool:
+        # 顶层三元组必以句点收尾；图块内末句
+        # 可省句点、直接以 } 收尾（TriG 语法）。
+        if peek() == ("punct", "."):
+            take()
+            return True
+        return in_block and peek() == ("punct", "}")
+
+    def parse_triple(graph, in_block: bool) -> bool:
+        token = peek()
+        if token == ("punct", "["):
+            subject = parse_object(0)
+            if subject is None:
+                return False
+            if peek() == ("punct", "."):
+                take()
+                add_subject(graph, "", subject[1])
+                return True
+            if in_block and peek() == ("punct", "}"):
+                add_subject(graph, "", subject[1])
+                return True
+            pairs = parse_pairs(0)
+            if pairs is None or not end_triple(in_block):
+                return False
+            add_subject(graph, "", subject[1] + pairs)
+            return True
+        if token == ("punct", "("):
+            subject = parse_object(0)
+            if subject is None:
+                return False
+            pairs = parse_pairs(0)
+            if pairs is None or not end_triple(in_block):
+                return False
+            name = "、".join(render(item) for item in subject[1])
+            add_subject(graph, name, pairs, merge=False)
+            return True
+        subject_token = take()
+        if (
+            subject_token is None
+            or subject_token[0] not in {"iri", "word"}
+            or (subject_token[0] == "word" and ":" not in subject_token[1])
+        ):
+            return False
+        if trig and not in_block and peek() == ("punct", "{"):
+            # 图名 { … } 形（labelOrSubject 后跟 {）。
+            take()
+            return parse_graph_block(graph_key(subject_token))
+        pairs = parse_pairs(0)
+        if pairs is None or not pairs or not end_triple(in_block):
+            return False
+        add_subject(graph, _ttl_name(subject_token), pairs)
+        return True
+
+    def parse_graph_block(graph) -> bool:
+        # { 已消费：块内是 Turtle 三元组块，
+        # } 收尾、块后句点可选；未闭合整份拒绝。
+        while True:
+            token = peek()
+            if token is None:
+                return False
+            if token == ("punct", "}"):
+                take()
+                if peek() == ("punct", "."):
+                    take()
+                return True
+            if not parse_triple(graph, True):
+                return False
+
     while position < len(tokens):
         token = peek()
         if token[0] == "directive":
@@ -36865,49 +36981,28 @@ def _ttl_lines(document: Path) -> list[str]:
                 if iri is None or iri[0] != "iri":
                     return []
             continue
-        if token == ("punct", "["):
-            subject = parse_object(0)
-            if subject is None:
+        if trig and token == ("punct", "{"):
+            # 裸 { … } 是默认图块。
+            take()
+            if not parse_graph_block(None):
                 return []
-            if peek() == ("punct", "."):
-                take()
-                pairs = subject[1]
-                subjects.append(("", pairs))
-                triples += sum(len(objs) for _, objs in pairs)
-                continue
-            pairs = parse_pairs(0)
-            if pairs is None or take() != ("punct", "."):
-                return []
-            subjects.append(("", subject[1] + pairs))
-            triples += sum(len(objs) for _, objs in subject[1] + pairs)
             continue
-        if token == ("punct", "("):
-            subject = parse_object(0)
-            if subject is None:
+        if trig and token[0] == "word" and token[1].lower() == "graph":
+            # GRAPH 图名 { … } 形，关键字大小写宽容。
+            take()
+            label = take()
+            if (
+                label is None
+                or label[0] not in {"iri", "word"}
+                or (label[0] == "word" and ":" not in label[1])
+                or take() != ("punct", "{")
+            ):
                 return []
-            pairs = parse_pairs(0)
-            if pairs is None or take() != ("punct", "."):
+            if not parse_graph_block(graph_key(label)):
                 return []
-            name = "、".join(render(item) for item in subject[1])
-            subjects.append((name, pairs))
-            triples += sum(len(objs) for _, objs in pairs)
             continue
-        subject_token = take()
-        if subject_token[0] not in {"iri", "word"} or (
-            subject_token[0] == "word" and ":" not in subject_token[1]
-        ):
+        if not parse_triple(None, False):
             return []
-        pairs = parse_pairs(0)
-        if pairs is None or not pairs or take() != ("punct", "."):
-            return []
-        name = _ttl_name(subject_token)
-        triples += sum(len(objs) for _, objs in pairs)
-        if name and name in by_name:
-            by_name[name].extend(pairs)
-        else:
-            subjects.append((name, pairs))
-            if name:
-                by_name[name] = pairs
     if not triples:
         return []
 
@@ -36932,7 +37027,8 @@ def _ttl_lines(document: Path) -> list[str]:
                 return False
         return True
 
-    for name, pairs in subjects:
+    current_graph: object = False
+    for graph, name, pairs in subjects:
         labels: list[str] = []
         comments: list[str] = []
         relations: list[str] = []
@@ -36984,6 +37080,13 @@ def _ttl_lines(document: Path) -> list[str]:
                     relations.append(f"{name} {pred} {target}")
                 else:
                     relations.append(f"{pred} {target}")
+        if not name and not labels and not comments and not relations:
+            continue
+        if graph != current_graph:
+            current_graph = graph
+            if isinstance(graph, tuple) and graph[0] == "name" and graph[1]:
+                if not add(graph[1]):
+                    return lines if has_body else []
         if name and not add(name):
             return lines if has_body else []
         for label in labels:
@@ -37764,6 +37867,36 @@ def _expand_nt(document: Path) -> list[tuple[str, str]]:
     if cached is not None:
         return cached
     return _finish_text_extract(document, cache, "N-Triples", _nt_lines(document))
+
+
+# ---- TriG 展开（ADR-989） ----
+
+
+def _expand_trig(document: Path) -> list[tuple[str, str]]:
+    """展开 TriG → [(text, URL)]。
+
+    与 N-Triples/N-Quads
+    同缓存口径（ADR-989）：
+    主体与关系抽成单个纯
+    文本 .txt 进 typetype-
+    import-trig 缓存；坏文
+    件/没有可抽文字回 []，
+    调用方按空包承接。只读
+    本地文件。解析复用
+    Turtle 机器（图块三形
+    与按图分段见 _ttl_lines
+    的 trig 形参），行/字
+    数封顶同 Turtle。
+    """
+    if not document.name.lower().endswith(TRIG_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-trig")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "TriG", _ttl_lines(document, True))
 
 
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
@@ -38923,6 +39056,19 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_nt(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(TRIG_SUFFIXES):
+            # ADR-989：TriG 主体
+            # 与关系抽成单个文本
+            # 进文本组（占原文件
+            # 在队列中的位置）；不
+            # 存在的无从展开、不
+            # 按后缀照收（同
+            # N-Triples/N-Quads）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_trig(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
