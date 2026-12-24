@@ -1478,6 +1478,17 @@ DL_SUFFIXES = (".dl",)
 # 拒绝。只认专用扩展名
 # .puml/.plantuml。
 PUML_SUFFIXES = (".puml", ".plantuml")
+# Mermaid 图后缀（ADR-977）：
+# .mmd/.mermaid 是 Mermaid 的
+# 纯文本图示源码（首行图类型
+# 后声明节点/参与者、写边与
+# 消息、标题与注释，文字全在
+# 源码里）。判定一律
+# name.lower().endswith；没有
+# 可认图类型头、块未闭合、没
+# 有可抽文字整份拒绝。只认专
+# 用扩展名 .mmd/.mermaid。
+MMD_SUFFIXES = (".mmd", ".mermaid")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2202,6 +2213,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 展开，抽出的正文占原
                 # 文件位置。
                 for member_kind, member_url in _expand_puml(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(MMD_SUFFIXES):
+                # ADR-977：夹内
+                # Mermaid 图同顶层口径
+                # 展开，抽出的正文占原
+                # 文件位置。
+                for member_kind, member_url in _expand_mmd(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -32702,6 +32721,855 @@ def _expand_puml(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "PlantUML 图", _puml_lines(document))
 
 
+# ---- Mermaid 图展开（ADR-977） ----
+_MAX_MMD_LINES = 100_000
+_MAX_MMD_TEXT_CHARS = 16_000_000
+_MMD_HEADERS = frozenset(
+    {
+        "flowchart",
+        "graph",
+        "sequencediagram",
+        "classdiagram",
+        "statediagram",
+        "statediagram-v2",
+        "erdiagram",
+        "gantt",
+        "pie",
+        "journey",
+        "userjourney",
+        "gitgraph",
+        "mindmap",
+        "timeline",
+        "quadrantchart",
+        "requirementdiagram",
+        "c4context",
+        "c4container",
+        "c4component",
+        "c4dynamic",
+        "c4deployment",
+        "sankey-beta",
+        "xychart-beta",
+        "block-beta",
+        "packet-beta",
+        "architecture-beta",
+        "kanban",
+        "radar-beta",
+        "treemap-beta",
+        "venn-beta",
+    }
+)
+_MMD_SKIP_PREFIXES = (
+    "classdef ",
+    "linkstyle ",
+    "style ",
+    "click ",
+    "direction ",
+    "autonumber",
+    "activate ",
+    "deactivate ",
+    "destroy ",
+    "dateformat ",
+    "axisformat ",
+    "tickinterval ",
+    "excludes ",
+    "includes ",
+    "todaymarker ",
+    "weekday ",
+    "weekend ",
+    "inclusiveenddates",
+    "topaxis",
+    "columns ",
+    "space",
+    "align ",
+    "graticule ",
+    "max ",
+    "min ",
+    "ticks ",
+    "showlegend ",
+    "hide empty description",
+    "layout_",
+    "updateelementstyle",
+    "updaterelstyle",
+    "updateboundarylayout",
+    "links ",
+    "link ",
+    "cssclass ",
+)
+# 节点形：id[标签] / id(标签) / id{标签} / id((标签)) /
+# id[[标签]] / id[(标签)] / id{{标签}} / id>标签] /
+# id[/标签/] 等斜切形，标签可带引号。
+_MMD_NODE = re.compile(
+    r"^(?P<id>[^\s\[\](){}<>|&;:@]+)"
+    r"(?:@\{(?P<shape>[^}]*)\}"
+    r"|\[\[(?P<sub>.+?)\]\]"
+    r"|\[\((?P<cyl>.+?)\)\]"
+    r"|\[/\s*(?P<par1>.+?)\s*/\]"
+    r"|\[\\\s*(?P<par2>.+?)\s*\\\]"
+    r"|\[/\s*(?P<trap1>.+?)\s*\\\]"
+    r"|\[\\\s*(?P<trap2>.+?)\s*/\]"
+    r"|\[\s*(?P<rect>.+?)\s*\]"
+    r"|\(\(\((?P<dbl>.+?)\)\)\)"
+    r"|\(\((?P<circle>.+?)\)\)"
+    r"|\(\s*(?P<round>.+?)\s*\)"
+    r"|\{\{(?P<hex>.+?)\}\}"
+    r"|\{\s*(?P<diamond>.+?)\s*\}"
+    r"|>\s*(?P<flag>.+?)\s*\])"
+    r"(?::::[^\s]+)?$"
+)
+_MMD_EDGE = re.compile(
+    r"(?P<labeled>--\s+(?P<label1>[^-|]+?)\s+-->"
+    r"|--\s+(?P<label2>[^-|]+?)\s+---"
+    r"|-\.\s+(?P<label3>[^.]+?)\s+\.->"
+    r"|==\s+(?P<label4>[^=]+?)\s+==>)"
+    r"|(?P<op><[-.=]{2,}>|[-.=]{2,}>|[-.=]{2,}[xo]"
+    r"|[xo][-]{2,}[xo]|<[-]{2,}|[-.=]{3,})"
+    r"(?:\|(?P<pipe>[^|]*)\|)?"
+)
+
+
+def _clean_mmd_text(raw: str) -> str:
+    """引号/HTML/Markdown 标记剥净，留可读文字。"""
+    text = raw.strip().rstrip(";").strip()
+    text = re.sub(r"fa:fa-[\w-]+", " ", text)
+    text = re.sub(r"<br\s*/?>", " ", text, flags=re.IGNORECASE)
+    text = re.sub(r"<[^>]+>", "", text)
+    text = (
+        text.replace("#quot;", '"')
+        .replace("#35;", "#")
+        .replace("#59;", ";")
+        .replace("&quot;", '"')
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+    )
+    for mark in ("**", "__", "`"):
+        text = text.replace(mark, "")
+    text = re.sub(r"\s+", " ", text).strip(" \t\"'")
+    return text
+
+
+def _mmd_node_label(token: str, aliases: dict[str, str]) -> str | None:
+    """节点形 token → 标签并登记别名；非节点形回 None。"""
+    token = token.strip().rstrip(";").strip()
+    token = re.sub(r"@\{[^}]*\}$", "", token).strip()
+    match = _MMD_NODE.match(token)
+    if not match:
+        return None
+    label = ""
+    if match.group("shape") is not None:
+        found = re.search(r"label\s*:\s*\"([^\"]*)\"", match.group("shape"))
+        label = found.group(1) if found else ""
+    else:
+        for name in (
+            "sub",
+            "cyl",
+            "par1",
+            "par2",
+            "trap1",
+            "trap2",
+            "rect",
+            "dbl",
+            "circle",
+            "round",
+            "hex",
+            "diamond",
+            "flag",
+        ):
+            if match.group(name) is not None:
+                label = match.group(name)
+                break
+    label = _clean_mmd_text(label)
+    if label:
+        aliases[match.group("id")] = label
+    return label or None
+
+
+def _mmd_endpoint(raw: str, aliases: dict[str, str]) -> str:
+    """端点 token → 声明标签（无声明用 id 本身）。"""
+    token = raw.strip().rstrip(";").strip()
+    token = re.sub(r":::[^\s]+$", "", token).strip()
+    # architecture 边端点带方向：a:R / L:b。
+    token = re.sub(r"^[LRTB]:", "", token)
+    token = re.sub(r":[LRTB]$", "", token)
+    if token == "[*]":
+        return "[*]"
+    label = _mmd_node_label(token, aliases)
+    if label:
+        return label
+    token = _clean_mmd_text(token)
+    return aliases.get(token, token)
+
+
+def _mmd_lines(document: Path) -> list[str]:
+    """一份 Mermaid 图 → 节点/消息行（坏文件回空）。
+
+    .mmd/.mermaid 是 Mermaid 纯
+    文本图示源码：首行图类型
+    （flowchart/sequenceDiagram/
+    classDiagram/stateDiagram/
+    erDiagram/gantt/pie/mindmap
+    等）之后声明节点与参与者、
+    写边与消息、标题与注释，文
+    字全在源码里。标题/无障碍说
+    明、节点与参与者声明标签
+    （别名回指声明标签）、边与
+    消息拼箭头行（标签缀后、无
+    向线拼「—」）、分组/备选/
+    分段/任务/类成员/实体属性
+    逐行出；注释 %%、%%{init}%%
+    指令与样式行不进正文。没有
+    可认图类型头、前置元数据/
+    说明块/注释块/花括号块/分组
+    块未闭合形不符整份拒绝，不
+    按后缀猜；没有可抽文字不
+    认。编码走本地文本单点
+    （BOM/UTF-8/GB18030）；文件
+    封顶 64MiB，行/字数封顶同
+    PlantUML。
+    """
+    try:
+        text = decode_local_text(read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return []
+    lines: list[str] = []
+    total = 0
+
+    def add(raw: str) -> bool:
+        nonlocal total
+        line = _clean_mmd_text(raw)
+        if not line:
+            return True
+        if len(lines) >= _MAX_MMD_LINES or total + len(line) > _MAX_MMD_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        return True
+
+    raw_lines = text.splitlines()
+    index = 0
+    # 前置元数据 --- title: … ---。
+    while index < len(raw_lines) and not raw_lines[index].strip():
+        index += 1
+    if index < len(raw_lines) and raw_lines[index].strip() == "---":
+        index += 1
+        closed = False
+        while index < len(raw_lines):
+            stripped = raw_lines[index].strip()
+            index += 1
+            if stripped == "---":
+                closed = True
+                break
+            title = re.match(r"title\s*:\s*(.+)$", stripped)
+            if title and not add(title.group(1)):
+                return lines
+        if not closed:
+            return []
+    # 图类型头（跳过注释与指令）。
+    header = ""
+    header_rest = ""
+    while index < len(raw_lines):
+        stripped = raw_lines[index].strip()
+        index += 1
+        if not stripped or stripped.startswith("%%"):
+            if stripped.startswith("%%{") and "}%%" not in stripped:
+                while index < len(raw_lines) and "}%%" not in raw_lines[index]:
+                    index += 1
+                if index >= len(raw_lines):
+                    return []
+                index += 1
+            continue
+        parts = stripped.split(None, 1)
+        header = parts[0].lower().rstrip(":")
+        header_rest = parts[1] if len(parts) > 1 else ""
+        break
+    if header not in _MMD_HEADERS:
+        return []
+    kind = header
+    if kind == "pie" and header_rest.lower().startswith("title "):
+        if not add(header_rest[6:]):
+            return lines
+    body = raw_lines[index:]
+    # 预扫声明，别名在边/消息之前
+    # 就绪（声明可写在引用之后）。
+    aliases: dict[str, str] = {}
+    for raw_line in body:
+        stripped = raw_line.strip()
+        decl = re.match(
+            r"(?:participant|actor|boundary|control|collections|database|"
+            r"entity|queue)\s+(\S+)\s+as\s+(.+)$",
+            stripped,
+            re.IGNORECASE,
+        )
+        if decl:
+            aliases[_clean_mmd_text(decl.group(1))] = _clean_mmd_text(decl.group(2))
+            continue
+        state_decl = re.match(
+            r"state\s+\"([^\"]+)\"\s+as\s+(\S+)", stripped, re.IGNORECASE
+        )
+        if state_decl:
+            aliases[state_decl.group(2)] = _clean_mmd_text(state_decl.group(1))
+            continue
+        c4 = re.match(
+            r"(?:Person|System|Container|Component|System_Ext|Container_Ext|"
+            r"Component_Ext|Boundary|System_Boundary|Container_Boundary|"
+            r"Enterprise_Boundary|Node|Node_L|Node_R)\s*\(\s*([^,]+),"
+            r"\s*\"([^\"]*)\"",
+            stripped,
+        )
+        if c4:
+            aliases[c4.group(1).strip()] = _clean_mmd_text(c4.group(2))
+            continue
+        arch = re.match(
+            r"(?:service|group)\s+([^\s(]+)(?:\([^)]*\))?\[([^\]]+)\]", stripped
+        )
+        if arch:
+            aliases[arch.group(1)] = _clean_mmd_text(arch.group(2))
+            continue
+        for token in re.split(r"\s*(?:-->|---|-\.->|==>|--x|--o|&)\s*", stripped):
+            _mmd_node_label(token.split("|")[-1], aliases)
+    declared: set[str] = set()
+    block_stack: list[str] = []
+    brace_stack: list[str] = []
+    note_block = False
+    acc_block = False
+
+    def declare(label: str) -> bool:
+        cleaned = _clean_mmd_text(label)
+        if cleaned and cleaned not in declared:
+            declared.add(cleaned)
+            return add(cleaned)
+        return True
+
+    def edge(left_raw: str, right_raw: str, joiner: str, label: str = "") -> bool:
+        lefts = [_mmd_endpoint(part, aliases) for part in left_raw.split("&")]
+        rights = [_mmd_endpoint(part, aliases) for part in right_raw.split("&")]
+        for left in lefts:
+            for right in rights:
+                if not left or not right:
+                    continue
+                shown_left = "起点" if left == "[*]" else left
+                shown_right = "终点" if right == "[*]" else right
+                line = f"{shown_left}{joiner}{shown_right}"
+                cleaned = _clean_mmd_text(label)
+                if cleaned:
+                    line = f"{line}：{cleaned}"
+                if not add(line):
+                    return False
+        return True
+
+    for raw_line in body:
+        stripped = raw_line.strip()
+        lowered = stripped.lower()
+        if acc_block:
+            if stripped == "}":
+                acc_block = False
+            elif not add(stripped):
+                return lines
+            continue
+        if note_block:
+            if lowered == "end note":
+                note_block = False
+            elif not add(stripped):
+                return lines
+            continue
+        if not stripped or stripped.startswith("%%"):
+            continue
+        if lowered.startswith("acctitle") or lowered.startswith("accdescr"):
+            rest = stripped.split(":", 1)[1] if ":" in stripped else ""
+            if rest.strip() == "{" or stripped.endswith("{"):
+                acc_block = True
+            elif rest and not add(rest):
+                return lines
+            continue
+        if lowered.startswith(_MMD_SKIP_PREFIXES):
+            continue
+        if kind != "classdiagram" and lowered.startswith("class "):
+            continue
+        # 标题与分段。
+        title = re.match(r"title\s+(.+)$", stripped, re.IGNORECASE)
+        if title and kind not in {"flowchart", "graph"}:
+            if not add(title.group(1)):
+                return lines
+            continue
+        section = re.match(r"section\s+(.+)$", stripped, re.IGNORECASE)
+        if section and kind in {"gantt", "journey", "userjourney", "timeline"}:
+            if not add(section.group(1)):
+                return lines
+            continue
+        # 花括号块收尾。
+        if stripped == "}":
+            if not brace_stack:
+                return []
+            brace_stack.pop()
+            continue
+        # 时序图参与者与消息。
+        if kind == "sequencediagram":
+            decl = re.match(
+                r"(?:create\s+)?(?:participant|actor|boundary|control|"
+                r"collections|database|entity|queue)\s+(?:(\S+)\s+as\s+(.+)|(.+))$",
+                stripped,
+                re.IGNORECASE,
+            )
+            if decl:
+                if not declare(decl.group(2) or decl.group(3)):
+                    return lines
+                continue
+            box = re.match(
+                r"box\s+(?:rgb\([^)]*\)|#[0-9a-fA-F]+)?\s*(.*)$",
+                stripped,
+                re.IGNORECASE,
+            )
+            if box:
+                block_stack.append("box")
+                if box.group(1) and not add(box.group(1)):
+                    return lines
+                continue
+            group = re.match(
+                r"(alt|opt|loop|par|critical|break)\b\s*(.*)$",
+                stripped,
+                re.IGNORECASE,
+            )
+            if group:
+                block_stack.append(group.group(1).lower())
+                if group.group(2) and not add(group.group(2)):
+                    return lines
+                continue
+            branch = re.match(r"(else|and|option)\b\s*(.*)$", stripped, re.IGNORECASE)
+            if branch:
+                if branch.group(2) and not add(branch.group(2)):
+                    return lines
+                continue
+            if lowered == "end":
+                if not block_stack:
+                    return []
+                block_stack.pop()
+                continue
+            if lowered.startswith("rect "):
+                block_stack.append("rect")
+                continue
+            note = re.match(
+                r"note\s+(?:over|left of|right of)\s+[^:]+:\s*(.+)$",
+                stripped,
+                re.IGNORECASE,
+            )
+            if note:
+                if not add(note.group(1)):
+                    return lines
+                continue
+            message = re.match(
+                r"(\S+?)\s*(<<-->>|<<->>|-->>|->>|--x|-x|--\)|-\)|-->|->)"
+                r"\s*[+-]?\s*(\S+?)\s*:\s*(.+)$",
+                stripped,
+            )
+            if message:
+                joiner = " ↔ " if message.group(2).startswith("<<") else " → "
+                if not edge(
+                    message.group(1), message.group(3), joiner, message.group(4)
+                ):
+                    return lines
+                continue
+            continue
+        # 状态图注释块。
+        if kind.startswith("statediagram") and re.match(
+            r"note\s+(?:left|right)\s+of\s+\S+$", stripped, re.IGNORECASE
+        ):
+            note_block = True
+            continue
+        # 类图注释。
+        if kind == "classdiagram":
+            note = re.match(
+                r"note\s+(?:for\s+\S+\s+)?\"([^\"]*)\"", stripped, re.IGNORECASE
+            )
+            if note:
+                if not add(note.group(1)):
+                    return lines
+                continue
+        # 分组块（flowchart subgraph / block）。
+        subgraph = re.match(r"subgraph\s+(.+)$", stripped, re.IGNORECASE)
+        if subgraph:
+            block_stack.append("subgraph")
+            label = _mmd_node_label(subgraph.group(1), aliases)
+            if not add(label or subgraph.group(1)):
+                return lines
+            continue
+        if kind == "block-beta":
+            block = re.match(r"block:([^\s]+)(?:\s+.*)?$", stripped)
+            if block:
+                block_stack.append("block")
+                continue
+        if lowered == "end" and kind in {"flowchart", "graph", "block-beta"}:
+            if not block_stack:
+                return []
+            block_stack.pop()
+            continue
+        # C4 元素与关系。
+        if kind.startswith("c4"):
+            element = re.match(
+                r"(?:Person|System|Container|Component|System_Ext|"
+                r"Container_Ext|Component_Ext|Boundary|System_Boundary|"
+                r"Container_Boundary|Enterprise_Boundary|Node|Node_L|"
+                r"Node_R)\s*\(\s*([^,]+),\s*\"([^\"]*)\""
+                r"(?:\s*,\s*\"([^\"]*)\")?",
+                stripped,
+            )
+            if element:
+                label = _clean_mmd_text(element.group(2))
+                descr = _clean_mmd_text(element.group(3) or "")
+                if label and label not in declared:
+                    declared.add(label)
+                    if not add(f"{label}：{descr}" if descr else label):
+                        return lines
+                continue
+            rel = re.match(
+                r"(?:BiRel|Rel|Rel_Back|Rel_Neighbor|Rel_U|Rel_D|Rel_L|"
+                r"Rel_R)\s*\(\s*([^,]+),\s*([^,]+),\s*\"([^\"]*)\"",
+                stripped,
+            )
+            if rel:
+                joiner = " ↔ " if stripped.startswith("BiRel") else " → "
+                if not edge(rel.group(1), rel.group(2), joiner, rel.group(3)):
+                    return lines
+                continue
+            if stripped.endswith("{"):
+                brace_stack.append("c4")
+            elif stripped == "}":
+                if brace_stack:
+                    brace_stack.pop()
+            continue
+        # architecture 服务/分组声明。
+        if kind == "architecture-beta":
+            arch = re.match(
+                r"(?:service|group)\s+([^\s(]+)(?:\([^)]*\))?\[([^\]]+)\]",
+                stripped,
+            )
+            if arch:
+                if not declare(arch.group(2)):
+                    return lines
+                continue
+            if lowered.startswith("junction "):
+                continue
+        # 类/状态/命名空间/实体/需求声明与花括号块。
+        decl = re.match(
+            r"(class|namespace|state|requirement|functionalRequirement|"
+            r"interfaceRequirement|performanceRequirement|"
+            r"physicalRequirement|designConstraint|element)\s+(.+)$",
+            stripped,
+        )
+        if decl and kind in {
+            "classdiagram",
+            "statediagram",
+            "statediagram-v2",
+            "requirementdiagram",
+        }:
+            rest = decl.group(2).strip()
+            opens = rest.endswith("{")
+            rest = rest.rstrip("{").strip()
+            if "<<" in rest:
+                continue
+            state_as = re.match(r"\"([^\"]+)\"\s+as\s+(\S+)$", rest)
+            if state_as:
+                if not declare(state_as.group(1)):
+                    return lines
+            else:
+                label = _mmd_node_label(rest, aliases)
+                if not declare(label or rest.split()[0]):
+                    return lines
+            if opens:
+                brace_stack.append(decl.group(1).lower())
+            continue
+        if kind == "erdiagram" and re.match(r"^[^\s{]+(?:\[[^\]]+\])?\s*\{$", stripped):
+            name = stripped.rstrip("{").strip()
+            label = _mmd_node_label(name, aliases)
+            if not declare(label or name):
+                return lines
+            brace_stack.append("entity")
+            continue
+        # 花括号块内成员/属性。
+        if brace_stack:
+            top = brace_stack[-1]
+            if top == "entity":
+                attr = re.match(
+                    r"(\S+)\s+(\S+)(?:\s+(?:PK|FK|UK))?(?:\s+\"([^\"]*)\")?$",
+                    stripped,
+                )
+                if attr:
+                    comment = _clean_mmd_text(attr.group(3) or "")
+                    text = attr.group(2)
+                    if comment:
+                        text = f"{text}：{comment}"
+                    if not add(text):
+                        return lines
+                    continue
+            elif top in {
+                "requirement",
+                "functionalrequirement",
+                "interfacerequirement",
+                "performancerequirement",
+                "physicalrequirement",
+                "designconstraint",
+            }:
+                field = re.match(r"text\s*:\s*\"?([^\"]*)\"?$", stripped, re.I)
+                if field and not add(field.group(1)):
+                    return lines
+                continue
+            elif top == "element":
+                continue
+            elif kind == "classdiagram":
+                if stripped.startswith("<<") or re.fullmatch(r"-{2,}", stripped):
+                    continue
+                member = re.sub(r"^[+\-#~]\s*", "", stripped)
+                if not add(member.rstrip("$*")):
+                    return lines
+                continue
+            # state/namespace 块内继续走关系判定。
+        # ER 关系。
+        if kind == "erdiagram":
+            rel = re.match(
+                r"(\S+)\s+([|o}{]{2}(?:--|\.\.)[|o}{]{2})\s+(\S+)\s*:\s*\"?([^\"]*)\"?$",
+                stripped,
+            )
+            if rel:
+                joiner = " — " if "--" in rel.group(2) else " … "
+                if not edge(rel.group(1), rel.group(3), joiner, rel.group(4)):
+                    return lines
+                continue
+            continue
+        # 类关系与单行成员。
+        if kind == "classdiagram":
+            rel = re.match(
+                r"(\S+)(?:\s+\"[^\"]*\")?\s+"
+                r"(<\|--|\*--|o--|-->|--|\.\.\|>?|\.\.>|<\|--|--\|>|\.\.)"
+                r"(?:\s+\"[^\"]*\")?\s+(\S+?)(?:\s*:\s*(.+))?$",
+                stripped,
+            )
+            if rel and rel.group(2):
+                directed = ">" in rel.group(2) or rel.group(2) in {
+                    "<|--",
+                    "*--",
+                    "o--",
+                }
+                if not edge(
+                    rel.group(1),
+                    rel.group(3),
+                    " → " if directed else " — ",
+                    rel.group(4) or "",
+                ):
+                    return lines
+                continue
+            member = re.match(r"(\S+)\s*:\s*([+\-#~].+)$", stripped)
+            if member:
+                if not add(re.sub(r"^[+\-#~]\s*", "", member.group(2))):
+                    return lines
+                continue
+            continue
+        # 需求关系。
+        if kind == "requirementdiagram":
+            rel = re.match(r"(\S+)\s+-\s*(\w+)\s*->\s*(\S+)$", stripped) or re.match(
+                r"(\S+)\s+<-\s*(\w+)\s*-\s*(\S+)$", stripped
+            )
+            if rel:
+                if not edge(rel.group(1), rel.group(3), " → ", rel.group(2)):
+                    return lines
+                continue
+            continue
+        # 甘特/旅程任务、饼图、时间线、象限、数据包等冒号行。
+        if kind == "gantt":
+            task = re.match(r"([^:]+?)\s*:\s*.+$", stripped)
+            if task and not add(task.group(1)):
+                return lines
+            continue
+        if kind in {"journey", "userjourney"}:
+            task = re.match(r"([^:]+?)\s*:\s*[\d.]+\s*:\s*.+$", stripped)
+            if task and not add(task.group(1)):
+                return lines
+            continue
+        if kind == "pie":
+            item = re.match(r"\"([^\"]+)\"\s*:\s*[\d.]+$", stripped)
+            if item and not add(item.group(1)):
+                return lines
+            continue
+        if kind == "timeline":
+            parts = [part.strip() for part in stripped.split(":")]
+            if len(parts) >= 2:
+                for event in parts[1:]:
+                    if event and not add(f"{parts[0]}：{event}" if parts[0] else event):
+                        return lines
+            elif parts[0] and not add(parts[0]):
+                return lines
+            continue
+        if kind == "quadrantchart":
+            axis = re.match(
+                r"([xy])-axis\s+(?:\"([^\"]+)\"\s+)?(.+?)\s*-->\s*(.+)$",
+                stripped,
+                re.IGNORECASE,
+            )
+            if axis:
+                if not edge(axis.group(3), axis.group(4), " → "):
+                    return lines
+                continue
+            quad = re.match(r"quadrant-[1-4]\s+(.+)$", stripped, re.IGNORECASE)
+            if quad:
+                if not add(quad.group(1)):
+                    return lines
+                continue
+            point = re.match(r"([^:]+?)\s*:\s*\[[\d.,\s]+\]$", stripped)
+            if point and not add(point.group(1)):
+                return lines
+            continue
+        if kind == "packet-beta":
+            field = re.match(r"(?:\d+\s*-\s*\d+|\+\d+)\s*:\s*\"([^\"]*)\"", stripped)
+            if field and not add(field.group(1)):
+                return lines
+            continue
+        if kind == "gitgraph":
+            commit = re.search(r"\bid\s*:\s*\"([^\"]*)\"", stripped)
+            tag = re.search(r"\btag\s*:\s*\"([^\"]*)\"", stripped)
+            if lowered.startswith(("commit", "cherry-pick")):
+                for found in (commit, tag):
+                    if found and not add(found.group(1)):
+                        return lines
+                continue
+            branch = re.match(
+                r"(?:branch|checkout|switch|merge)\s+(\S+)", stripped, re.I
+            )
+            if branch:
+                if not add(branch.group(1)):
+                    return lines
+                if tag and not add(tag.group(1)):
+                    return lines
+                continue
+            continue
+        if kind == "sankey-beta":
+            try:
+                row = next(csv.reader([stripped]))
+            except (csv.Error, StopIteration):
+                continue
+            if len(row) == 3 and re.fullmatch(r"[\d.]+", row[2].strip()):
+                if not edge(row[0], row[1], " → "):
+                    return lines
+            continue
+        if kind == "xychart-beta":
+            axis = re.match(
+                r"([xy])-axis\s+(?:\"([^\"]+)\"\s*)?(?:\[(.*)\])?", stripped, re.I
+            )
+            if axis:
+                if axis.group(2) and not add(axis.group(2)):
+                    return lines
+                if axis.group(3):
+                    for item in axis.group(3).split(","):
+                        if not add(item):
+                            return lines
+                continue
+            continue
+        if kind == "radar-beta":
+            axis = re.match(r"axis\s+(.+)$", stripped, re.I)
+            if axis:
+                for token in axis.group(1).split(","):
+                    label = _mmd_node_label(token.strip(), aliases)
+                    if label and not add(label):
+                        return lines
+                continue
+            curve = re.match(r"curve\s+([^\s{]+)(?:\{[^}]*\})?$", stripped, re.I)
+            if curve:
+                label = _mmd_node_label(curve.group(1), aliases)
+                if label and not add(label):
+                    return lines
+                continue
+            continue
+        if kind == "treemap-beta":
+            item = re.match(r"\"([^\"]+)\"(?:\s*:\s*[\d.]+)?$", stripped)
+            if item and not add(item.group(1)):
+                return lines
+            continue
+        if kind == "mindmap":
+            if lowered.startswith("::icon"):
+                continue
+            token = re.sub(r":::[^\s]+$", "", stripped).strip()
+            label = _mmd_node_label(token, aliases)
+            if not add(label or token):
+                return lines
+            continue
+        # 状态迁移（冒号标签）。
+        if kind.startswith("statediagram"):
+            trans = re.match(r"(\S+)\s*-->\s*(\S+?)(?:\s*:\s*(.+))?$", stripped)
+            if trans:
+                if not edge(
+                    trans.group(1), trans.group(2), " → ", trans.group(3) or ""
+                ):
+                    return lines
+                continue
+            continue
+        # 通用边（flowchart/block/architecture/kanban 等）与独立节点。
+        matches = list(_MMD_EDGE.finditer(stripped))
+        if matches:
+            segments: list[tuple[str, str, str]] = []
+            cursor = 0
+            valid = True
+            for match in matches:
+                left = stripped[cursor : match.start()].strip()
+                if not left:
+                    valid = False
+                    break
+                label = ""
+                for name in ("label1", "label2", "label3", "label4", "pipe"):
+                    if match.group(name):
+                        label = match.group(name)
+                        break
+                op = match.group("op") or match.group("labeled") or ""
+                if op.startswith("<") and op.endswith(">") and len(op) > 2:
+                    joiner = " ↔ "
+                elif ">" in op or op.endswith(("x", "o")):
+                    joiner = " → "
+                else:
+                    joiner = " — "
+                segments.append((left, joiner, label))
+                cursor = match.end()
+            right = stripped[cursor:].strip()
+            if valid and right:
+                chain = [segment[0] for segment in segments] + [right]
+                ok = True
+                for position, (_left, joiner, label) in enumerate(segments):
+                    if not edge(chain[position], chain[position + 1], joiner, label):
+                        ok = False
+                        break
+                if not ok:
+                    return lines
+                continue
+        token = re.sub(r"@\{[^}]*\}$", "", stripped).strip()
+        label = _mmd_node_label(token, aliases)
+        if label:
+            if not declare(label):
+                return lines
+            continue
+        if kind == "kanban" and re.fullmatch(r"[^\s]+", stripped):
+            continue
+    if block_stack or brace_stack or note_block or acc_block:
+        return []
+    return lines
+
+
+def _expand_mmd(document: Path) -> list[tuple[str, str]]:
+    """展开 Mermaid 图 → [(text, URL)]。
+
+    与 PlantUML 同缓存口径
+    （ADR-977）：节点/消息抽成
+    单个纯文本 .txt 进
+    typetype-import-mmd 缓存；
+    坏文件/没有可抽文字回 []，
+    调用方按空包承接。只读本地
+    文件。
+    """
+    if not document.name.lower().endswith(MMD_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-mmd")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Mermaid 图", _mmd_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -33714,6 +34582,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_puml(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(MMD_SUFFIXES):
+            # ADR-977：Mermaid 图节
+            # 点与消息抽成单个文本进
+            # 文本组（占原文件在队列
+            # 中的位置）；不存在的无
+            # 从展开、不按后缀照收
+            # （同 PlantUML）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_mmd(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

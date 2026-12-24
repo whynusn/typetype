@@ -993,6 +993,7 @@
 | 974 | [GUESS 图 .gdf 导入](./974-gdf-import.md) | 2026-12-24 | accepted |
 | 975 | [UCINET DL 图 .dl 导入](./975-dl-import.md) | 2026-12-24 | accepted |
 | 976 | [PlantUML 图 .puml/.plantuml 导入](./976-puml-import.md) | 2026-12-24 | accepted |
+| 977 | [Mermaid 图 .mmd/.mermaid 导入](./977-mmd-import.md) | 2026-12-24 | accepted |
 
 ---
 
