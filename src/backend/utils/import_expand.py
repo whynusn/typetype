@@ -1509,6 +1509,18 @@ D2_SUFFIXES = (".d2",)
 # 可抽文字整份拒绝。只认专
 # 用扩展名 .bpmn。
 BPMN_SUFFIXES = (".bpmn",)
+# DMN 决策模型后缀
+# （ADR-980）：.dmn 是
+# DMN 决策模型的 XML 交换
+# 形（根 definitions，决
+# 策/输入数据/知识模型靠
+# 需求元素以 href 互指，决
+# 策表与 FEEL 表达式承载逻
+# 辑）。判定一律 name.lower()
+# .endswith；根形不符、没有
+# 可抽文字整份拒绝。只认专
+# 用扩展名 .dmn。
+DMN_SUFFIXES = (".dmn",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2255,6 +2267,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_bpmn(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(DMN_SUFFIXES):
+                # ADR-980：夹内 DMN 决
+                # 策模型同顶层口径展开，
+                # 抽出的正文占原文件位
+                # 置。
+                for member_kind, member_url in _expand_dmn(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -34494,6 +34514,340 @@ def _expand_bpmn(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "BPMN 图", _bpmn_lines(document))
 
 
+# ---- DMN 决策模型展开（ADR-980） ----
+_MAX_DMN_LINES = 100_000
+_MAX_DMN_TEXT_CHARS = 16_000_000
+_DMN_NODE_TAGS = frozenset(
+    {
+        "decision",
+        "inputdata",
+        "businessknowledgemodel",
+        "knowledgesource",
+        "decisionservice",
+        "itemdefinition",
+        "itemcomponent",
+    }
+)
+_DMN_REQUIREMENT_TAGS = frozenset(
+    {
+        "informationrequirement",
+        "knowledgerequirement",
+        "authorityrequirement",
+    }
+)
+_DMN_SKIP_TAGS = frozenset(
+    {
+        "extensionelements",
+        "dmndi",
+        "typeref",
+        "variable",
+        "outputdecision",
+        "encapsulateddecision",
+        "inputdecision",
+    }
+)
+
+
+def _dmn_name(element: ElementTree.Element) -> str:
+    """元素显示名：@label 优先，退 @name。"""
+    return _docbook_clean(element.get("label") or element.get("name") or "")
+
+
+def _dmn_text(element: ElementTree.Element) -> str:
+    """子元素 text 的清洗后单行文字（无则空）。"""
+    for child in element:
+        if _local_tag(child.tag).lower() == "text":
+            return _docbook_clean("".join(child.itertext()))
+    return ""
+
+
+def _dmn_lines(document: Path) -> list[str]:
+    """一份 DMN 模型 → 决策与规则行（坏文件回空）。
+
+    .dmn 是 DMN 决策模型的
+    XML 交换形（与 BPMN 同为
+    OMG 三件套）：根
+    definitions，决策/输入
+    数据/业务知识模型/知识
+    来源/决策服务靠
+    informationRequirement
+    等需求元素以 href 互指，
+    决策逻辑是决策表、字面表
+    达式、上下文、调用、关系
+    表等 FEEL 表达式。模型名
+    与各元素名按文档序逐行，
+    需求拼箭头行（被需求方 →
+    需求方），association 拼
+    横线行，决策表出表头行与
+    规则行（输入条目 → 输出
+    条目、注释缀后），字面表
+    达式/上下文条目/调用绑定/
+    关系表逐行出，说明/问题/
+    注释逐行出。图元
+    （DMNDI）、扩展元素、类
+    型引用、变量名（与决策名
+    重复）不进正文。文件封顶
+    64MiB、带 ENTITY 拒绝（同
+    大纲口径）；行/字数封顶同
+    BPMN。根不是
+    definitions、没有决策/
+    输入数据等 DRG 元素、没有
+    可抽文字整份拒绝。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None or _local_tag(root.tag).lower() != "definitions":
+        return []
+    containers = {
+        "decision",
+        "inputdata",
+        "businessknowledgemodel",
+        "knowledgesource",
+        "decisionservice",
+    }
+    if not any(_local_tag(child.tag).lower() in containers for child in root):
+        return []
+
+    labels: dict[str, str] = {}
+    for element in root.iter():
+        node_id = element.get("id") or ""
+        if node_id and node_id not in labels:
+            name = _dmn_name(element)
+            if not name and _local_tag(element.tag).lower() == "textannotation":
+                name = _dmn_text(element)
+            if name:
+                labels[node_id] = name
+
+    def resolve(href: str) -> str:
+        if href.startswith("#"):
+            return labels.get(href[1:], "")
+        return ""
+
+    lines: list[str] = []
+    total = 0
+    has_body = False
+
+    def add(line: str) -> bool:
+        nonlocal total, has_body
+        if not line:
+            return True
+        if len(lines) >= _MAX_DMN_LINES or total + len(line) > _MAX_DMN_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        has_body = True
+        return True
+
+    def add_block(raw: str) -> bool:
+        for piece in raw.splitlines():
+            if not add(_docbook_clean(piece)):
+                return False
+        return True
+
+    def expression_text(element: ElementTree.Element) -> str:
+        # 字面表达式的 text；其
+        # 他表达式形态回空，由
+        # walk 逐层展开。
+        if _local_tag(element.tag).lower() == "literalexpression":
+            return _dmn_text(element)
+        return ""
+
+    def walk_table(element: ElementTree.Element) -> bool:
+        inputs: list[str] = []
+        outputs: list[str] = []
+        rules: list[ElementTree.Element] = []
+        for child in element:
+            tag = _local_tag(child.tag).lower()
+            if tag == "input":
+                label = _dmn_name(child)
+                if not label:
+                    for sub in child:
+                        if _local_tag(sub.tag).lower() == "inputexpression":
+                            label = _dmn_text(sub)
+                if label:
+                    inputs.append(label)
+            elif tag == "output":
+                label = _dmn_name(child)
+                if label:
+                    outputs.append(label)
+            elif tag == "rule":
+                rules.append(child)
+        if inputs or outputs:
+            header = "、".join(inputs)
+            if outputs:
+                header = (
+                    f"{header} → {'、'.join(outputs)}" if header else "、".join(outputs)
+                )
+            if not add(header):
+                return False
+        for rule in rules:
+            entries_in: list[str] = []
+            entries_out: list[str] = []
+            notes: list[str] = []
+            for child in rule:
+                tag = _local_tag(child.tag).lower()
+                text = _dmn_text(child)
+                if tag == "inputentry" and text:
+                    entries_in.append(text)
+                elif tag == "outputentry" and text:
+                    entries_out.append(text)
+                elif tag in {"annotationentry", "description"}:
+                    note = text or _docbook_clean("".join(child.itertext()))
+                    if note:
+                        notes.append(note)
+            if not entries_in and not entries_out:
+                continue
+            row = "、".join(entries_in)
+            if entries_out:
+                row = (
+                    f"{row} → {'、'.join(entries_out)}"
+                    if row
+                    else "、".join(entries_out)
+                )
+            if notes:
+                row = f"{row}（{'；'.join(notes)}）"
+            if not add(row):
+                return False
+        return True
+
+    def walk_children(element: ElementTree.Element, owner: str) -> bool:
+        for child in element:
+            if not walk(child, owner):
+                return False
+        return True
+
+    def walk(element: ElementTree.Element, owner: str) -> bool:
+        tag = _local_tag(element.tag).lower()
+        if tag in _DMN_SKIP_TAGS:
+            return True
+        if tag in {"description", "question", "allowedanswers"}:
+            return add_block("".join(element.itertext()))
+        if tag == "textannotation":
+            name = _dmn_name(element)
+            if name and not add(name):
+                return False
+            for child in element:
+                if _local_tag(child.tag).lower() == "text":
+                    return add_block("".join(child.itertext()))
+            return True
+        if tag in _DMN_REQUIREMENT_TAGS:
+            for child in element:
+                required = resolve(child.get("href") or "")
+                if required and owner:
+                    if not add(f"{required} → {owner}"):
+                        return False
+                elif required and not add(required):
+                    return False
+            return True
+        if tag == "association":
+            source = target = ""
+            for child in element:
+                child_tag = _local_tag(child.tag).lower()
+                if child_tag == "sourceref":
+                    source = resolve(child.get("href") or "")
+                elif child_tag == "targetref":
+                    target = resolve(child.get("href") or "")
+            if source and target:
+                return add(f"{source} — {target}")
+            return add(_dmn_name(element))
+        if tag == "decisiontable":
+            return walk_table(element)
+        if tag == "literalexpression":
+            return add(_dmn_text(element))
+        if tag in {"contextentry", "binding"}:
+            name = ""
+            value: ElementTree.Element | None = None
+            for child in element:
+                child_tag = _local_tag(child.tag).lower()
+                if child_tag in {"variable", "parameter"}:
+                    name = _dmn_name(child)
+                elif value is None:
+                    value = child
+            if value is not None:
+                text = expression_text(value)
+                if text:
+                    return add(f"{name}：{text}" if name else text)
+                if name and not add(name):
+                    return False
+                return walk(value, owner)
+            return add(name)
+        if tag == "relation":
+            columns: list[str] = []
+            rows: list[list[str]] = []
+            for child in element:
+                child_tag = _local_tag(child.tag).lower()
+                if child_tag == "column":
+                    label = _dmn_name(child)
+                    if label:
+                        columns.append(label)
+                elif child_tag == "row":
+                    cells = [expression_text(sub) or _dmn_text(sub) for sub in child]
+                    rows.append([cell for cell in cells if cell])
+            if columns and not add("、".join(columns)):
+                return False
+            for cells in rows:
+                if cells and not add("，".join(cells)):
+                    return False
+            return True
+        if tag == "functiondefinition":
+            params = [
+                _dmn_name(child)
+                for child in element
+                if _local_tag(child.tag).lower() == "formalparameter"
+            ]
+            params = [param for param in params if param]
+            if params and not add("、".join(params)):
+                return False
+            for child in element:
+                if _local_tag(child.tag).lower() == "formalparameter":
+                    continue
+                if not walk(child, owner):
+                    return False
+            return True
+        if tag == "allowedvalues":
+            return add(_dmn_text(element))
+        if tag == "import":
+            return add(_dmn_name(element))
+        if tag in _DMN_NODE_TAGS:
+            name = _dmn_name(element)
+            if name and not add(name):
+                return False
+            return walk_children(element, name or owner)
+        return walk_children(element, owner)
+
+    if not add(_dmn_name(root)):
+        return lines
+    for child in root:
+        if not walk(child, ""):
+            break
+    return lines if has_body else []
+
+
+def _expand_dmn(document: Path) -> list[tuple[str, str]]:
+    """展开 DMN 模型 → [(text, URL)]。
+
+    与 BPMN 同缓存口径
+    （ADR-980）：决策与规则
+    抽成单个纯文本 .txt 进
+    typetype-import-dmn 缓
+    存；坏文件/没有可抽文字回
+    []，调用方按空包承接。只
+    读本地文件。
+    """
+    if not document.name.lower().endswith(DMN_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-dmn")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "DMN 决策模型", _dmn_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -35542,6 +35896,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_bpmn(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(DMN_SUFFIXES):
+            # ADR-980：DMN 决策模型
+            # 决策与规则抽成单个文本
+            # 进文本组（占原文件在队
+            # 列中的位置）；不存在的
+            # 无从展开、不按后缀照收
+            # （同 BPMN）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_dmn(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

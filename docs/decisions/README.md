@@ -996,6 +996,7 @@
 | 977 | [Mermaid 图 .mmd/.mermaid 导入](./977-mmd-import.md) | 2026-12-24 | accepted |
 | 978 | [D2 图 .d2 导入](./978-d2-import.md) | 2026-12-24 | accepted |
 | 979 | [BPMN 图 .bpmn 导入](./979-bpmn-import.md) | 2026-12-24 | accepted |
+| 980 | [DMN 决策模型 .dmn 导入](./980-dmn-import.md) | 2026-12-24 | accepted |
 
 ---
 
