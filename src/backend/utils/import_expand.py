@@ -1489,6 +1489,15 @@ PUML_SUFFIXES = (".puml", ".plantuml")
 # 有可抽文字整份拒绝。只认专
 # 用扩展名 .mmd/.mermaid。
 MMD_SUFFIXES = (".mmd", ".mermaid")
+# D2 图后缀（ADR-978）：.d2 是
+# D2 的纯文本图示源码（形状声
+# 明、容器块、连线与块字符串，
+# 文字全在源码里）。判定一律
+# name.lower().endswith；块未
+# 闭合、语句形不符、没有可抽
+# 文字整份拒绝。只认专用扩展
+# 名 .d2。
+D2_SUFFIXES = (".d2",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2221,6 +2230,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 展开，抽出的正文占原
                 # 文件位置。
                 for member_kind, member_url in _expand_mmd(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(D2_SUFFIXES):
+                # ADR-978：夹内 D2 图同
+                # 顶层口径展开，抽出的正
+                # 文占原文件位置。
+                for member_kind, member_url in _expand_d2(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -33570,6 +33586,645 @@ def _expand_mmd(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Mermaid 图", _mmd_lines(document))
 
 
+# ---- D2 图展开（ADR-978） ----
+_MAX_D2_LINES = 100_000
+_MAX_D2_TEXT_CHARS = 16_000_000
+# 只管外观/布局/引用的保留键：值不进正文。
+_D2_SKIP_KEYS = frozenset(
+    {
+        "shape",
+        "direction",
+        "icon",
+        "link",
+        "width",
+        "height",
+        "near",
+        "top",
+        "left",
+        "class",
+        "constraint",
+        "grid-rows",
+        "grid-columns",
+        "grid-gap",
+        "vertical-gap",
+        "horizontal-gap",
+        "fill",
+        "stroke",
+        "stroke-width",
+        "stroke-dash",
+        "border-radius",
+        "opacity",
+        "font-size",
+        "font-color",
+        "bold",
+        "italic",
+        "underline",
+        "animated",
+        "filled",
+        "shadow",
+        "multiple",
+        "3d",
+        "double-border",
+        "text-transform",
+        "src",
+        "label.near",
+        "tooltip.near",
+        "source-arrowhead",
+        "target-arrowhead",
+    }
+)
+# 整块跳过的容器：样式类、变量与图配置。
+_D2_SKIP_BLOCKS = frozenset({"style", "classes", "vars", "d2-config"})
+_D2_ARROW = re.compile(r"<->|->|<-|--")
+
+
+def _clean_d2_text(raw: str) -> str:
+    """引号/HTML/Markdown 标记剥净，留可读文字。"""
+    text = raw.strip().rstrip(";").strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+        text = text[1:-1]
+    text = (
+        text.replace('\\"', '"')
+        .replace("\\n", " ")
+        .replace("&quot;", '"')
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+    )
+    text = re.sub(r"<br\s*/?>", " ", text, flags=re.IGNORECASE)
+    text = re.sub(r"<[^>]+>", "", text)
+    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
+    for mark in ("**", "__", "`"):
+        text = text.replace(mark, "")
+    text = re.sub(r"\s+", " ", text).strip(" \t\"'")
+    return text
+
+
+def _d2_unquote(raw: str) -> str:
+    text = raw.strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+        return text[1:-1].replace('\\"', '"')
+    return text
+
+
+def _d2_split_top(raw: str, separators: str) -> list[str] | None:
+    """按顶层分隔符切分（引号内不切）；引号未闭合回 None。"""
+    parts: list[str] = []
+    current: list[str] = []
+    quote = ""
+    index = 0
+    while index < len(raw):
+        char = raw[index]
+        if quote:
+            current.append(char)
+            if char == "\\" and index + 1 < len(raw):
+                current.append(raw[index + 1])
+                index += 2
+                continue
+            if char == quote:
+                quote = ""
+        elif char in "\"'":
+            quote = char
+            current.append(char)
+        elif char in separators:
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+        index += 1
+    if quote:
+        return None
+    parts.append("".join(current))
+    return parts
+
+
+def _d2_strip_comment(raw: str) -> str | None:
+    """去掉引号外的 # 注释；引号未闭合回 None。"""
+    quote = ""
+    index = 0
+    while index < len(raw):
+        char = raw[index]
+        if quote:
+            if char == "\\":
+                index += 2
+                continue
+            if char == quote:
+                quote = ""
+        elif char in "\"'":
+            quote = char
+        elif char == "#":
+            return raw[:index]
+        index += 1
+    if quote:
+        return None
+    return raw
+
+
+def _d2_brace_delta(raw: str) -> int | None:
+    """引号外花括号净增减；引号未闭合回 None。"""
+    quote = ""
+    delta = 0
+    index = 0
+    while index < len(raw):
+        char = raw[index]
+        if quote:
+            if char == "\\":
+                index += 2
+                continue
+            if char == quote:
+                quote = ""
+        elif char in "\"'":
+            quote = char
+        elif char == "{":
+            delta += 1
+        elif char == "}":
+            delta -= 1
+        index += 1
+    if quote:
+        return None
+    return delta
+
+
+def _d2_path_parts(raw: str) -> list[str] | None:
+    """点分路径 → 各段（去引号）；形不符回 None。"""
+    parts = _d2_split_top(raw.strip(), ".")
+    if parts is None:
+        return None
+    cleaned = [_d2_unquote(part).strip() for part in parts]
+    if not cleaned or any(not part for part in cleaned):
+        return None
+    for part in cleaned:
+        if any(char in part for char in ":;{}#<>"):
+            return None
+    return cleaned
+
+
+def _d2_lines(document: Path) -> list[str]:
+    """一份 D2 图 → 形状/连线行（坏文件回空）。
+
+    .d2 是 D2 纯文本图示源码：
+    形状声明（id: 标签、容器
+    花括号块、嵌套点分路径）、
+    连线（-> / <- / <-> / --，
+    可链式、带标签）、|md 块
+    字符串、sql_table/class 字
+    段、label/tooltip 文字全在
+    源码里。声明标签逐行出且
+    连线端点回指声明标签（声
+    明可写在引用之后）、连线拼
+    箭头行（标签缀后、无向拼
+    「—」、双向拼「↔」）、字
+    段拼「名：类型」；注释与
+    样式/布局/引用键、classes/
+    vars/style 块、通配与外部
+    import 不进正文（不读外部
+    文件）。花括号块/块字符串/
+    引号未闭合、语句形不符整
+    份拒绝，不按后缀猜；没有
+    可抽文字不认。编码走本地
+    文本单点（BOM/UTF-8/
+    GB18030）；文件封顶
+    64MiB，行/字数封顶同
+    Mermaid。
+    """
+    try:
+        text = decode_local_text(read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return []
+    # 事件：("text", 行) 或
+    # ("edge", 端点路径表, 箭头表, 标签)；
+    # 标签表收齐后再拼连线，声明
+    # 写在引用之后也能回指。
+    events: list[tuple] = []
+    labels: dict[str, str] = {}
+    declared: dict[str, str] = {}
+    # 栈帧：(路径, shape, 是否跳过)
+    stack: list[list] = []
+
+    def current_path() -> list[str]:
+        return list(stack[-1][0]) if stack else []
+
+    def skipping() -> bool:
+        return any(frame[2] for frame in stack)
+
+    def emit(raw: str) -> None:
+        line = _clean_d2_text(raw)
+        if line:
+            events.append(("text", line))
+
+    def declare(path: list[str], label: str) -> None:
+        key = ".".join(path)
+        cleaned = _clean_d2_text(label)
+        if not cleaned:
+            return
+        labels[key] = cleaned
+        if declared.get(key) != cleaned:
+            declared[key] = cleaned
+            events.append(("text", cleaned))
+
+    def endpoint(raw: str) -> list[str] | None:
+        parts = _d2_path_parts(raw)
+        if parts is None:
+            return None
+        # 容器内端点相对当前容器，
+        # 已带容器前缀的不再叠加。
+        base = current_path()
+        if base and parts[: len(base)] != base:
+            return base + parts
+        return parts
+
+    def handle_connection(statement: str) -> bool:
+        # 切出尾部 : 标签（标签可带
+        # 花括号样式块）；冒号须在
+        # 最后一个箭头之后。
+        arrows = list(_D2_ARROW.finditer(statement))
+        if not arrows:
+            return False
+        tail = statement[arrows[-1].end() :]
+        label = ""
+        block = ""
+        colon = None
+        quote = ""
+        index = 0
+        while index < len(tail):
+            char = tail[index]
+            if quote:
+                if char == "\\":
+                    index += 2
+                    continue
+                if char == quote:
+                    quote = ""
+            elif char in "\"'":
+                quote = char
+            elif char == ":":
+                colon = index
+                break
+            elif char == "{":
+                break
+            index += 1
+        body = statement
+        if colon is not None:
+            cut = arrows[-1].end() + colon
+            body = statement[:cut]
+            rest = statement[cut + 1 :].strip()
+            if rest.startswith("{"):
+                block = rest
+            else:
+                brace = rest.find("{")
+                if brace >= 0 and rest.endswith("}"):
+                    label = rest[:brace].strip()
+                    block = rest[brace:]
+                else:
+                    label = rest
+        endpoints: list[list[str]] = []
+        ops: list[str] = []
+        pieces = _D2_ARROW.split(body)
+        ops = _D2_ARROW.findall(body)
+        if len(pieces) != len(ops) + 1 or any(not p.strip() for p in pieces):
+            return False
+        for piece in pieces:
+            if "*" in piece or "(" in piece:
+                # 通配/连线引用只管样式，
+                # 不出正文但不算坏形。
+                return True
+            path = endpoint(piece)
+            if path is None:
+                return False
+            endpoints.append(path)
+        if not skipping():
+            events.append(("edge", endpoints, ops, _clean_d2_text(label)))
+        if block:
+            return handle_block(block, current_path())
+        return True
+
+    def handle_block(block: str, path: list[str]) -> bool:
+        # { ... } 同行块：内层语句按
+        # 临时帧逐条处理。
+        inner = block.strip()
+        if not (inner.startswith("{") and inner.endswith("}")):
+            return False
+        if _d2_brace_delta(inner) != 0:
+            return False
+        stack.append([path, "", False])
+        ok = True
+        for piece in _d2_split_top(inner[1:-1], ";") or []:
+            if piece.strip() and not handle_statement(piece.strip()):
+                ok = False
+                break
+        stack.pop()
+        return ok
+
+    def handle_statement(statement: str) -> bool:
+        statement = statement.strip().rstrip(";").strip()
+        if not statement:
+            return True
+        if statement.startswith("@") or statement.startswith("...@"):
+            # 外部 import 不读、不进正文。
+            return True
+        if _D2_ARROW.search(statement):
+            return handle_connection(statement)
+        # key / key: value / key: value { ... }
+        colon_parts = _d2_split_top(statement, ":")
+        if colon_parts is None:
+            return False
+        if len(colon_parts) == 1:
+            key_raw, value = statement, None
+        else:
+            # 值里可含冒号（URL/时间），
+            # 只切第一个顶层冒号。
+            cut = statement.find(":")
+            # 引号键里的冒号不算分隔。
+            if statement.lstrip().startswith(('"', "'")):
+                quote = statement.lstrip()[0]
+                end = statement.find(quote, statement.find(quote) + 1)
+                if end < 0:
+                    return False
+                cut = statement.find(":", end)
+                if cut < 0:
+                    key_raw, value = statement, None
+                else:
+                    key_raw, value = statement[:cut], statement[cut + 1 :]
+            else:
+                key_raw, value = statement[:cut], statement[cut + 1 :]
+        key_raw = key_raw.strip()
+        if not key_raw or "*" in key_raw:
+            # 通配样式行不出正文。
+            return bool(key_raw)
+        parts = _d2_path_parts(key_raw)
+        if parts is None:
+            return False
+        leaf = parts[-1]
+        lowered = leaf.lower()
+        dotted = ".".join(parts).lower()
+        base = current_path()
+        path = base + parts if parts[: len(base)] != base else parts
+        if value is None:
+            # 裸形状：标签即名字本身。
+            if lowered in _D2_SKIP_KEYS or skipping():
+                return True
+            declare(path, leaf)
+            return True
+        value = value.strip()
+        if not value:
+            return False
+        block = ""
+        if value.endswith("}") and "{" in value:
+            brace = value.find("{")
+            head = value[:brace].strip()
+            block = value[brace:]
+            value = head
+        elif value.endswith("{"):
+            # 调用方已处理开块行，
+            # 走到这里是同行残形。
+            return False
+        if lowered == "shape" and stack:
+            stack[-1][1] = _d2_unquote(value).lower()
+            return True
+        if lowered in _D2_SKIP_BLOCKS or dotted.startswith("style."):
+            if block:
+                return True
+            return True
+        if lowered in _D2_SKIP_KEYS:
+            if block:
+                return handle_block(block, path)
+            return True
+        if skipping():
+            if block:
+                return handle_block(block, path)
+            return True
+        if lowered == "label":
+            if value:
+                declare(base, value)
+            if block:
+                return handle_block(block, base)
+            return True
+        if lowered == "tooltip":
+            if value:
+                emit(value)
+            if block:
+                return handle_block(block, path)
+            return True
+        frame_shape = stack[-1][1] if stack else ""
+        if frame_shape in ("sql_table", "class") and len(parts) == 1:
+            # 字段/方法：名：类型，值
+            # 后可跟约束块（不进正文）。
+            name = leaf.lstrip("+-#")
+            if value:
+                emit(f"{name}：{_clean_d2_text(value)}")
+            else:
+                emit(name)
+            return True
+        if value:
+            declare(path, value)
+        elif block:
+            # 容器标签可能写在块内
+            # label:，先占位、收尾再定。
+            events.append(("maybe", path, leaf))
+        else:
+            declare(path, leaf)
+        if block:
+            return handle_block(block, path)
+        return True
+
+    raw_lines = text.splitlines()
+    index = 0
+    block_string: dict | None = None
+    in_block_comment = False
+    while index < len(raw_lines):
+        raw = raw_lines[index]
+        index += 1
+        if block_string is not None:
+            if raw.strip() == block_string["delim"]:
+                for content in block_string["lines"]:
+                    cleaned = _clean_d2_text(content.lstrip("#> -*"))
+                    if cleaned:
+                        events.append(("text", cleaned))
+                if block_string["lines"]:
+                    first = _clean_d2_text(block_string["lines"][0].lstrip("#> -*"))
+                    if first and block_string["path"]:
+                        labels[".".join(block_string["path"])] = first
+                        declared[".".join(block_string["path"])] = first
+                block_string = None
+            else:
+                block_string["lines"].append(raw.strip())
+            continue
+        stripped = raw.strip()
+        if in_block_comment:
+            if "*/" in stripped:
+                in_block_comment = False
+                stripped = stripped.split("*/", 1)[1].strip()
+                if not stripped:
+                    continue
+            else:
+                continue
+        if stripped.startswith("/*"):
+            if "*/" not in stripped[2:]:
+                in_block_comment = True
+                continue
+            stripped = stripped.split("*/", 1)[1].strip()
+            if not stripped:
+                continue
+        line = _d2_strip_comment(raw)
+        if line is None:
+            return []
+        line = line.strip()
+        if not line:
+            continue
+        # 块字符串起始：key: |md / |latex …
+        block_match = re.match(
+            r"^(?P<key>.+?):\s*(?P<delim>\|{1,3})(?P<lang>[A-Za-z0-9_-]*)\s*$",
+            line,
+        )
+        if block_match:
+            parts = _d2_path_parts(block_match.group("key"))
+            if parts is None:
+                return []
+            base = current_path()
+            path = base + parts if parts[: len(base)] != base else parts
+            if parts[-1].lower() == "label":
+                path = base
+            block_string = {
+                "delim": block_match.group("delim"),
+                "lines": [],
+                "path": [] if skipping() else path,
+            }
+            continue
+        inline_block = re.match(
+            r"^(?P<key>.+?):\s*(?P<delim>\|{1,3})[A-Za-z0-9_-]*\s+"
+            r"(?P<body>.+?)\s*(?P=delim)\s*$",
+            line,
+        )
+        if inline_block:
+            parts = _d2_path_parts(inline_block.group("key"))
+            if parts is None:
+                return []
+            base = current_path()
+            path = base + parts if parts[: len(base)] != base else parts
+            if not skipping():
+                if parts[-1].lower() == "label":
+                    declare(base, inline_block.group("body"))
+                else:
+                    declare(path, inline_block.group("body"))
+            continue
+        if line == "}":
+            if not stack:
+                return []
+            stack.pop()
+            continue
+        if line.endswith("{") and _d2_brace_delta(line) == 1:
+            head = line[:-1].strip()
+            if not head:
+                return []
+            # 开块行：先按声明处理，
+            # 再压帧收内层语句。
+            if _D2_ARROW.search(head):
+                # 连线样式块：连线先出，
+                # 内层按当前路径收。
+                if not handle_connection(head):
+                    return []
+                stack.append([current_path(), "", skipping()])
+                continue
+            colon = head.find(":")
+            if colon >= 0 and not head.lstrip().startswith(('"', "'")):
+                key_raw, value = head[:colon].strip(), head[colon + 1 :].strip()
+            else:
+                key_raw, value = head, ""
+            parts = _d2_path_parts(key_raw)
+            if parts is None:
+                return []
+            leaf = parts[-1]
+            lowered = leaf.lower()
+            base = current_path()
+            path = base + parts if parts[: len(base)] != base else parts
+            skip = skipping() or lowered in _D2_SKIP_BLOCKS
+            if not skip:
+                if lowered in ("label", "tooltip"):
+                    if value:
+                        emit(value)
+                    path = base
+                elif lowered in _D2_SKIP_KEYS or lowered == "shape":
+                    pass
+                elif value:
+                    declare(path, value)
+                else:
+                    events.append(("maybe", path, leaf))
+            stack.append([path, "", skip])
+            continue
+        delta = _d2_brace_delta(line)
+        if delta is None or delta != 0:
+            return []
+        pieces = _d2_split_top(line, ";")
+        if pieces is None:
+            return []
+        for piece in pieces:
+            if piece.strip() and not handle_statement(piece):
+                return []
+    if block_string is not None or in_block_comment or stack:
+        return []
+    lines: list[str] = []
+    total = 0
+    for event in events:
+        if event[0] == "maybe":
+            # 块内 label 已出过就不再
+            # 出容器名，否则名字即标签。
+            if ".".join(event[1]) in declared:
+                continue
+            line = event[2]
+            declared[".".join(event[1])] = line
+            labels.setdefault(".".join(event[1]), line)
+        elif event[0] == "text":
+            line = event[1]
+        else:
+            _, endpoints, ops, label = event
+            names = []
+            for path in endpoints:
+                key = ".".join(path)
+                name = labels.get(key)
+                if name is None:
+                    # 相对引用回落到同名叶
+                    # 子声明（唯一才认）。
+                    matches = {
+                        value
+                        for full, value in labels.items()
+                        if full.rsplit(".", 1)[-1] == path[-1]
+                    }
+                    name = matches.pop() if len(matches) == 1 else path[-1]
+                names.append(name)
+            line = names[0]
+            for op, name in zip(ops, names[1:], strict=True):
+                symbol = {"->": "→", "<-": "←", "<->": "↔", "--": "—"}[op]
+                line = f"{line} {symbol} {name}"
+            if label:
+                line = f"{line}：{label}"
+        if len(lines) >= _MAX_D2_LINES or total + len(line) > _MAX_D2_TEXT_CHARS:
+            break
+        lines.append(line)
+        total += len(line)
+    return lines
+
+
+def _expand_d2(document: Path) -> list[tuple[str, str]]:
+    """展开 D2 图 → [(text, URL)]。
+
+    与 Mermaid 同缓存口径
+    （ADR-978）：形状/连线抽成
+    单个纯文本 .txt 进
+    typetype-import-d2 缓存；
+    坏文件/没有可抽文字回 []，
+    调用方按空包承接。只读本地
+    文件。
+    """
+    if not document.name.lower().endswith(D2_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-d2")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "D2 图", _d2_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -34594,6 +35249,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_mmd(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(D2_SUFFIXES):
+            # ADR-978：D2 图形状与连
+            # 线抽成单个文本进文本组
+            # （占原文件在队列中的位
+            # 置）；不存在的无从展开、
+            # 不按后缀照收（同
+            # Mermaid）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_d2(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
