@@ -410,7 +410,10 @@ def test_text_dialog_dmn_expands_and_filter_lists_it(tmp_path):
 
     bridge.openTextFileDialog()
 
-    assert "*.bpmn *.dmn *.cmmn *.archimate *.txt.gz" in (_FakeFileDialog.filters[0])
+    assert (
+        "*.bpmn *.dmn *.cmmn *.archimate *.xmi *.uml *.txt.gz"
+        in (_FakeFileDialog.filters[0])
+    )
     assert [Path(file_url_to_path(u) or u).name for u in previews] == ["loan.txt"]
     assert Bridge._dialog_import_paths([str(path)], "font") == []
 

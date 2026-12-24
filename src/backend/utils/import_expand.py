@@ -1546,6 +1546,19 @@ CMMN_SUFFIXES = (".cmmn",)
 # 有可抽文字整份拒绝。只认
 # 专用扩展名 .archimate。
 ARCHIMATE_SUFFIXES = (".archimate",)
+# UML XMI 模型后缀
+# （ADR-983）：.xmi 是
+# UML 模型的 XMI 交换形
+# （根 xmi:XMI 内
+# uml:Model），.uml 是
+# Eclipse UML2 同形（根
+# uml:Model），元素以
+# xmi:id 互指。判定一律
+# name.lower().endswith；
+# 根形不符、没有可抽文字
+# 整份拒绝。只认专用扩展
+# 名 .xmi/.uml。
+XMI_SUFFIXES = (".xmi", ".uml")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2316,6 +2329,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_archimate(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(XMI_SUFFIXES):
+                # ADR-983：夹内 UML
+                # XMI 模型同顶层口径展
+                # 开，抽出的正文占原文
+                # 件位置。
+                for member_kind, member_url in _expand_xmi(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -35398,6 +35419,326 @@ def _expand_archimate(document: Path) -> list[tuple[str, str]]:
     )
 
 
+# ---- UML XMI 模型展开（ADR-983） ----
+_MAX_XMI_LINES = 100_000
+_MAX_XMI_TEXT_CHARS = 16_000_000
+_XMI_SKIP_TAGS = frozenset(
+    {
+        "extension",
+        "diagram",
+        "profileapplication",
+        "appliedprofile",
+        "packageimport",
+        "elementimport",
+        "ownedend",
+        "memberend",
+        "type",
+        "defaultvalue",
+    }
+)
+_XMI_ROOT_TAGS = frozenset({"xmi", "model", "package", "profile"})
+
+
+def _xmi_attr(element: ElementTree.Element, name: str) -> str:
+    """属性按本地名取（xmi:id 与 id 同认）。"""
+    for key, value in element.attrib.items():
+        if key.rsplit("}", 1)[-1].rsplit(":", 1)[-1] == name:
+            return value
+    return ""
+
+
+def _xmi_lines(document: Path) -> list[str]:
+    """一份 UML XMI 模型 → 元素与关系行（坏文件回空）。
+
+    .xmi 是 UML 模型的 XMI
+    交换形（根 xmi:XMI，内
+    uml:Model/Package，
+    packagedElement 以
+    xmi:type 分型、xmi:id
+    互指），.uml 是 Eclipse
+    UML2 的同形（根
+    uml:Model）。模型/包/类/
+    接口/用例等命名元素按文
+    档序逐行，属性出「名：
+    类型（= 默认值）」、操作
+    出「名（参数）→ 返回」，
+    泛化/依赖/实现/包含/状
+    态迁移/活动边拼箭头行，
+    关联以两端类型拼「—」
+    行，注释/约束正文逐行
+    出。xmi:Extension 里的
+    图与工具私有数据、profile
+    应用、构造型应用不进正
+    文；引用悬空不出假行。
+    文件封顶 64MiB、带
+    ENTITY 拒绝（同大纲口
+    径）；行/字数封顶同
+    ArchiMate。根形不符、没
+    有 UML 元素、没有可抽文
+    字整份拒绝。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None or _local_tag(root.tag).lower() not in _XMI_ROOT_TAGS:
+        return []
+    elements = list(root.iter())
+    if not any(
+        _local_tag(element.tag).lower()
+        in {
+            "packagedelement",
+            "ownedattribute",
+            "ownedoperation",
+            "ownedcomment",
+            "ownedliteral",
+            "ownedusecase",
+        }
+        or _xmi_attr(element, "type").rsplit(":", 1)[0].lower() == "uml"
+        for element in elements
+        if element is not root
+    ):
+        return []
+
+    labels: dict[str, str] = {}
+    end_types: dict[str, str] = {}
+    for element in elements:
+        node_id = _xmi_attr(element, "id")
+        if not node_id:
+            continue
+        name = _docbook_clean(element.get("name") or "")
+        if name and node_id not in labels:
+            labels[node_id] = name
+
+    def resolve(ref: str) -> str:
+        ref = ref.strip()
+        if not ref:
+            return ""
+        if ref in labels:
+            return labels[ref]
+        fragment = ref.rsplit("#", 1)[-1].strip()
+        if fragment in labels:
+            return labels[fragment]
+        if "#" in ref and fragment and not fragment[0].isdigit():
+            return _docbook_clean(fragment)
+        return ""
+
+    def type_name(element: ElementTree.Element) -> str:
+        resolved = resolve(element.get("type") or "")
+        if resolved:
+            return resolved
+        for child in element:
+            if _local_tag(child.tag).lower() == "type":
+                return resolve(_xmi_attr(child, "idref") or child.get("href") or "")
+        return ""
+
+    for element in elements:
+        node_id = _xmi_attr(element, "id")
+        if node_id and _local_tag(element.tag).lower() in {
+            "ownedattribute",
+            "ownedend",
+        }:
+            resolved = type_name(element)
+            if resolved:
+                end_types[node_id] = resolved
+
+    lines: list[str] = []
+    total = 0
+    has_body = False
+
+    def add(line: str) -> bool:
+        nonlocal total, has_body
+        if not line:
+            return True
+        if len(lines) >= _MAX_XMI_LINES or total + len(line) > _MAX_XMI_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        has_body = True
+        return True
+
+    def add_block(raw: str) -> bool:
+        for piece in raw.splitlines():
+            if not add(_docbook_clean(piece)):
+                return False
+        return True
+
+    def arrow(source: str, target: str, name: str) -> bool:
+        if source and target:
+            line = f"{source} → {target}"
+            if name:
+                line = f"{line}（{name}）"
+            return add(line)
+        return add(name)
+
+    def typed_line(element: ElementTree.Element) -> str:
+        name = _docbook_clean(element.get("name") or "")
+        resolved = type_name(element)
+        if name and resolved:
+            line = f"{name}：{resolved}"
+        else:
+            line = name or resolved
+        for child in element:
+            if _local_tag(child.tag).lower() == "defaultvalue":
+                value = _docbook_clean(child.get("value") or "".join(child.itertext()))
+                if value and line:
+                    line = f"{line} = {value}"
+        return line
+
+    def operation_line(element: ElementTree.Element) -> str:
+        name = _docbook_clean(element.get("name") or "")
+        if not name:
+            return ""
+        params: list[str] = []
+        returns = ""
+        for child in element:
+            if _local_tag(child.tag).lower() != "ownedparameter":
+                continue
+            if (child.get("direction") or "") == "return":
+                returns = typed_line(child)
+            else:
+                piece = typed_line(child)
+                if piece:
+                    params.append(piece)
+        line = f"{name}（{'，'.join(params)}）" if params else f"{name}（）"
+        if returns:
+            line = f"{line} → {returns}"
+        return line
+
+    def association_line(element: ElementTree.Element) -> str:
+        name = _docbook_clean(element.get("name") or "")
+        ends: list[str] = []
+        for ref in (element.get("memberEnd") or "").split():
+            resolved = end_types.get(ref) or resolve(ref)
+            if resolved:
+                ends.append(resolved)
+        if not ends:
+            for child in element:
+                if _local_tag(child.tag).lower() == "ownedend":
+                    resolved = type_name(child)
+                    if resolved:
+                        ends.append(resolved)
+        if len(ends) >= 2:
+            line = " — ".join(ends)
+            if name:
+                line = f"{line}（{name}）"
+            return line
+        return name
+
+    def walk_children(element: ElementTree.Element, parent: str) -> bool:
+        for child in element:
+            if not walk(child, parent):
+                return False
+        return True
+
+    def walk(element: ElementTree.Element, parent: str) -> bool:
+        tag = _local_tag(element.tag).lower()
+        if tag in _XMI_SKIP_TAGS:
+            return True
+        name = _docbook_clean(element.get("name") or "")
+        kind = _xmi_attr(element, "type").rsplit(":", 1)[-1].lower()
+        if tag in {"ownedcomment", "comment"}:
+            body = element.get("body") or ""
+            if not body:
+                for child in element:
+                    if _local_tag(child.tag).lower() == "body":
+                        body = "".join(child.itertext())
+            return add_block(body)
+        if tag in {"specification", "body"}:
+            return add_block(element.get("body") or "".join(element.itertext()))
+        if tag == "generalization" or kind == "generalization":
+            if not arrow(parent, resolve(element.get("general") or ""), name):
+                return False
+            return walk_children(element, parent)
+        if tag == "interfacerealization" or kind == "interfacerealization":
+            if not arrow(parent, resolve(element.get("contract") or ""), name):
+                return False
+            return walk_children(element, parent)
+        if tag in {"include", "extend"} or kind in {"include", "extend"}:
+            target = resolve(
+                element.get("addition") or element.get("extendedCase") or ""
+            )
+            if not arrow(parent, target, name):
+                return False
+            return walk_children(element, parent)
+        if tag in {"transition", "ownededge"} or kind in {
+            "transition",
+            "controlflow",
+            "objectflow",
+        }:
+            source = resolve(element.get("source") or "")
+            target = resolve(element.get("target") or "")
+            if not arrow(source, target, name):
+                return False
+            return walk_children(element, parent)
+        if element.get("client") or element.get("supplier"):
+            clients = (element.get("client") or "").split()
+            suppliers = (element.get("supplier") or "").split()
+            source = resolve(clients[0]) if clients else ""
+            target = resolve(suppliers[0]) if suppliers else ""
+            if not arrow(source, target, name):
+                return False
+            return walk_children(element, parent or name)
+        if kind == "association" or tag == "association":
+            if not add(association_line(element)):
+                return False
+            return walk_children(element, parent)
+        if tag == "ownedoperation":
+            if not add(operation_line(element)):
+                return False
+            for child in element:
+                if _local_tag(child.tag).lower() != "ownedparameter" and not walk(
+                    child, parent
+                ):
+                    return False
+            return True
+        if tag in {"ownedattribute", "ownedparameter", "ownedproperty"}:
+            if not add(typed_line(element)):
+                return False
+            for child in element:
+                if _local_tag(child.tag).lower() not in {
+                    "type",
+                    "defaultvalue",
+                } and not walk(child, parent):
+                    return False
+            return True
+        if not add(name):
+            return False
+        return walk_children(element, name or parent)
+
+    if _local_tag(root.tag).lower() == "xmi":
+        for child in root:
+            if _local_tag(child.tag).lower() in {"model", "package", "profile"}:
+                if not walk(child, ""):
+                    break
+    else:
+        walk(root, "")
+    return lines if has_body else []
+
+
+def _expand_xmi(document: Path) -> list[tuple[str, str]]:
+    """展开 UML XMI 模型 → [(text, URL)]。
+
+    与 ArchiMate 同缓存口径
+    （ADR-983）：元素与关系
+    抽成单个纯文本 .txt 进
+    typetype-import-xmi 缓
+    存；坏文件/没有可抽文字
+    回 []，调用方按空包承
+    接。只读本地文件。
+    """
+    if not document.name.lower().endswith(XMI_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-xmi")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "UML XMI 模型", _xmi_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -36482,6 +36823,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_archimate(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(XMI_SUFFIXES):
+            # ADR-983：UML XMI 模
+            # 型元素与关系抽成单个文
+            # 本进文本组（占原文件在
+            # 队列中的位置）；不存在
+            # 的无从展开、不按后缀照
+            # 收（同 ArchiMate）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_xmi(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

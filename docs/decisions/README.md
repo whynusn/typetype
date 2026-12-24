@@ -1,4 +1,4 @@
-<!-- 状态: active | 最后验证: 2026-12-23 -->
+<!-- 状态: active | 最后验证: 2026-12-24 -->
 # 架构决策记录
 
 > 记录重要的架构决策及其上下文。每个 ADR 包含：背景、选项、决策、影响。
@@ -999,6 +999,7 @@
 | 980 | [DMN 决策模型 .dmn 导入](./980-dmn-import.md) | 2026-12-24 | accepted |
 | 981 | [CMMN 案例模型 .cmmn 导入](./981-cmmn-import.md) | 2026-12-24 | accepted |
 | 982 | [ArchiMate 架构模型 .archimate 导入](./982-archimate-import.md) | 2026-12-24 | accepted |
+| 983 | [UML XMI 模型 .xmi/.uml 导入](./983-xmi-import.md) | 2026-12-24 | accepted |
 
 ---
 
