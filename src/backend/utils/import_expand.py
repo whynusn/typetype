@@ -1591,6 +1591,18 @@ OWL_SUFFIXES = (".owl",)
 # 没有可抽文字整份拒绝。
 # 只认专用扩展名 .ttl。
 TTL_SUFFIXES = (".ttl",)
+# JSON-LD 后缀（ADR-987）：
+# .jsonld 是 W3C JSON-LD
+# 形（@context 词条定义 +
+# @id/@type 节点、@graph
+# 图、嵌套节点）。判定一
+# 律 name.lower().endswith；
+# 不是 JSON、没有 JSON-LD
+# 标记、没有可抽文字整份
+# 拒绝。只认专用扩展名
+# .jsonld（.json 是快照，
+# 不冒认）。
+JSONLD_SUFFIXES = (".jsonld",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2392,6 +2404,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 抽出的正文占原文件位
                 # 置。
                 for member_kind, member_url in _expand_ttl(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(JSONLD_SUFFIXES):
+                # ADR-987：夹内
+                # JSON-LD 同顶层口径
+                # 展开，抽出的正文占
+                # 原文件位置。
+                for member_kind, member_url in _expand_jsonld(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -36981,6 +37001,407 @@ def _expand_ttl(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Turtle RDF", _ttl_lines(document))
 
 
+# ---- JSON-LD 展开（ADR-987） ----
+_MAX_JSONLD_LINES = 100_000
+_MAX_JSONLD_TEXT_CHARS = 16_000_000
+_MAX_JSONLD_DEPTH = 32
+_MAX_JSONLD_NODES = 400_000
+
+_JSONLD_MARKERS = {"@context", "@graph", "@id", "@type", "@value", "@list"}
+_JSONLD_LABEL_PREDICATES = _TTL_LABEL_PREDICATES | {"name"}
+
+
+def _jsonld_context_terms(context: object, terms: dict[str, object]) -> None:
+    """@context 对象 → 词条表（远程形不拉取）。
+
+    词条值是 IRI 字符串或含
+    @id 的对象；字符串形远程
+    context 永不联网拉取（零
+    服务器铁律），数组形逐个
+    收本地对象。@vocab/@base
+    不进词条表。
+    """
+    if isinstance(context, list):
+        for item in context:
+            _jsonld_context_terms(item, terms)
+        return
+    if not isinstance(context, dict):
+        return
+    for key, value in context.items():
+        if isinstance(key, str) and not key.startswith("@"):
+            terms[key] = value
+
+
+def _jsonld_expand(term: str, terms: dict[str, object]) -> str:
+    """词条/紧缩 IRI → 展开 IRI（无定义原样）。"""
+    definition = terms.get(term)
+    if isinstance(definition, str):
+        return definition
+    if isinstance(definition, dict):
+        ident = definition.get("@id")
+        if isinstance(ident, str):
+            return ident
+    if ":" in term:
+        prefix, _, suffix = term.partition(":")
+        base = terms.get(prefix)
+        if isinstance(base, str):
+            return base + suffix
+        if isinstance(base, dict):
+            ident = base.get("@id")
+            if isinstance(ident, str):
+                return ident + suffix
+    return term
+
+
+def _jsonld_name(ref: object, terms: dict[str, object]) -> str:
+    """@id/词条引用 → 本地名（空白节点回空）。"""
+    if not isinstance(ref, str) or ref.startswith("_:"):
+        return ""
+    return _owl_iri_name(_jsonld_expand(ref, terms))
+
+
+def _jsonld_literal(value: object) -> str | None:
+    """标量字面量 → 正文形（非标量回 None）。"""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return repr(value)
+    if isinstance(value, str):
+        return value
+    return None
+
+
+def _jsonld_lines(document: Path) -> list[str]:
+    """一份 JSON-LD → 主体与关系行（坏文件回空）。
+
+    .jsonld 是 W3C JSON-LD
+    的常用扩展名：@context
+    词条定义 + @id/@type 节
+    点、@graph 图、嵌套节点、
+    @list/@set、@value 值对
+    象、@reverse 反向关系。
+    与 Turtle（ADR-986）同
+    口径抽取：主体按文档序
+    逐行（同 @id 多处合并）、
+    标签/注释随行，类型/父
+    类/父属性拼箭头行，等价/
+    不交/逆属性、定义域/值
+    域、导入与一般断言逐行
+    出；嵌套空白节点限制出
+    「属性（存在/任意/取值/
+    基数 目标）」，@list 以
+    、连。远程 @context 永不
+    联网拉取，词条按本地定
+    义展开、IRI 按片段末名
+    解、百分号编码解回原文；
+    版本字段不进正文。编码
+    走 decode_local_text 本
+    地文本单点、JSON 解析走
+    bounded_json_loads 有界
+    单点；文件封顶 64MiB，
+    行/字数封顶同 Turtle。
+    不是 JSON、没有 JSON-LD
+    标记、没有节点、没有可
+    抽文字整份拒绝。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+        root = bounded_json_loads(decode_local_text(data))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return []
+    if not isinstance(root, (dict, list)):
+        return []
+
+    terms: dict[str, object] = {}
+    if isinstance(root, dict):
+        _jsonld_context_terms(root.get("@context"), terms)
+
+    # 节点形同 Turtle：("name", 本地名) / ("lit", 正文) /
+    # ("blank", [(谓词, [宾语])]) / ("coll", [宾语])。
+    subjects: list[tuple[str, list]] = []
+    by_name: dict[str, list] = {}
+    budget = [_MAX_JSONLD_NODES]
+    seen_marker = [False]
+
+    def register(name: str, pairs: list) -> list:
+        if name and name in by_name:
+            by_name[name].extend(pairs)
+            return by_name[name]
+        subjects.append((name, pairs))
+        if name:
+            by_name[name] = pairs
+        return pairs
+
+    def value_objects(
+        key: str, value: object, depth: int, local_terms: dict[str, object]
+    ) -> list:
+        """一个属性值 → 宾语列（引用/字面量/嵌套节点）。"""
+        if depth > _MAX_JSONLD_DEPTH or budget[0] <= 0:
+            return []
+        budget[0] -= 1
+        if isinstance(value, list):
+            objects: list = []
+            for item in value:
+                objects.extend(value_objects(key, item, depth + 1, local_terms))
+            return objects
+        if isinstance(value, dict):
+            if "@list" in value:
+                seen_marker[0] = True
+                items = value_objects(key, value.get("@list"), depth + 1, local_terms)
+                return [("coll", items)] if items else []
+            if "@set" in value:
+                return value_objects(key, value.get("@set"), depth + 1, local_terms)
+            if "@value" in value:
+                seen_marker[0] = True
+                literal = _jsonld_literal(value.get("@value"))
+                return [("lit", literal)] if literal is not None else []
+            node_name = _jsonld_name(value.get("@id"), local_terms)
+            # 纯引用 {"@id": …} 不登记成主体，只有带
+            # 属性的嵌套节点才占位（主体序父先于子）。
+            has_props = any(key not in {"@id", "@context"} for key in value)
+            placeholder = register(node_name, []) if node_name and has_props else None
+            pairs = node_pairs(value, depth + 1, local_terms)
+            if node_name:
+                if placeholder is not None:
+                    placeholder.extend(pairs)
+                return [("name", node_name)]
+            return [("blank", pairs)] if pairs else []
+        literal = _jsonld_literal(value)
+        if literal is None:
+            return []
+        definition = local_terms.get(key)
+        if isinstance(value, str) and (
+            key == "@type"
+            or (isinstance(definition, dict) and definition.get("@type") == "@id")
+        ):
+            name = _jsonld_name(value, local_terms)
+            return [("name", name)] if name else []
+        return [("lit", literal)]
+
+    def node_pairs(node: dict, depth: int, inherited: dict[str, object]) -> list:
+        """一个节点对象 → [(谓词, [宾语])]（@graph 另行登记）。"""
+        if depth > _MAX_JSONLD_DEPTH or budget[0] <= 0:
+            return []
+        budget[0] -= 1
+        local_terms = dict(inherited)
+        _jsonld_context_terms(node.get("@context"), local_terms)
+        pairs: list = []
+        for key, value in node.items():
+            if not isinstance(key, str):
+                continue
+            if key in _JSONLD_MARKERS:
+                seen_marker[0] = True
+            if key in {"@context", "@id", "@graph"}:
+                continue
+            if key == "@type":
+                objects = value_objects(key, value, depth + 1, local_terms)
+                if objects:
+                    pairs.append(("type", objects))
+                continue
+            if key == "@reverse" and isinstance(value, dict):
+                subject_name = _jsonld_name(node.get("@id"), local_terms)
+                for pred_key, targets in value.items():
+                    if not isinstance(pred_key, str) or not subject_name:
+                        continue
+                    pred = _jsonld_name(pred_key, local_terms)
+                    if not pred:
+                        continue
+                    items = targets if isinstance(targets, list) else [targets]
+                    for target in items:
+                        if isinstance(target, dict):
+                            target_name = _jsonld_name(target.get("@id"), local_terms)
+                            target_pairs = node_pairs(target, depth + 1, local_terms)
+                            target_pairs.append((pred, [("name", subject_name)]))
+                            register(target_name, target_pairs)
+                continue
+            if key.startswith("@"):
+                continue
+            pred = _jsonld_name(key, local_terms)
+            if not pred:
+                continue
+            objects = value_objects(key, value, depth + 1, local_terms)
+            if objects:
+                pairs.append((pred, objects))
+        return pairs
+
+    def visit(node: object, depth: int) -> None:
+        """顶层/@graph 节点登记为主体（容器形只下钻）。"""
+        if depth > _MAX_JSONLD_DEPTH or budget[0] <= 0:
+            return
+        if isinstance(node, list):
+            for item in node:
+                visit(item, depth + 1)
+            return
+        if not isinstance(node, dict):
+            return
+        graph = node.get("@graph")
+        name = _jsonld_name(node.get("@id"), terms)
+        placeholder = register(name, []) if name else None
+        pairs = node_pairs(node, depth + 1, terms)
+        if placeholder is not None:
+            placeholder.extend(pairs)
+        elif pairs:
+            register(name, pairs)
+        if isinstance(graph, (dict, list)):
+            seen_marker[0] = True
+            visit(graph, depth + 1)
+
+    visit(root, 0)
+    if not seen_marker[0] or not subjects:
+        return []
+
+    def render(node: tuple) -> str:
+        kind, value = node
+        if kind == "name":
+            return value
+        if kind == "lit":
+            return _docbook_clean(value)
+        if kind == "coll":
+            return "、".join(
+                piece for piece in (render(item) for item in value) if piece
+            )
+        prop = ""
+        pieces: list[str] = []
+        generic: list[str] = []
+        for pred, objects in value:
+            lowered = pred.lower()
+            for obj in objects:
+                target = render(obj)
+                if lowered in {"onproperty", "onproperties"}:
+                    prop = target
+                elif lowered in _OWL_RESTRICTION_WORDS:
+                    word = _OWL_RESTRICTION_WORDS[lowered]
+                    pieces.append(f"{word} {target}" if target else word)
+                elif lowered in {"onclass", "ondatarange"}:
+                    if target:
+                        pieces.append(target)
+                elif lowered in _JSONLD_LABEL_PREDICATES:
+                    if target:
+                        generic.append(target)
+                elif lowered == "type":
+                    continue
+                elif target:
+                    generic.append(f"{pred} {target}")
+        if prop and pieces:
+            return f"{prop}（{'，'.join(pieces)}）"
+        if prop:
+            return prop
+        return "；".join(generic)
+
+    lines: list[str] = []
+    total = 0
+    has_body = False
+
+    def add(line: str) -> bool:
+        nonlocal total, has_body
+        if not line:
+            return True
+        if (
+            len(lines) >= _MAX_JSONLD_LINES
+            or total + len(line) > _MAX_JSONLD_TEXT_CHARS
+        ):
+            return False
+        lines.append(line)
+        total += len(line)
+        has_body = True
+        return True
+
+    def add_block(raw: str) -> bool:
+        for piece in raw.splitlines():
+            if not add(_docbook_clean(piece)):
+                return False
+        return True
+
+    for name, pairs in subjects:
+        labels: list[str] = []
+        comments: list[str] = []
+        relations: list[str] = []
+        for pred, objects in pairs:
+            lowered = pred.lower()
+            if lowered in _TTL_SKIP_PREDICATES:
+                continue
+            for obj in objects:
+                target = render(obj)
+                if lowered in _JSONLD_LABEL_PREDICATES and obj[0] == "lit":
+                    if target and target != name:
+                        labels.append(obj[1])
+                elif lowered in _TTL_COMMENT_PREDICATES and obj[0] == "lit":
+                    comments.append(obj[1])
+                elif not target:
+                    continue
+                elif lowered == "imports":
+                    relations.append(f"导入 {target}")
+                elif lowered in {"type", "subclassof", "subpropertyof"}:
+                    if name:
+                        relations.append(f"{name} → {target}")
+                elif lowered in {
+                    "equivalentclass",
+                    "equivalentproperty",
+                    "sameas",
+                }:
+                    if name:
+                        relations.append(f"{name} = {target}")
+                elif lowered in {
+                    "disjointwith",
+                    "propertydisjointwith",
+                    "differentfrom",
+                }:
+                    if name:
+                        relations.append(f"{name} ≠ {target}")
+                elif lowered == "inverseof":
+                    if name:
+                        relations.append(f"{name} ↔ {target}")
+                elif lowered == "domain":
+                    if name:
+                        relations.append(f"{name} 定义域 {target}")
+                elif lowered == "range":
+                    if name:
+                        relations.append(f"{name} 值域 {target}")
+                elif lowered in {"unionof", "intersectionof", "oneof"}:
+                    if name:
+                        relations.append(f"{name} = {target}")
+                elif name:
+                    relations.append(f"{name} {pred} {target}")
+                else:
+                    relations.append(f"{pred} {target}")
+        if name and not add(name):
+            return lines if has_body else []
+        for label in labels:
+            if not add_block(label):
+                return lines if has_body else []
+        for comment in comments:
+            if not add_block(comment):
+                return lines if has_body else []
+        for relation in relations:
+            if not add(relation):
+                return lines if has_body else []
+    return lines if has_body else []
+
+
+def _expand_jsonld(document: Path) -> list[tuple[str, str]]:
+    """展开 JSON-LD → [(text, URL)]。
+
+    与 Turtle 同缓存口径
+    （ADR-987）：主体与关系
+    抽成单个纯文本 .txt 进
+    typetype-import-jsonld
+    缓存；坏文件/没有可抽文
+    字回 []，调用方按空包承
+    接。只读本地文件。
+    """
+    if not document.name.lower().endswith(JSONLD_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-jsonld")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "JSON-LD", _jsonld_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -38113,6 +38534,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_ttl(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(JSONLD_SUFFIXES):
+            # ADR-987：JSON-LD 主
+            # 体与关系抽成单个文本
+            # 进文本组（占原文件在
+            # 队列中的位置）；不存
+            # 在的无从展开、不按后
+            # 缀照收（同 Turtle）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_jsonld(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
