@@ -998,6 +998,7 @@
 | 979 | [BPMN 图 .bpmn 导入](./979-bpmn-import.md) | 2026-12-24 | accepted |
 | 980 | [DMN 决策模型 .dmn 导入](./980-dmn-import.md) | 2026-12-24 | accepted |
 | 981 | [CMMN 案例模型 .cmmn 导入](./981-cmmn-import.md) | 2026-12-24 | accepted |
+| 982 | [ArchiMate 架构模型 .archimate 导入](./982-archimate-import.md) | 2026-12-24 | accepted |
 
 ---
 

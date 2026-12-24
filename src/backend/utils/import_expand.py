@@ -1533,6 +1533,19 @@ DMN_SUFFIXES = (".dmn",)
 # 可抽文字整份拒绝。只认专
 # 用扩展名 .cmmn。
 CMMN_SUFFIXES = (".cmmn",)
+# ArchiMate 架构模型后缀
+# （ADR-982）：.archimate
+# 是 ArchiMate 企业架构模
+# 型的 XML 形，交换形与
+# Archi 原生形同认（根
+# model，element 元素、
+# relationship 关系以
+# source/target 互指）。
+# 判定一律 name.lower()
+# .endswith；根形不符、没
+# 有可抽文字整份拒绝。只认
+# 专用扩展名 .archimate。
+ARCHIMATE_SUFFIXES = (".archimate",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2295,6 +2308,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 抽出的正文占原文件位
                 # 置。
                 for member_kind, member_url in _expand_cmmn(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(ARCHIMATE_SUFFIXES):
+                # ADR-982：夹内
+                # ArchiMate 架构模型同
+                # 顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_archimate(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -35153,6 +35174,230 @@ def _expand_cmmn(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "CMMN 案例模型", _cmmn_lines(document))
 
 
+# ---- ArchiMate 架构模型展开（ADR-982） ----
+_MAX_ARCHIMATE_LINES = 100_000
+_MAX_ARCHIMATE_TEXT_CHARS = 16_000_000
+_ARCHIMATE_SKIP_TAGS = frozenset(
+    {
+        "organizations",
+        "organization",
+        "propertydefinitions",
+        "node",
+        "connection",
+        "child",
+        "bounds",
+        "style",
+        "metadata",
+    }
+)
+_ARCHIMATE_DIAGRAM_TYPES = frozenset(
+    {
+        "archimatediagrammodel",
+        "sketchmodel",
+        "canvasmodel",
+        "diagram",
+    }
+)
+
+
+def _archimate_type(element: ElementTree.Element) -> str:
+    """xsi:type 的本地名小写（无则空）。"""
+    for key, value in element.attrib.items():
+        if key.rsplit("}", 1)[-1] == "type" and (
+            "XMLSchema-instance" in key or key == "type"
+        ):
+            return value.rsplit(":", 1)[-1].strip().lower()
+    return ""
+
+
+def _archimate_name(element: ElementTree.Element) -> str:
+    """元素显示名：@name 优先，退子元素 name/label。"""
+    name = _docbook_clean(element.get("name") or "")
+    if name:
+        return name
+    for child in element:
+        if _local_tag(child.tag).lower() in {"name", "label"}:
+            return _docbook_clean("".join(child.itertext()))
+    return ""
+
+
+def _archimate_lines(document: Path) -> list[str]:
+    """一份 ArchiMate 模型 → 元素与关系行（坏文件回空）。
+
+    .archimate 有两形同认：
+    Open Group 交换形（根
+    model，elements/element
+    带 identifier 与子元素
+    name，relationships/
+    relationship 以
+    source/target 指元素，
+    views/view 是视图）与
+    Archi 原生形（根
+    archimate:model，folder
+    下 element 带 @name/@id，
+    关系也是 element 且
+    xsi:type 以 Relationship
+    结尾，图是
+    ArchimateDiagramModel
+    元素）。模型/元素/视图名
+    按文档序逐行，关系拼箭头
+    行（来源 → 目标，关系名
+    缀后），说明/用途逐行
+    出，属性出「键：值」行
+    （交换形按
+    propertyDefinitionRef 解
+    键名）。图元节点/连线、
+    组织结构、属性定义本身不
+    进正文；引用悬空不出假
+    行。文件封顶 64MiB、带
+    ENTITY 拒绝（同大纲口
+    径）；行/字数封顶同
+    CMMN。根不是 model、没
+    有元素/关系/视图、没有可
+    抽文字整份拒绝。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None or _local_tag(root.tag).lower() != "model":
+        return []
+    if not any(
+        _local_tag(element.tag).lower() in {"element", "relationship", "view"}
+        for element in root.iter()
+        if element is not root
+    ):
+        return []
+
+    labels: dict[str, str] = {}
+    for element in root.iter():
+        node_id = element.get("identifier") or element.get("id") or ""
+        if node_id and node_id not in labels:
+            name = _archimate_name(element)
+            if name:
+                labels[node_id] = name
+
+    def resolve(ref: str) -> str:
+        return labels.get(ref[1:] if ref.startswith("#") else ref, "")
+
+    lines: list[str] = []
+    total = 0
+    has_body = False
+
+    def add(line: str) -> bool:
+        nonlocal total, has_body
+        if not line:
+            return True
+        if (
+            len(lines) >= _MAX_ARCHIMATE_LINES
+            or total + len(line) > _MAX_ARCHIMATE_TEXT_CHARS
+        ):
+            return False
+        lines.append(line)
+        total += len(line)
+        has_body = True
+        return True
+
+    def add_block(raw: str) -> bool:
+        for piece in raw.splitlines():
+            if not add(_docbook_clean(piece)):
+                return False
+        return True
+
+    def property_line(element: ElementTree.Element) -> str:
+        key = _docbook_clean(element.get("key") or "")
+        value = _docbook_clean(element.get("value") or "")
+        if not key:
+            key = resolve(element.get("propertyDefinitionRef") or "")
+        for child in element:
+            if _local_tag(child.tag).lower() == "value":
+                value = value or _docbook_clean("".join(child.itertext()))
+        if key and value:
+            return f"{key}：{value}"
+        return value or key
+
+    def walk_children(element: ElementTree.Element) -> bool:
+        for child in element:
+            if not walk(child):
+                return False
+        return True
+
+    def walk(element: ElementTree.Element) -> bool:
+        tag = _local_tag(element.tag).lower()
+        if tag in _ARCHIMATE_SKIP_TAGS or tag in {"name", "label"}:
+            return True
+        if tag in {"documentation", "purpose"}:
+            return add_block("".join(element.itertext()))
+        if tag == "property":
+            return add(property_line(element))
+        if tag == "relationship" or (
+            tag == "element" and _archimate_type(element).endswith("relationship")
+        ):
+            source = resolve(element.get("source") or "")
+            target = resolve(element.get("target") or "")
+            name = _archimate_name(element)
+            if source and target:
+                line = f"{source} → {target}"
+                if name:
+                    line = f"{line}（{name}）"
+                if not add(line):
+                    return False
+            elif not add(name):
+                return False
+            return walk_children(element)
+        if tag == "view" or (
+            tag == "element" and _archimate_type(element) in _ARCHIMATE_DIAGRAM_TYPES
+        ):
+            if not add(_archimate_name(element)):
+                return False
+            for child in element:
+                if _local_tag(child.tag).lower() in {
+                    "documentation",
+                    "purpose",
+                    "property",
+                    "properties",
+                } and not walk(child):
+                    return False
+            return True
+        if tag == "element":
+            if not add(_archimate_name(element)):
+                return False
+            return walk_children(element)
+        return walk_children(element)
+
+    if not add(_archimate_name(root)):
+        return lines
+    for child in root:
+        if not walk(child):
+            break
+    return lines if has_body else []
+
+
+def _expand_archimate(document: Path) -> list[tuple[str, str]]:
+    """展开 ArchiMate 模型 → [(text, URL)]。
+
+    与 CMMN 同缓存口径
+    （ADR-982）：元素与关系
+    抽成单个纯文本 .txt 进
+    typetype-import-archimate
+    缓存；坏文件/没有可抽文
+    字回 []，调用方按空包承
+    接。只读本地文件。
+    """
+    if not document.name.lower().endswith(ARCHIMATE_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-archimate")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(
+        document, cache, "ArchiMate 架构模型", _archimate_lines(document)
+    )
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -36225,6 +36470,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_cmmn(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(ARCHIMATE_SUFFIXES):
+            # ADR-982：ArchiMate 架
+            # 构模型元素与关系抽成单
+            # 个文本进文本组（占原文
+            # 件在队列中的位置）；不
+            # 存在的无从展开、不按后
+            # 缀照收（同 CMMN）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_archimate(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
