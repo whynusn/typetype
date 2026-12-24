@@ -1432,6 +1432,19 @@ SIF_SUFFIXES = (".sif",)
 # 数/端点形不符整份拒绝。只认
 # 专用扩展名 .gw/.lgr。
 LEDA_SUFFIXES = (".gw", ".lgr")
+# Tulip 图后缀（ADR-973）：.tlp 是
+# Tulip 的 S 表达式纯文本图
+# （(tlp "2.0" …) 包裹或裸形，
+# (nodes …)/(edge …) 靠 id 互
+# 指，文字在 string 型
+# property 的 viewLabel 与自定
+# 义字符串属性里）。判定一律
+# name.lower().endswith；没有
+# nodes 段、计数/端点形不符
+# 整份拒绝。只认专用扩展名
+# .tlp（.tlpz/.tlp.gz 压缩形
+# 不在此列）。
+TULIP_SUFFIXES = (".tlp",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2127,6 +2140,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_leda(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(TULIP_SUFFIXES):
+                # ADR-973：夹内 Tulip 图
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_tulip(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -31012,6 +31032,359 @@ def _expand_leda(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "LEDA 图", _leda_lines(document))
 
 
+# ---- Tulip 图展开（ADR-973） ----
+_MAX_TULIP_LINES = 100_000
+_MAX_TULIP_TEXT_CHARS = 16_000_000
+_MAX_TULIP_TOKENS = 2_000_000
+_MAX_TULIP_DEPTH = 32
+
+
+def _tlp_forms(text: str) -> list | None:
+    """TLP 文本 → S 表达式表（形不符回 None）。
+
+    记号只有括号、双引号字符串
+    （反斜杠转义）与裸原子；分号
+    到行尾是注释。迭代栈解析、
+    深度与记号数封顶，括号不配
+    平/字符串未闭合整份拒绝。原
+    子记 ("atom", 值)、字符串记
+    ("str", 值)，表是 list。
+    """
+    forms: list = []
+    stack: list[list] = [forms]
+    index = 0
+    tokens = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char in " \t\r\n":
+            index += 1
+            continue
+        if char == ";":
+            while index < length and text[index] != "\n":
+                index += 1
+            continue
+        tokens += 1
+        if tokens > _MAX_TULIP_TOKENS:
+            return None
+        if char == "(":
+            if len(stack) > _MAX_TULIP_DEPTH:
+                return None
+            child: list = []
+            stack[-1].append(child)
+            stack.append(child)
+            index += 1
+            continue
+        if char == ")":
+            if len(stack) == 1:
+                return None
+            stack.pop()
+            index += 1
+            continue
+        if char == '"':
+            index += 1
+            parts: list[str] = []
+            closed = False
+            while index < length:
+                current = text[index]
+                if current == '"':
+                    closed = True
+                    index += 1
+                    break
+                if current == "\\" and index + 1 < length:
+                    escaped = text[index + 1]
+                    parts.append(
+                        {"n": "\n", "t": "\t", "r": "\r"}.get(escaped, escaped)
+                    )
+                    index += 2
+                    continue
+                parts.append(current)
+                index += 1
+            if not closed:
+                return None
+            stack[-1].append(("str", "".join(parts)))
+            continue
+        start = index
+        while index < length and text[index] not in ' \t\r\n()";':
+            index += 1
+        stack[-1].append(("atom", text[start:index]))
+    if len(stack) != 1:
+        return None
+    return forms
+
+
+def _tlp_head(form: object) -> str:
+    """表的头原子小写（不是表/头非原子回空）。"""
+    if isinstance(form, list) and form:
+        head = form[0]
+        if isinstance(head, tuple) and head[0] == "atom":
+            return head[1].lower()
+    return ""
+
+
+def _tlp_int(token: object) -> int | None:
+    """原子 → 非负整数 id（形不符回 None）。"""
+    if isinstance(token, tuple) and token[0] == "atom":
+        value = token[1]
+        if value.isdigit():
+            return int(value)
+    return None
+
+
+def _tlp_string(token: object) -> str | None:
+    """字符串记号 → 清洗文字（形不符回 None）。"""
+    if isinstance(token, tuple) and token[0] == "str":
+        return _docbook_clean(token[1])
+    return None
+
+
+def _tulip_lines(document: Path) -> list[str]:
+    """一份 Tulip 图 → 说明/节点/边行（坏文件回空）。
+
+    .tlp 是 Tulip 的 S 表达式纯
+    文本图：(tlp "2.0" …) 包裹或
+    裸形，(nodes id…) 与
+    (edge id 源 目标) 靠 id 互
+    指，(nb_nodes n)/(nb_edges
+    n) 是计数声明，文字在
+    (property 0 string "名"
+    (default "节点缺省" "边缺
+    省") (node id "值") (edge
+    id "值")) 里——viewLabel 是
+    节点/边标签，其余自定义字符
+    串属性作「题：值」随节点/
+    边，view* 绘图属性（字体/纹
+    理路径等）除 viewLabel 外不
+    进正文；(comments "…") 说明
+    与 (cluster id "名" …) 子图
+    名居首，子图内的子集/属性不
+    重复抽。节点标签逐行出（同
+    文不去重，同 LEDA 节点表），
+    边按有向拼箭头行（Tulip 边
+    有源/目标方向，边标签缀后；
+    端点无标签时只出边标签）。
+    括号不配平、计数不符、端点
+    或属性 id 越界、重复 id 形
+    不符整份拒绝，不按后缀猜。
+    编码走本地文本单点（BOM/
+    UTF-8/GB18030）；文件封顶
+    64MiB，行/字数封顶同
+    LEDA。没有节点文字不认。
+    """
+    try:
+        text = decode_local_text(read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return []
+    forms = _tlp_forms(text)
+    if not forms:
+        return []
+    if len(forms) == 1 and _tlp_head(forms[0]) == "tlp":
+        forms = [form for form in forms[0][1:] if isinstance(form, list)]
+    notes: list[str] = []
+    clusters: list[str] = []
+    nodes: list[int] = []
+    node_ids: set[int] = set()
+    edges: list[tuple[int, int, int]] = []
+    edge_ids: set[int] = set()
+    declared_nodes: int | None = None
+    declared_edges: int | None = None
+    # string 属性：(名, 节点缺省, 边缺省, {节点 id: 值}, {边 id: 值})
+    properties: list[tuple[str, str, str, dict[int, str], dict[int, str]]] = []
+    property_names: set[str] = set()
+
+    def collect_clusters(form: list) -> bool:
+        name = _tlp_string(form[2]) if len(form) >= 3 else None
+        if len(form) < 3 or _tlp_int(form[1]) is None or name is None:
+            return False
+        if name:
+            clusters.append(name)
+        for child in form[3:]:
+            if _tlp_head(child) == "cluster" and not collect_clusters(child):
+                return False
+        return True
+
+    for form in forms:
+        head = _tlp_head(form)
+        if head == "comments":
+            note = _tlp_string(form[1]) if len(form) == 2 else None
+            if note is None:
+                return []
+            if note:
+                notes.append(note)
+        elif head == "cluster":
+            if not collect_clusters(form):
+                return []
+        elif head in ("nb_nodes", "nb_edges"):
+            count = _tlp_int(form[1]) if len(form) == 2 else None
+            if count is None:
+                return []
+            if head == "nb_nodes":
+                declared_nodes = count
+            else:
+                declared_edges = count
+        elif head == "nodes":
+            for token in form[1:]:
+                node_id = _tlp_int(token)
+                if node_id is None or node_id in node_ids:
+                    return []
+                node_ids.add(node_id)
+                nodes.append(node_id)
+        elif head == "edge":
+            values = [_tlp_int(token) for token in form[1:]]
+            if len(values) != 3 or None in values:
+                return []
+            edge_id, source, target = values
+            if edge_id in edge_ids:
+                return []
+            edge_ids.add(edge_id)
+            edges.append((edge_id, source, target))
+        elif head == "property":
+            if len(form) < 4 or _tlp_int(form[1]) is None:
+                return []
+            type_token, name_token = form[2], form[3]
+            if not (isinstance(type_token, tuple) and type_token[0] == "atom"):
+                return []
+            name = _tlp_string(name_token)
+            if name is None:
+                return []
+            if type_token[1].lower() != "string":
+                continue
+            if name in property_names:
+                return []
+            property_names.add(name)
+            node_default = ""
+            edge_default = ""
+            node_values: dict[int, str] = {}
+            edge_values: dict[int, str] = {}
+            for child in form[4:]:
+                child_head = _tlp_head(child)
+                if child_head == "default" and len(child) == 3:
+                    node_text = _tlp_string(child[1])
+                    edge_text = _tlp_string(child[2])
+                    if node_text is None or edge_text is None:
+                        return []
+                    node_default, edge_default = node_text, edge_text
+                elif child_head in ("node", "edge") and len(child) == 3:
+                    item_id = _tlp_int(child[1])
+                    value = _tlp_string(child[2])
+                    if item_id is None or value is None:
+                        return []
+                    target_map = node_values if child_head == "node" else edge_values
+                    if item_id in target_map:
+                        return []
+                    target_map[item_id] = value
+                else:
+                    return []
+            properties.append(
+                (name, node_default, edge_default, node_values, edge_values)
+            )
+    if not nodes:
+        return []
+    if declared_nodes is not None and declared_nodes != len(nodes):
+        return []
+    if declared_edges is not None and declared_edges != len(edges):
+        return []
+    for _edge_id, source, target in edges:
+        if source not in node_ids or target not in node_ids:
+            return []
+    for _name, _nd, _ed, node_values, edge_values in properties:
+        if not set(node_values) <= node_ids or not set(edge_values) <= edge_ids:
+            return []
+    label_property = next((prop for prop in properties if prop[0] == "viewLabel"), None)
+    extra_properties = [
+        prop
+        for prop in properties
+        if prop[0] != "viewLabel" and not prop[0].lower().startswith("view")
+    ]
+
+    def node_label(node_id: int) -> str:
+        if label_property is None:
+            return ""
+        return label_property[3].get(node_id, label_property[1])
+
+    def edge_label(edge_id: int) -> str:
+        if label_property is None:
+            return ""
+        return label_property[4].get(edge_id, label_property[2])
+
+    def node_extras(node_id: int) -> list[str]:
+        return [
+            f"{name}：{value}"
+            for name, node_default, _ed, node_values, _ev in extra_properties
+            if (value := node_values.get(node_id, node_default))
+        ]
+
+    def edge_extras(edge_id: int) -> list[str]:
+        return [
+            f"{name}：{value}"
+            for name, _nd, edge_default, _nv, edge_values in extra_properties
+            if (value := edge_values.get(edge_id, edge_default))
+        ]
+
+    if not any(node_label(node_id) or node_extras(node_id) for node_id in nodes):
+        return []
+    lines: list[str] = []
+    total = 0
+
+    def add(line: str) -> bool:
+        nonlocal total
+        if not line:
+            return True
+        if len(lines) >= _MAX_TULIP_LINES or total + len(line) > _MAX_TULIP_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        return True
+
+    for line in notes + clusters:
+        if not add(line):
+            return lines
+    for node_id in nodes:
+        if not add(node_label(node_id)):
+            return lines
+        for extra in node_extras(node_id):
+            if not add(extra):
+                return lines
+    for edge_id, source, target in edges:
+        label = edge_label(edge_id)
+        source_label = node_label(source)
+        target_label = node_label(target)
+        if source_label and target_label:
+            relation = f"{source_label} → {target_label}"
+            if label:
+                relation = f"{relation}：{label}"
+            if not add(relation):
+                return lines
+        elif label and not add(label):
+            return lines
+        for extra in edge_extras(edge_id):
+            if not add(extra):
+                return lines
+    return lines
+
+
+def _expand_tulip(document: Path) -> list[tuple[str, str]]:
+    """展开 Tulip 图 → [(text, URL)]。
+
+    与 LEDA 同缓存口径
+    （ADR-973）：说明与节点/边
+    抽成单个纯文本 .txt 进
+    typetype-import-tulip 缓
+    存；坏文件/没有节点文字回
+    []，调用方按空包承接。只读
+    本地文件。
+    """
+    if not document.name.lower().endswith(TULIP_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-tulip")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Tulip 图", _tulip_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -31978,6 +32351,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_leda(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(TULIP_SUFFIXES):
+            # ADR-973：Tulip 图节点与
+            # 边抽成单个文本进文本组
+            # （占原文件在队列中的位
+            # 置）；不存在的无从展开、
+            # 不按后缀照收（同 LEDA）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_tulip(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
