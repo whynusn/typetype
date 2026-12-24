@@ -1656,6 +1656,15 @@ GRAPHQL_SUFFIXES = (".graphql", ".gql")
 # 可抽文字整份拒绝。只认
 # 专用扩展名 .proto。
 PROTO_SUFFIXES = (".proto",)
+# Thrift 后缀（ADR-993）：
+# .thrift 是 Apache Thrift
+# 接口定义形（struct/enum/
+# service）。判定一律
+# name.lower().endswith；
+# 句法损坏、没有定义、没有
+# 可抽文字整份拒绝。只认
+# 专用扩展名 .thrift。
+THRIFT_SUFFIXES = (".thrift",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2506,6 +2515,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 展开，抽出的正文占
                 # 原文件位置。
                 for member_kind, member_url in _expand_proto(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(THRIFT_SUFFIXES):
+                # ADR-993：夹内
+                # Thrift 同顶层口径展
+                # 开，抽出的正文占原
+                # 文件位置。
+                for member_kind, member_url in _expand_thrift(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -39910,6 +39927,488 @@ def _expand_proto(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Protobuf", _proto_lines(document))
 
 
+# ---- Thrift 展开（ADR-993） ----
+_MAX_THRIFT_LINES = 100_000
+_MAX_THRIFT_TEXT_CHARS = 16_000_000
+_THRIFT_REQUIREDNESS = {"required": "必填", "optional": "可选"}
+_THRIFT_STRUCT_KINDS = {
+    "struct": "结构体",
+    "union": "联合体",
+    "exception": "异常",
+}
+
+
+def _thrift_tokens(text: str) -> list[tuple[str, str]] | None:
+    """Thrift 文本 → 有界词元列（坏形回 None 整份拒绝）。
+
+    词元口径同 Protobuf，另认 # 行注释与 :/* 标点
+    （字段编号与 namespace *）。未闭合字符串/块注释、
+    非法字符整份拒绝；词元封顶 100 万防病态输入。
+    """
+    tokens: list[tuple[str, str]] = []
+    i, n = 0, len(text)
+    escapes = {
+        "n": "\n",
+        "t": "\t",
+        "r": "\r",
+        "\\": "\\",
+        "'": "'",
+        '"': '"',
+    }
+    while i < n:
+        ch = text[i]
+        if ch.isspace() or ch == "\ufeff":
+            i += 1
+            continue
+        if text.startswith("//", i) or ch == "#":
+            end = text.find("\n", i)
+            if end < 0:
+                end = n
+            start = i + 2 if text.startswith("//", i) else i + 1
+            tokens.append(("comment", text[start:end].strip()))
+            i = end
+            continue
+        if text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            if end < 0:
+                return None
+            body = text[i + 2 : end]
+            cleaned = []
+            for raw in body.splitlines():
+                cleaned.append(raw.strip().lstrip("*").strip())
+            tokens.append(("comment", "\n".join(cleaned).strip()))
+            i = end + 2
+            continue
+        if ch in "\"'":
+            quote = ch
+            i += 1
+            buf: list[str] = []
+            closed = False
+            while i < n:
+                cur = text[i]
+                if cur == quote:
+                    closed = True
+                    i += 1
+                    break
+                if cur == "\n":
+                    return None
+                if cur == "\\":
+                    i += 1
+                    if i >= n:
+                        return None
+                    esc = text[i]
+                    if esc in escapes:
+                        buf.append(escapes[esc])
+                        i += 1
+                    elif esc == "u":
+                        digits = text[i + 1 : i + 5]
+                        if len(digits) != 4 or any(
+                            c not in "0123456789abcdefABCDEF" for c in digits
+                        ):
+                            return None
+                        buf.append(chr(int(digits, 16)))
+                        i += 5
+                    else:
+                        buf.append(esc)
+                        i += 1
+                    continue
+                buf.append(cur)
+                i += 1
+            if not closed:
+                return None
+            tokens.append(("string", "".join(buf)))
+            continue
+        if ch.isalpha() or ch == "_":
+            j = i + 1
+            while j < n and (text[j].isalnum() or text[j] == "_"):
+                j += 1
+            tokens.append(("name", text[i:j]))
+            i = j
+            continue
+        if ch.isdigit() or (ch == "." and i + 1 < n and text[i + 1].isdigit()):
+            j = i
+            while j < n and (text[j].isalnum() or text[j] in "._+-"):
+                if text[j] in "+-" and text[j - 1] not in "eE":
+                    break
+                j += 1
+            tokens.append(("number", text[i:j]))
+            i = j
+            continue
+        if ch in "{}()[]<>=;,.+-/:*":
+            tokens.append((ch, ch))
+            i += 1
+            continue
+        return None
+    if len(tokens) > 1_000_000:
+        return None
+    return tokens
+
+
+def _thrift_lines(document: Path) -> list[str]:
+    """一份 Thrift 文档 → 结构体与字段行（坏文件回空）。
+
+    .thrift 是 Apache Thrift 接口定义形：include/
+    namespace 与 typedef/const/enum/struct/union/
+    exception/service 定义混排，字段带编号与必填/
+    可选，注释（//、#、/* */）写在定义与字段之前。
+    抽取口径：注释正文逐行出，结构体/枚举/服务作
+    段头，字段逐行出「字段名 类型 编号」，方法出
+    「方法 名称 参数 返回 类型」。编码走
+    decode_local_text 本地文本单点；文件封顶
+    64MiB，行/字数封顶同 Protobuf。句法损坏、没有
+    定义、没有可抽文字整份拒绝。
+    """
+    try:
+        text = decode_local_text(read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return []
+    tokens = _thrift_tokens(text)
+    if not tokens:
+        return []
+
+    class Bad(Exception):
+        pass
+
+    lines: list[str] = []
+    state = {"pos": 0, "total": 0, "definitions": 0}
+
+    def add(line: str) -> None:
+        line = " ".join(line.split())
+        if not line:
+            return
+        if len(lines) >= _MAX_THRIFT_LINES:
+            return
+        if state["total"] + len(line) > _MAX_THRIFT_TEXT_CHARS:
+            return
+        state["total"] += len(line)
+        lines.append(line)
+
+    def peek() -> tuple[str, str] | None:
+        pos = state["pos"]
+        return tokens[pos] if pos < len(tokens) else None
+
+    def take() -> tuple[str, str]:
+        tok = peek()
+        if tok is None:
+            raise Bad
+        state["pos"] += 1
+        return tok
+
+    def expect(kind: str) -> str:
+        tok = take()
+        if tok[0] != kind:
+            raise Bad
+        return tok[1]
+
+    def accept(kind: str, value: str | None = None) -> bool:
+        tok = peek()
+        if tok is not None and tok[0] == kind and (value is None or tok[1] == value):
+            state["pos"] += 1
+            return True
+        return False
+
+    def emit_comments() -> None:
+        while True:
+            tok = peek()
+            if tok is None or tok[0] != "comment":
+                return
+            state["pos"] += 1
+            for raw in tok[1].splitlines():
+                add(raw)
+
+    def qualified_name() -> str:
+        parts = [expect("name")]
+        while accept("."):
+            parts.append(expect("name"))
+        return ".".join(parts)
+
+    def separator() -> None:
+        accept(";") or accept(",")
+
+    def annotations() -> list[str]:
+        values: list[str] = []
+        if not accept("("):
+            return values
+        while not accept(")"):
+            qualified_name()
+            if accept("="):
+                values.append(expect("string"))
+            separator()
+        return values
+
+    def type_name(depth: int = 0) -> str:
+        if depth > 32:
+            raise Bad
+        tok = peek()
+        if (
+            tok is not None
+            and tok[0] == "name"
+            and tok[1]
+            in (
+                "list",
+                "set",
+                "map",
+            )
+        ):
+            kind = take()[1]
+            expect("<")
+            first = type_name(depth + 1)
+            if kind == "map":
+                expect(",")
+                second = type_name(depth + 1)
+                rendered = f"map<{first}, {second}>"
+            else:
+                rendered = f"{kind}<{first}>"
+            expect(">")
+            annotations()
+            return rendered
+        return qualified_name()
+
+    def value(depth: int = 0) -> str:
+        if depth > 32:
+            raise Bad
+        tok = peek()
+        if tok is None:
+            raise Bad
+        if tok[0] == "string":
+            return take()[1]
+        if tok[0] in "+-":
+            sign = take()[0]
+            inner = value(depth + 1)
+            return inner if sign == "+" else f"-{inner}"
+        if tok[0] == "number":
+            return take()[1]
+        if tok[0] == "name":
+            return qualified_name()
+        if tok[0] == "[":
+            take()
+            items = []
+            while not accept("]"):
+                items.append(value(depth + 1))
+                separator()
+            return "、".join(items)
+        if tok[0] == "{":
+            take()
+            items = []
+            while not accept("}"):
+                key = value(depth + 1)
+                expect(":")
+                items.append(f"{key} {value(depth + 1)}")
+                separator()
+            return "、".join(items)
+        raise Bad
+
+    def field() -> str:
+        number = expect("number")
+        expect(":")
+        requiredness = ""
+        tok = peek()
+        if tok is not None and tok[0] == "name" and tok[1] in _THRIFT_REQUIREDNESS:
+            requiredness = _THRIFT_REQUIREDNESS[take()[1]] + " "
+        # xsd_optional/xsd_nillable 是旧式标记，不进正文
+        tok = peek()
+        if (
+            tok is not None
+            and tok[0] == "name"
+            and tok[1]
+            in (
+                "xsd_optional",
+                "xsd_nillable",
+            )
+        ):
+            take()
+        kind = type_name()
+        name = expect("name")
+        rendered = f"{name} {requiredness}{kind} {number}"
+        if accept("="):
+            rendered += f" 默认 {value()}"
+        notes = annotations()
+        if notes:
+            rendered += " " + " ".join(notes)
+        separator()
+        return rendered
+
+    def field_list(closer: str) -> list[str]:
+        rendered = []
+        while True:
+            emit_comments()
+            if accept(closer):
+                return rendered
+            if peek() is None:
+                raise Bad
+            rendered.append(field())
+
+    def parse_struct(kind_word: str) -> None:
+        name = expect("name")
+        notes = annotations()
+        expect("{")
+        add(f"{_THRIFT_STRUCT_KINDS[kind_word]} {name} " + " ".join(notes))
+        while True:
+            emit_comments()
+            if accept("}"):
+                break
+            tok = peek()
+            if tok is not None and tok == ("name", "xsd_attrs"):
+                take()
+                expect("{")
+                for rendered in field_list("}"):
+                    add(rendered)
+                continue
+            if tok is None:
+                raise Bad
+            add(field())
+        notes = annotations()
+        if notes:
+            add(" ".join(notes))
+        separator()
+
+    def parse_enum() -> None:
+        name = expect("name")
+        notes = annotations()
+        expect("{")
+        add(f"枚举 {name} " + " ".join(notes))
+        next_value = 0
+        while True:
+            emit_comments()
+            if accept("}"):
+                break
+            member = expect("name")
+            if accept("="):
+                sign = -1 if accept("-") else 1
+                accept("+")
+                next_value = sign * int(expect("number"), 0)
+            notes = annotations()
+            add(f"{member} {next_value} " + " ".join(notes))
+            next_value += 1
+            separator()
+        annotations()
+        separator()
+
+    def parse_service() -> None:
+        name = expect("name")
+        header = f"服务 {name}"
+        if accept("name", "extends"):
+            header += f" 继承 {qualified_name()}"
+        notes = annotations()
+        expect("{")
+        add(header + " " + " ".join(notes))
+        while True:
+            emit_comments()
+            if accept("}"):
+                break
+            oneway = accept("name", "oneway")
+            return_type = type_name()
+            method = expect("name")
+            expect("(")
+            args = field_list(")")
+            rendered = f"{'单向方法' if oneway else '方法'} {method}"
+            if args:
+                rendered += " " + "、".join(args)
+            rendered += f" 返回 {return_type}"
+            if accept("name", "throws"):
+                expect("(")
+                thrown = field_list(")")
+                if thrown:
+                    rendered += " 抛出 " + "、".join(thrown)
+            notes = annotations()
+            if notes:
+                rendered += " " + " ".join(notes)
+            add(rendered)
+            separator()
+        annotations()
+        separator()
+
+    try:
+        while True:
+            emit_comments()
+            tok = peek()
+            if tok is None:
+                break
+            if tok[0] != "name":
+                raise Bad
+            word = take()[1]
+            if word in ("include", "cpp_include"):
+                path = expect("string")
+                label = "包含" if word == "include" else "C++ 包含"
+                add(f"{label} {path}")
+                separator()
+            elif word == "namespace":
+                if accept("*"):
+                    scope = ""
+                else:
+                    scope = expect("name") + " "
+                add(f"命名空间 {scope}{qualified_name()}")
+                separator()
+            elif word == "typedef":
+                kind = type_name()
+                name = expect("name")
+                notes = annotations()
+                add(f"类型别名 {name} {kind} " + " ".join(notes))
+                state["definitions"] += 1
+                separator()
+            elif word == "const":
+                kind = type_name()
+                name = expect("name")
+                expect("=")
+                rendered = value()
+                notes = annotations()
+                add(f"常量 {name} {kind} {rendered} " + " ".join(notes))
+                state["definitions"] += 1
+                separator()
+            elif word == "enum":
+                parse_enum()
+                state["definitions"] += 1
+            elif word == "senum":
+                name = expect("name")
+                expect("{")
+                add(f"字符串枚举 {name}")
+                while True:
+                    emit_comments()
+                    if accept("}"):
+                        break
+                    add(expect("string"))
+                    separator()
+                annotations()
+                separator()
+                state["definitions"] += 1
+            elif word in _THRIFT_STRUCT_KINDS:
+                parse_struct(word)
+                state["definitions"] += 1
+            elif word == "service":
+                parse_service()
+                state["definitions"] += 1
+            else:
+                raise Bad
+    except (Bad, ValueError):
+        return []
+    if not state["definitions"] or not lines:
+        return []
+    return lines
+
+
+def _expand_thrift(document: Path) -> list[tuple[str, str]]:
+    """展开 Thrift → [(text, URL)]。
+
+    与 Protobuf 同缓存口径
+    （ADR-993）：结构体与字段
+    抽成单个纯文本 .txt 进
+    typetype-import-thrift
+    缓存；坏文件/没有可抽文
+    字回 []，调用方按空包承
+    接。只读本地文件。行/字
+    数封顶同 Protobuf。
+    """
+    if not document.name.lower().endswith(THRIFT_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-thrift")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Thrift", _thrift_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -41118,6 +41617,19 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_proto(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(THRIFT_SUFFIXES):
+            # ADR-993：Thrift 结
+            # 构体与字段抽成单个文
+            # 本进文本组（占原文件
+            # 在队列中的位置）；不
+            # 存在的无从展开、不按
+            # 后缀照收（同
+            # Protobuf）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_thrift(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
