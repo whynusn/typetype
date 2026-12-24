@@ -1571,6 +1571,15 @@ XMI_SUFFIXES = (".xmi", ".uml")
 # 整份拒绝。只认专用扩展
 # 名 .ecore。
 ECORE_SUFFIXES = (".ecore",)
+# OWL 本体后缀（ADR-985）：
+# .owl 是 W3C OWL 本体形
+# （RDF/XML 根 rdf:RDF 或
+# OWL/XML 根 Ontology，
+# 实体以 IRI 互指）。判定
+# 一律 name.lower().endswith；根形不符、没
+# 有可抽文字整份拒绝。只认
+# 专用扩展名 .owl。
+OWL_SUFFIXES = (".owl",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2357,6 +2366,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 径展开，抽出的正文占
                 # 原文件位置。
                 for member_kind, member_url in _expand_ecore(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(OWL_SUFFIXES):
+                # ADR-985：夹内 OWL 本
+                # 体同顶层口径展开，抽出
+                # 的正文占原文件位置。
+                for member_kind, member_url in _expand_owl(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -35989,6 +36005,445 @@ def _expand_ecore(document: Path) -> list[tuple[str, str]]:
     )
 
 
+# ---- OWL 本体展开（ADR-985） ----
+_MAX_OWL_LINES = 100_000
+_MAX_OWL_TEXT_CHARS = 16_000_000
+
+_OWL_ENTITY_TAGS = {
+    "class",
+    "objectproperty",
+    "datatypeproperty",
+    "annotationproperty",
+    "namedindividual",
+    "ontology",
+    "property",
+    "datatype",
+    "functionalproperty",
+    "inversefunctionalproperty",
+    "transitiveproperty",
+    "symmetricproperty",
+    "asymmetricproperty",
+    "reflexiveproperty",
+    "irreflexiveproperty",
+}
+
+_OWL_RESTRICTION_WORDS = {
+    "somevaluesfrom": "存在",
+    "allvaluesfrom": "任意",
+    "hasvalue": "取值",
+    "hasself": "自指",
+    "cardinality": "基数",
+    "mincardinality": "至少",
+    "maxcardinality": "至多",
+    "qualifiedcardinality": "基数",
+    "minqualifiedcardinality": "至少",
+    "maxqualifiedcardinality": "至多",
+}
+
+
+def _owl_iri_name(ref: str) -> str:
+    """IRI/片段引用 → 本地名（#名、路径末段、百分号解码）。"""
+    ref = ref.strip().strip("<>")
+    if not ref:
+        return ""
+    if "#" in ref:
+        ref = ref.rsplit("#", 1)[-1]
+    else:
+        ref = ref.rstrip("/").rsplit("/", 1)[-1]
+    if ":" in ref and "://" not in ref:
+        ref = ref.rsplit(":", 1)[-1]
+    try:
+        from urllib.parse import unquote
+
+        ref = unquote(ref)
+    except ValueError:
+        pass
+    return _docbook_clean(ref)
+
+
+def _owl_lines(document: Path) -> list[str]:
+    """一份 OWL 本体 → 实体与关系行（坏文件回空）。
+
+    .owl 是 W3C OWL 本体的
+    常用扩展名，两种 XML 形
+    并存：RDF/XML（根
+    rdf:RDF，owl:Class 等
+    实体以 rdf:about 命名，
+    rdfs:label/comment 是
+    注解，subClassOf/domain/
+    range 等子元素指关系，
+    owl:Restriction 嵌在
+    subClassOf 里）与
+    OWL/XML（根 Ontology，
+    Declaration 声明实体、
+    SubClassOf 等公理元素以
+    IRI/abbreviatedIRI 互指，
+    AnnotationAssertion 带
+    Literal 注解）。实体名、
+    标签/注释、父类/父属性
+    箭头行、定义域/值域、
+    等价/不交/逆属性、限制
+    与个体断言逐行出；导入
+    只出被导入名不联网拉取；
+    前缀声明、版本 IRI 等
+    机器字段不进正文。文件
+    封顶 64MiB、带 ENTITY
+    拒绝（同大纲口径）；行/
+    字数封顶同 Ecore。根不
+    是 RDF/Ontology、没有
+    实体、没有可抽文字整份
+    拒绝。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None:
+        return []
+    root_tag = _local_tag(root.tag).lower()
+    if root_tag not in {"rdf", "ontology"}:
+        return []
+
+    lines: list[str] = []
+    total = 0
+    has_body = False
+
+    def add(line: str) -> bool:
+        nonlocal total, has_body
+        if not line:
+            return True
+        if len(lines) >= _MAX_OWL_LINES or total + len(line) > _MAX_OWL_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        has_body = True
+        return True
+
+    def add_block(raw: str) -> bool:
+        for piece in raw.splitlines():
+            if not add(_docbook_clean(piece)):
+                return False
+        return True
+
+    def attr(element: ElementTree.Element, *names: str) -> str:
+        for name in names:
+            value = _xmi_attr(element, name)
+            if value:
+                return value
+        return ""
+
+    def element_name(element: ElementTree.Element) -> str:
+        return _owl_iri_name(
+            attr(element, "about", "ID", "resource", "IRI", "abbreviatedIRI")
+            or (element.text or "")
+        )
+
+    def target_name(element: ElementTree.Element) -> str:
+        """关系子元素 → 目标名（resource 属性或嵌套实体/集合）。"""
+        name = _owl_iri_name(attr(element, "resource", "about", "ID"))
+        if name:
+            return name
+        names: list[str] = []
+        for child in element:
+            child_tag = _local_tag(child.tag).lower()
+            if child_tag == "restriction":
+                piece = restriction_text(child)
+            elif child_tag in {"unionof", "intersectionof", "oneof"}:
+                piece = collection_text(child)
+            else:
+                piece = element_name(child)
+                if not piece and len(child):
+                    piece = target_name(child)
+            if piece:
+                names.append(piece)
+        return "、".join(names)
+
+    def collection_text(element: ElementTree.Element) -> str:
+        names = []
+        for child in element.iter():
+            if child is element:
+                continue
+            name = _owl_iri_name(attr(child, "about", "resource", "ID"))
+            if name and name not in names:
+                names.append(name)
+        return "、".join(names)
+
+    def restriction_text(element: ElementTree.Element) -> str:
+        prop = ""
+        pieces: list[str] = []
+        for child in element:
+            tag = _local_tag(child.tag).lower()
+            if tag in {"onproperty", "onproperties"}:
+                prop = target_name(child)
+            elif tag in _OWL_RESTRICTION_WORDS:
+                target = target_name(child) or _docbook_clean("".join(child.itertext()))
+                word = _OWL_RESTRICTION_WORDS[tag]
+                pieces.append(f"{word} {target}" if target else word)
+            elif tag in {"onclass", "ondatarange"}:
+                target = target_name(child)
+                if target:
+                    pieces.append(target)
+        if prop and pieces:
+            return f"{prop}（{'，'.join(pieces)}）"
+        return prop or "，".join(pieces)
+
+    if root_tag == "rdf":
+        entities = 0
+        for entity in root:
+            tag = _local_tag(entity.tag).lower()
+            name = element_name(entity)
+            label = ""
+            comments: list[str] = []
+            relations: list[str] = []
+            for child in entity:
+                child_tag = _local_tag(child.tag).lower()
+                if child_tag == "label":
+                    label = _docbook_clean("".join(child.itertext()))
+                elif child_tag == "comment":
+                    comments.append("".join(child.itertext()))
+                elif child_tag in {"subclassof", "subpropertyof"}:
+                    for sub in child:
+                        if _local_tag(sub.tag).lower() == "restriction":
+                            piece = restriction_text(sub)
+                            if name and piece:
+                                relations.append(f"{name} → {piece}")
+                    target = target_name(child)
+                    if (
+                        name
+                        and target
+                        and not any(
+                            _local_tag(sub.tag).lower() == "restriction"
+                            for sub in child
+                        )
+                    ):
+                        relations.append(f"{name} → {target}")
+                elif child_tag in {"equivalentclass", "equivalentproperty"}:
+                    target = target_name(child)
+                    if name and target:
+                        relations.append(f"{name} = {target}")
+                elif child_tag in {"disjointwith", "propertydisjointwith"}:
+                    target = target_name(child)
+                    if name and target:
+                        relations.append(f"{name} ≠ {target}")
+                elif child_tag == "inverseof":
+                    target = target_name(child)
+                    if name and target:
+                        relations.append(f"{name} ↔ {target}")
+                elif child_tag == "domain":
+                    target = target_name(child)
+                    if name and target:
+                        relations.append(f"{name} 定义域 {target}")
+                elif child_tag == "range":
+                    target = target_name(child)
+                    if name and target:
+                        relations.append(f"{name} 值域 {target}")
+                elif child_tag == "type":
+                    target = target_name(child)
+                    if name and target:
+                        relations.append(f"{name} → {target}")
+                elif child_tag == "imports":
+                    target = target_name(child)
+                    if target:
+                        relations.append(f"导入 {target}")
+                elif child_tag in {"unionof", "intersectionof", "oneof"}:
+                    target = collection_text(child)
+                    if name and target:
+                        relations.append(f"{name} = {target}")
+                elif child_tag in {"deprecated", "versioninfo", "priorversion"}:
+                    continue
+                elif name:
+                    target = target_name(child)
+                    literal = _docbook_clean("".join(child.itertext()))
+                    prop = _local_tag(child.tag)
+                    if target:
+                        relations.append(f"{name} {prop} {target}")
+                    elif literal:
+                        relations.append(f"{name} {prop} {literal}")
+            is_entity = tag in _OWL_ENTITY_TAGS or bool(name)
+            if not is_entity and not label:
+                continue
+            entities += 1
+            display = name or label
+            if tag not in _OWL_ENTITY_TAGS and tag != "description" and name:
+                if not add(name):
+                    return lines if has_body else []
+                if not add(f"{name} → {_local_tag(entity.tag)}"):
+                    return lines if has_body else []
+            elif display:
+                if not add(display):
+                    return lines if has_body else []
+            if label and label != display:
+                if not add(label):
+                    return lines if has_body else []
+            for comment in comments:
+                if not add_block(comment):
+                    return lines if has_body else []
+            for relation in relations:
+                if not add(relation):
+                    return lines if has_body else []
+        return lines if has_body and entities else []
+
+    # OWL/XML 形：Declaration 与公理元素。
+    def expr_name(element: ElementTree.Element) -> str:
+        tag = _local_tag(element.tag).lower()
+        if tag in {
+            "objectsomevaluesfrom",
+            "objectallvaluesfrom",
+            "objecthasvalue",
+            "objecthasself",
+            "objectexactcardinality",
+            "objectmincardinality",
+            "objectmaxcardinality",
+            "datasomevaluesfrom",
+            "dataallvaluesfrom",
+            "datahasvalue",
+            "dataexactcardinality",
+            "datamincardinality",
+            "datamaxcardinality",
+        }:
+            word = "存在"
+            if "allvalues" in tag:
+                word = "任意"
+            elif "hasvalue" in tag:
+                word = "取值"
+            elif "hasself" in tag:
+                word = "自指"
+            elif "exactcardinality" in tag:
+                word = "基数"
+            elif "mincardinality" in tag:
+                word = "至少"
+            elif "maxcardinality" in tag:
+                word = "至多"
+            parts = [expr_name(child) for child in element]
+            parts = [part for part in parts if part]
+            cardinality = attr(element, "cardinality")
+            if cardinality:
+                parts.append(cardinality)
+            if parts:
+                return f"{parts[0]}（{word} {'，'.join(parts[1:])}）".replace(
+                    " ）", "）"
+                )
+            return ""
+        if tag in {"objectintersectionof", "objectunionof", "objectoneof"}:
+            names = [expr_name(child) for child in element]
+            return "、".join(name for name in names if name)
+        if tag == "objectcomplementof":
+            names = [expr_name(child) for child in element]
+            inner = "、".join(name for name in names if name)
+            return f"非 {inner}" if inner else ""
+        name = _owl_iri_name(attr(element, "IRI", "abbreviatedIRI"))
+        if name:
+            return name
+        if tag in {"iri", "abbreviatediri"}:
+            return _owl_iri_name(element.text or "")
+        if tag == "literal":
+            return _docbook_clean("".join(element.itertext()))
+        return ""
+
+    entities = 0
+    for axiom in root:
+        tag = _local_tag(axiom.tag).lower()
+        if tag == "prefix":
+            continue
+        if tag == "import":
+            target = _owl_iri_name(axiom.text or "")
+            if target and not add(f"导入 {target}"):
+                break
+            continue
+        if tag == "annotation":
+            for child in axiom:
+                if _local_tag(child.tag).lower() == "literal":
+                    if not add_block("".join(child.itertext())):
+                        break
+            continue
+        if tag == "declaration":
+            for child in axiom:
+                name = expr_name(child)
+                if name:
+                    entities += 1
+                    if not add(name):
+                        break
+            continue
+        names = [expr_name(child) for child in axiom]
+        names = [name for name in names if name]
+        if tag in {"subclassof", "subobjectpropertyof", "subdatapropertyof"}:
+            if len(names) >= 2:
+                entities += 1
+                if not add(f"{names[0]} → {names[1]}"):
+                    break
+        elif tag in {
+            "equivalentclasses",
+            "equivalentobjectproperties",
+            "equivalentdataproperties",
+        }:
+            if len(names) >= 2:
+                entities += 1
+                if not add(" = ".join(names)):
+                    break
+        elif tag in {
+            "disjointclasses",
+            "disjointobjectproperties",
+            "disjointdataproperties",
+        }:
+            if len(names) >= 2:
+                entities += 1
+                if not add(" ≠ ".join(names)):
+                    break
+        elif tag == "inverseobjectproperties":
+            if len(names) >= 2:
+                entities += 1
+                if not add(f"{names[0]} ↔ {names[1]}"):
+                    break
+        elif tag in {"objectpropertydomain", "datapropertydomain"}:
+            if len(names) >= 2 and not add(f"{names[0]} 定义域 {names[1]}"):
+                break
+        elif tag in {"objectpropertyrange", "datapropertyrange"}:
+            if len(names) >= 2 and not add(f"{names[0]} 值域 {names[1]}"):
+                break
+        elif tag == "annotationassertion":
+            if len(names) >= 3 and names[2] != names[1]:
+                entities += 1
+                if not add(names[2]):
+                    break
+        elif tag == "classassertion":
+            if len(names) >= 2:
+                entities += 1
+                if not add(f"{names[1]} → {names[0]}"):
+                    break
+        elif tag in {"objectpropertyassertion", "datapropertyassertion"}:
+            if len(names) >= 3:
+                entities += 1
+                if not add(f"{names[1]} {names[0]} {names[2]}"):
+                    break
+        elif tag == "haskey":
+            if len(names) >= 2 and not add(f"{names[0]} 键 {'、'.join(names[1:])}"):
+                break
+    return lines if has_body and entities else []
+
+
+def _expand_owl(document: Path) -> list[tuple[str, str]]:
+    """展开 OWL 本体 → [(text, URL)]。
+
+    与 Ecore 同缓存口径
+    （ADR-985）：实体与关系
+    抽成单个纯文本 .txt 进
+    typetype-import-owl 缓
+    存；坏文件/没有可抽文字
+    回 []，调用方按空包承
+    接。只读本地文件。
+    """
+    if not document.name.lower().endswith(OWL_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-owl")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "OWL 本体", _owl_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -37097,6 +37552,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_ecore(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(OWL_SUFFIXES):
+            # ADR-985：OWL 本体实体
+            # 与关系抽成单个文本进文
+            # 本组（占原文件在队列中
+            # 的位置）；不存在的无从
+            # 展开、不按后缀照收（同
+            # Ecore）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_owl(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

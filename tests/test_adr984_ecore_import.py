@@ -303,7 +303,7 @@ def test_text_dialog_ecore_expands_and_filter_lists_it(tmp_path):
 
     bridge.openTextFileDialog()
 
-    assert "*.xmi *.uml *.ecore *.txt.gz" in (_FakeFileDialog.filters[0])
+    assert "*.xmi *.uml *.ecore *.owl *.txt.gz" in (_FakeFileDialog.filters[0])
     assert [Path(file_url_to_path(u) or u).name for u in previews] == ["order.txt"]
     assert Bridge._dialog_import_paths([str(path)], "font") == []
 

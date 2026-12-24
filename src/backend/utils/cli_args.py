@@ -154,6 +154,7 @@ from .import_expand import (
     ARCHIMATE_SUFFIXES,
     XMI_SUFFIXES,
     ECORE_SUFFIXES,
+    OWL_SUFFIXES,
     NOTEBOOK_SUFFIXES,
     OFD_SUFFIXES,
     OUTLINE_SUFFIXES,
@@ -405,7 +406,8 @@ def usage_text(version: str) -> str:
         "  CMMN 案例模型 .cmmn 抽案例与准则为文本（至多 20 个）、\n"
         "  ArchiMate 架构模型 .archimate 抽元素与关系为文本（至多 20 个）、\n"
         "  UML XMI 模型 .xmi/.uml 抽元素与关系为文本（至多 20 个）、\n"
-        "  EMF Ecore 元模型 .ecore 抽包/类/成员为文本（至多 20 个）\n"
+        "  EMF Ecore 元模型 .ecore 抽包/类/成员为文本（至多 20 个）、\n"
+        "  OWL 本体 .owl 抽实体与关系为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -1795,6 +1797,21 @@ def _open_arg_kind(
                 "文字的元模型读不出文字）"
             )
         return "ecore", None
+    if lowered.endswith(OWL_SUFFIXES):
+        # ADR-985：OWL 本体与
+        # Ecore 同口径预扫分类
+        # 单点，无可抽文字/坏文
+        # 件明说退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"OWL 本体里没有可导入的文本: {_echo(arg)}"
+                "（抽实体与关系，损坏或没有可抽"
+                "文字的本体读不出文字）"
+            )
+        return "owl", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -2048,6 +2065,7 @@ def evaluate_cli_args(
                 "archimate",
                 "xmi",
                 "ecore",
+                "owl",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -2255,6 +2273,8 @@ def evaluate_cli_args(
                 if kind == "xmi"
                 else "EMF Ecore 元模型"
                 if kind == "ecore"
+                else "OWL 本体"
+                if kind == "owl"
                 else _KIND_LABELS[kind]
             )
             return _error(
