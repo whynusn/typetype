@@ -1647,6 +1647,15 @@ SPARQL_SUFFIXES = (".rq", ".sparql")
 # 可抽文字整份拒绝。只认
 # 专用扩展名 .graphql/.gql。
 GRAPHQL_SUFFIXES = (".graphql", ".gql")
+# Protobuf 后缀（ADR-992）：
+# .proto 是 Protocol Buffers
+# 模式定义形（message/enum/
+# service/rpc）。判定一律
+# name.lower().endswith；
+# 句法损坏、没有定义、没有
+# 可抽文字整份拒绝。只认
+# 专用扩展名 .proto。
+PROTO_SUFFIXES = (".proto",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2489,6 +2498,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 展开，抽出的正文占
                 # 原文件位置。
                 for member_kind, member_url in _expand_graphql(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(PROTO_SUFFIXES):
+                # ADR-992：夹内
+                # Protobuf 同顶层口径
+                # 展开，抽出的正文占
+                # 原文件位置。
+                for member_kind, member_url in _expand_proto(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -39300,6 +39317,599 @@ def _expand_graphql(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "GraphQL", _graphql_lines(document))
 
 
+# ---- Protobuf 展开（ADR-992） ----
+_MAX_PROTO_LINES = 100_000
+_MAX_PROTO_TEXT_CHARS = 16_000_000
+_MAX_PROTO_DEPTH = 32
+_PROTO_LABELS = {"optional": "可选", "required": "必填", "repeated": "重复"}
+
+
+def _proto_tokens(text: str) -> list[tuple[str, str]] | None:
+    """Protobuf 文本 → 有界词元列（坏形回 None 整份拒绝）。
+
+    词元 (kind, value)：name 名字（含中文与下划线）、
+    string 字符串正文（转义还原）、number 数字原文、
+    comment 注释正文、其余单字符标点 kind=value。
+    未闭合字符串/块注释、非法字符整份拒绝；词元
+    封顶 100 万防病态输入。
+    """
+    tokens: list[tuple[str, str]] = []
+    i, n = 0, len(text)
+    escapes = {
+        "a": "\a",
+        "b": "\b",
+        "f": "\f",
+        "n": "\n",
+        "r": "\r",
+        "t": "\t",
+        "v": "\v",
+        "\\": "\\",
+        "'": "'",
+        '"': '"',
+    }
+    while i < n:
+        ch = text[i]
+        if ch.isspace() or ch == "\ufeff":
+            i += 1
+            continue
+        if text.startswith("//", i):
+            end = text.find("\n", i)
+            if end < 0:
+                end = n
+            tokens.append(("comment", text[i + 2 : end].strip()))
+            i = end
+            continue
+        if text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            if end < 0:
+                return None
+            body = text[i + 2 : end]
+            cleaned = []
+            for raw in body.splitlines():
+                cleaned.append(raw.strip().lstrip("*").strip())
+            tokens.append(("comment", "\n".join(cleaned).strip()))
+            i = end + 2
+            continue
+        if ch in "\"'":
+            quote = ch
+            i += 1
+            buf: list[str] = []
+            closed = False
+            while i < n:
+                cur = text[i]
+                if cur == quote:
+                    closed = True
+                    i += 1
+                    break
+                if cur == "\n":
+                    return None
+                if cur == "\\":
+                    i += 1
+                    if i >= n:
+                        return None
+                    esc = text[i]
+                    if esc in escapes:
+                        buf.append(escapes[esc])
+                        i += 1
+                    elif esc == "x":
+                        j = i + 1
+                        while (
+                            j < n and j < i + 3 and text[j] in "0123456789abcdefABCDEF"
+                        ):
+                            j += 1
+                        if j == i + 1:
+                            return None
+                        buf.append(chr(int(text[i + 1 : j], 16)))
+                        i = j
+                    elif esc == "u":
+                        digits = text[i + 1 : i + 5]
+                        if len(digits) != 4 or any(
+                            c not in "0123456789abcdefABCDEF" for c in digits
+                        ):
+                            return None
+                        buf.append(chr(int(digits, 16)))
+                        i += 5
+                    elif esc in "01234567":
+                        j = i
+                        while j < n and j < i + 3 and text[j] in "01234567":
+                            j += 1
+                        buf.append(chr(int(text[i:j], 8) & 0xFF))
+                        i = j
+                    else:
+                        return None
+                    continue
+                buf.append(cur)
+                i += 1
+            if not closed:
+                return None
+            tokens.append(("string", "".join(buf)))
+            continue
+        if ch.isalpha() or ch == "_":
+            j = i + 1
+            while j < n and (text[j].isalnum() or text[j] == "_"):
+                j += 1
+            tokens.append(("name", text[i:j]))
+            i = j
+            continue
+        if ch.isdigit() or (ch == "." and i + 1 < n and text[i + 1].isdigit()):
+            j = i
+            while j < n and (text[j].isalnum() or text[j] in "._+-"):
+                if text[j] in "+-" and text[j - 1] not in "eE":
+                    break
+                j += 1
+            tokens.append(("number", text[i:j]))
+            i = j
+            continue
+        if ch in "{}()[]<>=;,.+-/":
+            tokens.append((ch, ch))
+            i += 1
+            continue
+        return None
+    if len(tokens) > 1_000_000:
+        return None
+    return tokens
+
+
+def _proto_lines(document: Path) -> list[str]:
+    """一份 Protobuf 文档 → 消息与字段行（坏文件回空）。
+
+    .proto 是 Protocol Buffers 的模式定义形：syntax/
+    package/import/option 与 message/enum/service/
+    extend 定义混排，注释写在定义与字段之前。抽取
+    口径：注释正文逐行出，消息/枚举/服务作段头，
+    字段逐行出「字段名 类型 编号」，枚举值逐行出，
+    rpc 出「方法 名称 请求 返回 响应」。编码走
+    decode_local_text 本地文本单点；文件封顶 64MiB，
+    行/字数封顶同 GraphQL。句法损坏、没有定义、
+    没有可抽文字整份拒绝。
+    """
+    try:
+        text = decode_local_text(read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return []
+    tokens = _proto_tokens(text)
+    if not tokens:
+        return []
+
+    class Bad(Exception):
+        pass
+
+    lines: list[str] = []
+    state = {"pos": 0, "total": 0, "definitions": 0}
+
+    def add(line: str) -> None:
+        line = " ".join(line.split())
+        if not line:
+            return
+        if len(lines) >= _MAX_PROTO_LINES:
+            return
+        if state["total"] + len(line) > _MAX_PROTO_TEXT_CHARS:
+            return
+        state["total"] += len(line)
+        lines.append(line)
+
+    def peek() -> tuple[str, str] | None:
+        pos = state["pos"]
+        return tokens[pos] if pos < len(tokens) else None
+
+    def take() -> tuple[str, str]:
+        tok = peek()
+        if tok is None:
+            raise Bad
+        state["pos"] += 1
+        return tok
+
+    def expect(kind: str) -> str:
+        tok = take()
+        if tok[0] != kind:
+            raise Bad
+        return tok[1]
+
+    def accept(kind: str, value: str | None = None) -> bool:
+        tok = peek()
+        if tok is not None and tok[0] == kind and (value is None or tok[1] == value):
+            state["pos"] += 1
+            return True
+        return False
+
+    def emit_comments() -> None:
+        while True:
+            tok = peek()
+            if tok is None or tok[0] != "comment":
+                return
+            state["pos"] += 1
+            for raw in tok[1].splitlines():
+                add(raw)
+
+    def qualified_name() -> str:
+        parts = []
+        if accept("."):
+            parts.append("")
+        parts.append(expect("name"))
+        while accept("."):
+            parts.append(expect("name"))
+        return ".".join(parts)
+
+    def string_value() -> str:
+        value = expect("string")
+        while peek() is not None and peek()[0] == "string":
+            value += take()[1]
+        return value
+
+    def constant() -> str:
+        tok = peek()
+        if tok is None:
+            raise Bad
+        if tok[0] == "string":
+            return string_value()
+        if tok[0] in "+-":
+            sign = take()[0]
+            inner = constant()
+            return inner if sign == "+" else f"-{inner}"
+        if tok[0] in ("name", "number"):
+            return take()[1]
+        if tok[0] == "{":
+            return aggregate()
+        raise Bad
+
+    def aggregate() -> str:
+        expect("{")
+        parts: list[str] = []
+        depth = 1
+        while depth:
+            tok = take()
+            if tok[0] == "{":
+                depth += 1
+            elif tok[0] == "}":
+                depth -= 1
+            elif tok[0] == "string":
+                parts.append(tok[1])
+            elif tok[0] == "comment":
+                continue
+        return " ".join(parts)
+
+    def option_tail() -> list[str]:
+        """字段/枚举值选项 [..] → 附注（已弃用/默认值/字符串值）。"""
+        notes: list[str] = []
+        if not accept("["):
+            return notes
+        while True:
+            emit_comments()
+            if accept("("):
+                name = qualified_name()
+                expect(")")
+                while accept("."):
+                    name += "." + expect("name")
+            else:
+                name = qualified_name()
+            expect("=")
+            value = constant()
+            if name == "deprecated" and value == "true":
+                notes.append("已弃用")
+            elif name == "default":
+                notes.append(f"默认 {value}")
+            elif value and name not in ("packed", "jstype", "lazy", "weak"):
+                notes.append(value)
+            emit_comments()
+            if accept("]"):
+                return notes
+            expect(",")
+
+    def skip_option() -> str:
+        """option 声明 → 附注文字（字符串值照出，其余空）。"""
+        if accept("("):
+            name = qualified_name()
+            expect(")")
+            while accept("."):
+                name += "." + expect("name")
+        else:
+            name = qualified_name()
+        expect("=")
+        value = constant()
+        expect(";")
+        return f"选项 {name} {value}".strip()
+
+    def reserved() -> None:
+        expect("name")  # reserved
+        parts: list[str] = []
+        while True:
+            tok = peek()
+            if tok is None:
+                raise Bad
+            if tok[0] == "string":
+                parts.append(string_value())
+            elif tok[0] == "number":
+                start = take()[1]
+                if accept("name", "to"):
+                    end_tok = take()
+                    if end_tok[0] == "name" and end_tok[1] == "max":
+                        parts.append(f"{start} 至 最大")
+                    elif end_tok[0] == "number":
+                        parts.append(f"{start} 至 {end_tok[1]}")
+                    else:
+                        raise Bad
+                else:
+                    parts.append(start)
+            else:
+                raise Bad
+            if accept(";"):
+                break
+            expect(",")
+        add("保留 " + "、".join(parts))
+
+    def field_type() -> str:
+        if accept("name", "map"):
+            expect("<")
+            key = qualified_name()
+            expect(",")
+            value = qualified_name()
+            expect(">")
+            return f"map<{key}, {value}>"
+        return qualified_name()
+
+    def parse_field(label: str | None) -> None:
+        type_name = field_type()
+        name = expect("name")
+        expect("=")
+        number = expect("number")
+        notes = option_tail()
+        expect(";")
+        prefix = f"{_PROTO_LABELS[label]} " if label else ""
+        add(f"{name} {prefix}{type_name} {number} {' '.join(notes)}")
+
+    def parse_enum(depth: int) -> None:
+        expect("name")  # enum
+        name = expect("name")
+        expect("{")
+        add(f"枚举 {name}")
+        state["definitions"] += 1
+        while True:
+            emit_comments()
+            if accept("}"):
+                return
+            if accept(";"):
+                continue
+            tok = peek()
+            if tok is None:
+                raise Bad
+            if tok == ("name", "option"):
+                take()
+                skip_option()
+                continue
+            if tok == ("name", "reserved"):
+                reserved()
+                continue
+            value_name = expect("name")
+            expect("=")
+            sign = "-" if accept("-") else ""
+            if not sign:
+                accept("+")
+            number = expect("number")
+            notes = option_tail()
+            expect(";")
+            add(f"{value_name} {sign}{number} {' '.join(notes)}")
+
+    def parse_message(depth: int, header: str) -> None:
+        if depth > _MAX_PROTO_DEPTH:
+            raise Bad
+        expect("{")
+        add(header)
+        state["definitions"] += 1
+        while True:
+            emit_comments()
+            if accept("}"):
+                return
+            if accept(";"):
+                continue
+            tok = peek()
+            if tok is None or tok[0] != "name":
+                raise Bad
+            word = tok[1]
+            if word == "message":
+                take()
+                parse_message(depth + 1, f"消息 {expect('name')}")
+            elif word == "enum":
+                parse_enum(depth + 1)
+            elif word == "extend":
+                take()
+                target = qualified_name()
+                parse_message(depth + 1, f"扩展 {target}")
+            elif word == "oneof":
+                take()
+                add(f"单选 {expect('name')}")
+                expect("{")
+                while True:
+                    emit_comments()
+                    if accept("}"):
+                        break
+                    if accept(";"):
+                        continue
+                    inner = peek()
+                    if inner == ("name", "option"):
+                        take()
+                        skip_option()
+                        continue
+                    parse_field(None)
+            elif word == "option":
+                take()
+                skip_option()
+            elif word == "reserved":
+                reserved()
+            elif word == "extensions":
+                take()
+                parts = []
+                while True:
+                    start = expect("number")
+                    if accept("name", "to"):
+                        end_tok = take()
+                        if end_tok == ("name", "max"):
+                            parts.append(f"{start} 至 最大")
+                        elif end_tok[0] == "number":
+                            parts.append(f"{start} 至 {end_tok[1]}")
+                        else:
+                            raise Bad
+                    else:
+                        parts.append(start)
+                    if accept(";") or accept("["):
+                        break
+                    expect(",")
+                if peek() is not None and tokens[state["pos"] - 1][0] == "[":
+                    state["pos"] -= 1
+                    option_tail()
+                    expect(";")
+                add("扩展范围 " + "、".join(parts))
+            elif word == "group":
+                take()
+                label = None
+                parse_group(label, depth)
+            elif word in _PROTO_LABELS:
+                take()
+                nxt = peek()
+                if nxt == ("name", "group"):
+                    take()
+                    parse_group(word, depth)
+                else:
+                    parse_field(word)
+            else:
+                parse_field(None)
+
+    def parse_group(label: str | None, depth: int) -> None:
+        name = expect("name")
+        expect("=")
+        number = expect("number")
+        option_tail()
+        prefix = f"{_PROTO_LABELS[label]} " if label else ""
+        parse_message(depth + 1, f"组 {name} {prefix}{number}".strip())
+
+    def parse_service() -> None:
+        expect("name")  # service
+        name = expect("name")
+        expect("{")
+        add(f"服务 {name}")
+        state["definitions"] += 1
+        while True:
+            emit_comments()
+            if accept("}"):
+                return
+            if accept(";"):
+                continue
+            tok = peek()
+            if tok == ("name", "option"):
+                take()
+                add(skip_option())
+                continue
+            if tok != ("name", "rpc"):
+                raise Bad
+            take()
+            method = expect("name")
+            expect("(")
+            req_stream = accept("name", "stream")
+            request = qualified_name()
+            expect(")")
+            if not accept("name", "returns"):
+                raise Bad
+            expect("(")
+            resp_stream = accept("name", "stream")
+            response = qualified_name()
+            expect(")")
+            req = f"流式 {request}" if req_stream else request
+            resp = f"流式 {response}" if resp_stream else response
+            add(f"方法 {method} {req} 返回 {resp}")
+            if accept(";"):
+                continue
+            expect("{")
+            while True:
+                emit_comments()
+                if accept("}"):
+                    break
+                if accept(";"):
+                    continue
+                inner = peek()
+                if inner != ("name", "option"):
+                    raise Bad
+                take()
+                add(skip_option())
+
+    try:
+        while True:
+            emit_comments()
+            if peek() is None:
+                break
+            if accept(";"):
+                continue
+            tok = peek()
+            if tok is None or tok[0] != "name":
+                raise Bad
+            word = tok[1]
+            if word == "syntax":
+                take()
+                expect("=")
+                add(f"语法 {string_value()}")
+                expect(";")
+            elif word == "edition":
+                take()
+                expect("=")
+                add(f"版本 {string_value()}")
+                expect(";")
+            elif word == "package":
+                take()
+                add(f"包 {qualified_name()}")
+                expect(";")
+            elif word == "import":
+                take()
+                modifier = ""
+                if accept("name", "public"):
+                    modifier = "公开"
+                elif accept("name", "weak"):
+                    modifier = "弱"
+                add(f"{modifier}导入 {string_value()}")
+                expect(";")
+            elif word == "option":
+                take()
+                add(skip_option())
+            elif word == "message":
+                take()
+                parse_message(0, f"消息 {expect('name')}")
+            elif word == "enum":
+                parse_enum(0)
+            elif word == "service":
+                parse_service()
+            elif word == "extend":
+                take()
+                target = qualified_name()
+                parse_message(0, f"扩展 {target}")
+            else:
+                raise Bad
+    except Bad:
+        return []
+    if not state["definitions"] or not lines:
+        return []
+    return lines
+
+
+def _expand_proto(document: Path) -> list[tuple[str, str]]:
+    """展开 Protobuf → [(text, URL)]。
+
+    与 GraphQL 同缓存口径
+    （ADR-992）：消息与字段
+    抽成单个纯文本 .txt 进
+    typetype-import-proto
+    缓存；坏文件/没有可抽文
+    字回 []，调用方按空包承
+    接。只读本地文件。行/字
+    数封顶同 GraphQL。
+    """
+    if not document.name.lower().endswith(PROTO_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-proto")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Protobuf", _proto_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -40495,6 +41105,19 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_graphql(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(PROTO_SUFFIXES):
+            # ADR-992：Protobuf 消
+            # 息与字段抽成单个文本
+            # 进文本组（占原文件
+            # 在队列中的位置）；不
+            # 存在的无从展开、不
+            # 按后缀照收（同
+            # GraphQL）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_proto(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
