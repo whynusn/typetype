@@ -1623,6 +1623,19 @@ NT_SUFFIXES = (".nt", ".nq")
 # 没有可抽文字整份拒绝。
 # 只认专用扩展名 .trig。
 TRIG_SUFFIXES = (".trig",)
+# SPARQL 后缀（ADR-990）：
+# .rq/.sparql 是 W3C
+# SPARQL 查询/更新形
+# （SELECT/ASK/
+# CONSTRUCT/DESCRIBE
+# 与 INSERT/DELETE）。
+# 判定一律
+# name.lower().endswith；
+# 句法损坏、没有三元组
+# 模式、没有可抽文字整份
+# 拒绝。只认专用扩展名
+# .rq/.sparql。
+SPARQL_SUFFIXES = (".rq", ".sparql")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2449,6 +2462,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 出的正文占原文件位
                 # 置。
                 for member_kind, member_url in _expand_trig(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(SPARQL_SUFFIXES):
+                # ADR-990：夹内
+                # SPARQL 同顶层口径
+                # 展开，抽出的正文占
+                # 原文件位置。
+                for member_kind, member_url in _expand_sparql(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -37899,6 +37920,785 @@ def _expand_trig(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "TriG", _ttl_lines(document, True))
 
 
+# ---- SPARQL 展开（ADR-990） ----
+_MAX_SPARQL_LINES = 100_000
+_MAX_SPARQL_TEXT_CHARS = 16_000_000
+_MAX_SPARQL_DEPTH = 32
+_SPARQL_RESERVED = {
+    "select",
+    "ask",
+    "construct",
+    "describe",
+    "where",
+    "optional",
+    "union",
+    "graph",
+    "service",
+    "filter",
+    "bind",
+    "values",
+    "minus",
+    "exists",
+    "not",
+    "in",
+    "group",
+    "order",
+    "by",
+    "limit",
+    "offset",
+    "having",
+    "distinct",
+    "reduced",
+    "from",
+    "named",
+    "as",
+    "asc",
+    "desc",
+    "insert",
+    "delete",
+    "data",
+    "with",
+    "using",
+    "silent",
+    "prefix",
+    "base",
+    "undef",
+}
+
+
+def _sparql_tokens(text: str) -> list[tuple[str, str]] | None:
+    """SPARQL 文本 → 有界词元列（坏形回 None 整份拒绝）。"""
+    tokens: list[tuple[str, str]] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        if len(tokens) > 1_000_000:
+            return None
+        char = text[index]
+        if char.isspace():
+            index += 1
+            continue
+        if char == "#":
+            while index < length and text[index] not in "\r\n":
+                index += 1
+            continue
+        if char in ";,[](){}":
+            tokens.append(("punct", char))
+            index += 1
+            continue
+        if char == "." and not (index + 1 < length and text[index + 1].isdigit()):
+            tokens.append(("punct", "."))
+            index += 1
+            continue
+        if char in "\"'":
+            quote = char * 3 if text.startswith(char * 3, index) else char
+            start = index + len(quote)
+            cursor = start
+            pieces: list[str] = []
+            closed = False
+            while cursor < length:
+                if text[cursor] == "\\" and cursor + 1 < length:
+                    pieces.append(text[cursor : cursor + 2])
+                    cursor += 2
+                    continue
+                if text.startswith(quote, cursor):
+                    closed = True
+                    break
+                if len(quote) == 1 and text[cursor] in "\r\n":
+                    return None
+                pieces.append(text[cursor])
+                cursor += 1
+            if not closed:
+                return None
+            tokens.append(("lit", _ttl_unescape("".join(pieces))))
+            index = cursor + len(quote)
+            if index < length and text[index] == "@":
+                end = index + 1
+                while end < length and (text[end].isalnum() or text[end] == "-"):
+                    end += 1
+                if end == index + 1:
+                    return None
+                index = end
+            elif text.startswith("^^", index):
+                index += 2
+                if index < length and text[index] == "<":
+                    end = text.find(">", index + 1)
+                    if end < 0:
+                        return None
+                    index = end + 1
+                else:
+                    end = index
+                    while end < length and (text[end].isalnum() or text[end] in "_-:."):
+                        end += 1
+                    if end == index:
+                        return None
+                    index = end
+            continue
+        if char == "<":
+            end = text.find(">", index + 1)
+            if end > index + 1:
+                iri = text[index + 1 : end]
+                if not any(ch.isspace() or ch in '<>"{}|^`' for ch in iri) and (
+                    ":" in iri or "#" in iri or "/" in iri
+                ):
+                    tokens.append(("iri", _ttl_unescape(iri)))
+                    index = end + 1
+                    continue
+            if text.startswith("<=", index):
+                tokens.append(("op", "<="))
+                index += 2
+            else:
+                tokens.append(("op", "<"))
+                index += 1
+            continue
+        if (
+            char in "?$"
+            and index + 1 < length
+            and (text[index + 1].isalnum() or text[index + 1] == "_")
+        ):
+            end = index + 1
+            while end < length and (text[end].isalnum() or text[end] == "_"):
+                end += 1
+            tokens.append(("var", text[index + 1 : end]))
+            index = end
+            continue
+        two = text[index : index + 2]
+        if two in {"&&", "||", ">=", "!=", "^^"}:
+            tokens.append(("op", two))
+            index += 2
+            continue
+        if char in "*/|^!+=<>?":
+            tokens.append(("op", char))
+            index += 1
+            continue
+        end = index
+        while (
+            end < length
+            and not text[end].isspace()
+            and text[end] not in ";,[](){}<>\"'*/|^!=+#"
+        ):
+            end += 1
+        word = text[index:end]
+        if not word:
+            return None
+        trailing = 0
+        while word.endswith(".") and len(word) > 1 and not word[-2].isdigit():
+            word = word[:-1]
+            trailing += 1
+        if word == ".":
+            tokens.append(("punct", "."))
+        else:
+            tokens.append(("word", word))
+            tokens.extend(("punct", ".") for _ in range(trailing))
+        index = end
+    return tokens
+
+
+def _sparql_lines(document: Path) -> list[str]:
+    """一份 SPARQL 查询/更新 → 变量与三元组模式行（坏文件回空）。
+
+    .rq/.sparql 是 W3C SPARQL
+    的常用扩展名：PREFIX 声明
+    后 SELECT/ASK/CONSTRUCT/
+    DESCRIBE 查询或 INSERT/
+    DELETE 更新，WHERE 块里
+    以「主体 谓词 宾语」三元
+    组模式写条件，; 省略主体、
+    , 省略谓词，OPTIONAL/
+    UNION/GRAPH/MINUS/
+    SERVICE 分组，FILTER/
+    BIND/VALUES 附条件。抽
+    取口径：查询变量作首行，
+    三元组模式逐行出「主体
+    谓词 宾语」（变量去 ?/$、
+    前缀名/IRI 取本地名、a 出
+    「是」、属性路径保留符号、
+    字面量取正文），可选/或/
+    图/服务/排除作段头，筛选/
+    绑定/取值/分组/排序/上限
+    逐行出；前缀与基址声明不
+    进正文。编码走 decode_
+    local_text 本地文本单点；
+    文件封顶 64MiB，行/字数
+    封顶同 TriG。句法损坏、
+    没有三元组模式（DESCRIBE
+    除外）、没有可抽文字整份
+    拒绝。
+    """
+    try:
+        text = decode_local_text(read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return []
+    tokens = _sparql_tokens(text)
+    if not tokens:
+        return []
+
+    class Bad(Exception):
+        pass
+
+    lines: list[str] = []
+    state = {"pos": 0, "triples": 0, "total": 0, "described": 0}
+
+    def add(line: str) -> None:
+        line = " ".join(line.split())
+        if not line:
+            return
+        if len(lines) >= _MAX_SPARQL_LINES:
+            return
+        if state["total"] + len(line) > _MAX_SPARQL_TEXT_CHARS:
+            return
+        lines.append(line)
+        state["total"] += len(line)
+
+    def peek() -> tuple[str, str] | None:
+        pos = state["pos"]
+        return tokens[pos] if pos < len(tokens) else None
+
+    def take() -> tuple[str, str]:
+        token = peek()
+        if token is None:
+            raise Bad
+        state["pos"] += 1
+        return token
+
+    def is_word(token: tuple[str, str] | None, *words: str) -> bool:
+        return token is not None and token[0] == "word" and token[1].lower() in words
+
+    def expect_punct(value: str) -> None:
+        if take() != ("punct", value):
+            raise Bad
+
+    def render(token: tuple[str, str]) -> str:
+        kind, value = token
+        if kind == "var":
+            return value
+        if kind == "iri":
+            return _owl_iri_name(value)
+        if kind == "lit":
+            return _docbook_clean(value)
+        if kind == "word":
+            if value.startswith("_:"):
+                return ""
+            if value == "a":
+                return "是"
+            if ":" in value:
+                return _owl_iri_name(_ttl_unescape(value))
+            return _docbook_clean(value)
+        return value
+
+    def render_expr(expr: list[tuple[str, str]]) -> str:
+        pieces: list[str] = []
+        for token in expr:
+            piece = render(token)
+            if not piece:
+                continue
+            if pieces and piece not in {")", ",", ";"} and pieces[-1] != "(":
+                if not (piece == "(" and pieces[-1][-1:].isalnum()):
+                    pieces.append(" ")
+            pieces.append(piece)
+        return "".join(pieces)
+
+    def collect_parens() -> list[tuple[str, str]]:
+        expect_punct("(")
+        expr: list[tuple[str, str]] = []
+        depth = 1
+        while True:
+            token = take()
+            if token == ("punct", "("):
+                depth += 1
+            elif token == ("punct", ")"):
+                depth -= 1
+                if depth == 0:
+                    return expr
+            expr.append(token)
+
+    def parse_term(depth: int) -> str:
+        if depth > _MAX_SPARQL_DEPTH:
+            raise Bad
+        token = peek()
+        if token is None:
+            raise Bad
+        if token in (("op", "-"), ("op", "+")):
+            sign = take()[1]
+            number = take()
+            if number[0] != "word" or not number[1][:1].isdigit():
+                raise Bad
+            return sign + number[1] if sign == "-" else number[1]
+        if token == ("punct", "["):
+            take()
+            if peek() == ("punct", "]"):
+                take()
+                return ""
+            pairs: list[str] = []
+            while True:
+                predicate = parse_path(depth + 1)
+                while True:
+                    obj = parse_term(depth + 1)
+                    state["triples"] += 1
+                    pairs.append(f"{predicate} {obj}".strip())
+                    if peek() == ("punct", ","):
+                        take()
+                        continue
+                    break
+                if peek() == ("punct", ";"):
+                    take()
+                    if peek() == ("punct", "]"):
+                        break
+                    continue
+                break
+            expect_punct("]")
+            return "；".join(pair for pair in pairs if pair)
+        if token == ("punct", "("):
+            take()
+            items: list[str] = []
+            while peek() != ("punct", ")"):
+                items.append(parse_term(depth + 1))
+            take()
+            return "、".join(item for item in items if item)
+        token = take()
+        if token[0] in {"var", "iri", "lit"}:
+            return render(token)
+        if token[0] == "word" and token[1].lower() not in _SPARQL_RESERVED:
+            return render(token)
+        raise Bad
+
+    def parse_path(depth: int) -> str:
+        if depth > _MAX_SPARQL_DEPTH:
+            raise Bad
+        token = peek()
+        if token == ("op", "^"):
+            take()
+            return "逆" + parse_path(depth + 1)
+        if token == ("op", "!"):
+            take()
+            if peek() == ("punct", "("):
+                take()
+                parts = [parse_path(depth + 1)]
+                while peek() == ("op", "|"):
+                    take()
+                    parts.append(parse_path(depth + 1))
+                expect_punct(")")
+                return "非(" + "|".join(parts) + ")"
+            return "非" + parse_path(depth + 1)
+        if token == ("punct", "("):
+            take()
+            inner = parse_path(depth + 1)
+            expect_punct(")")
+            result = f"({inner})"
+        else:
+            result = parse_term(depth + 1)
+            if not result:
+                raise Bad
+        while peek() in (("op", "*"), ("op", "+"), ("op", "?")):
+            result += take()[1]
+        while peek() in (("op", "|"), ("op", "/")):
+            joiner = take()[1]
+            result = f"{result} {joiner} {parse_path(depth + 1)}"
+        return result
+
+    def parse_triples(depth: int) -> None:
+        subject = parse_term(depth)
+        if peek() in (("punct", "."), ("punct", "}"), None):
+            if peek() == ("punct", "."):
+                take()
+            if not subject:
+                raise Bad
+            state["triples"] += 1
+            add(subject)
+            return
+        while True:
+            predicate = parse_path(depth + 1)
+            while True:
+                obj = parse_term(depth + 1)
+                state["triples"] += 1
+                add(f"{subject} {predicate} {obj}".strip())
+                if peek() == ("punct", ","):
+                    take()
+                    continue
+                break
+            if peek() == ("punct", ";"):
+                take()
+                if peek() in (("punct", "."), ("punct", "}")):
+                    break
+                continue
+            break
+        if peek() == ("punct", "."):
+            take()
+
+    def parse_values() -> None:
+        take()  # VALUES
+        names: list[str] = []
+        if peek() == ("punct", "("):
+            take()
+            while peek() != ("punct", ")"):
+                token = take()
+                if token[0] != "var":
+                    raise Bad
+                names.append(token[1])
+            take()
+        else:
+            token = take()
+            if token[0] != "var":
+                raise Bad
+            names.append(token[1])
+        expect_punct("{")
+        values: list[str] = []
+        while peek() != ("punct", "}"):
+            if peek() == ("punct", "("):
+                take()
+                row: list[str] = []
+                while peek() != ("punct", ")"):
+                    row.append(parse_term(0))
+                take()
+                values.append(" ".join(item for item in row if item))
+            else:
+                values.append(parse_term(0))
+        take()
+        if not values:
+            raise Bad
+        add(f"取值 {' '.join(names)}：{'、'.join(values)}")
+
+    def parse_group(depth: int, marker: str = "") -> None:
+        if depth > _MAX_SPARQL_DEPTH:
+            raise Bad
+        expect_punct("{")
+        at = len(lines)
+        before = state["triples"]
+        while peek() != ("punct", "}"):
+            token = peek()
+            if token is None:
+                raise Bad
+            if token == ("punct", "."):
+                take()
+            elif is_word(token, "optional", "minus"):
+                word = take()[1].lower()
+                parse_group(depth + 1, "可选" if word == "optional" else "排除")
+            elif is_word(token, "graph", "service"):
+                word = take()[1].lower()
+                if word == "service" and is_word(peek(), "silent"):
+                    take()
+                name = parse_term(depth + 1)
+                label = "图" if word == "graph" else "服务"
+                parse_group(depth + 1, f"{label} {name}".strip())
+            elif is_word(token, "filter"):
+                take()
+                negated = False
+                if is_word(peek(), "not"):
+                    take()
+                    negated = True
+                if is_word(peek(), "exists"):
+                    take()
+                    parse_group(depth + 1, "不存在" if negated else "存在")
+                elif negated:
+                    raise Bad
+                elif peek() == ("punct", "("):
+                    add(f"筛选 {render_expr(collect_parens())}")
+                elif peek() is not None and peek()[0] == "word":
+                    name = take()
+                    expr = [name]
+                    if peek() == ("punct", "("):
+                        expr.append(("punct", "("))
+                        expr.extend(collect_parens())
+                        expr.append(("punct", ")"))
+                    add(f"筛选 {render_expr(expr)}")
+                else:
+                    raise Bad
+                if peek() == ("punct", "."):
+                    take()
+            elif is_word(token, "bind"):
+                take()
+                expr = collect_parens()
+                split = None
+                nest = 0
+                for idx, item in enumerate(expr):
+                    if item == ("punct", "("):
+                        nest += 1
+                    elif item == ("punct", ")"):
+                        nest -= 1
+                    elif nest == 0 and is_word(item, "as"):
+                        split = idx
+                if split is None or split + 1 >= len(expr):
+                    raise Bad
+                target = expr[split + 1]
+                if target[0] != "var":
+                    raise Bad
+                add(f"绑定 {target[1]} = {render_expr(expr[:split])}")
+                if peek() == ("punct", "."):
+                    take()
+            elif is_word(token, "values"):
+                parse_values()
+            elif is_word(token, "select"):
+                parse_select(depth + 1)
+            elif token == ("punct", "{"):
+                parse_group(depth + 1)
+                while is_word(peek(), "union"):
+                    take()
+                    parse_group(depth + 1, "或")
+            else:
+                parse_triples(depth + 1)
+        take()  # }
+        if marker and state["triples"] > before:
+            lines.insert(at, marker)
+
+    def parse_dataset() -> None:
+        while is_word(peek(), "from"):
+            take()
+            if is_word(peek(), "named"):
+                take()
+            token = take()
+            if token[0] != "iri":
+                raise Bad
+
+    def parse_modifiers() -> None:
+        while True:
+            token = peek()
+            if is_word(token, "group"):
+                take()
+                if not is_word(take(), "by"):
+                    raise Bad
+                items: list[str] = []
+                while True:
+                    item = peek()
+                    if item is not None and item[0] == "var":
+                        items.append(take()[1])
+                    elif item == ("punct", "("):
+                        items.append(render_expr(collect_parens()))
+                    elif (
+                        item is not None
+                        and item[0] == "word"
+                        and not is_word(
+                            item, "having", "order", "limit", "offset", "values"
+                        )
+                    ):
+                        name = take()
+                        expr = [name]
+                        if peek() == ("punct", "("):
+                            expr.append(("punct", "("))
+                            expr.extend(collect_parens())
+                            expr.append(("punct", ")"))
+                        items.append(render_expr(expr))
+                    else:
+                        break
+                if not items:
+                    raise Bad
+                add(f"分组 {' '.join(items)}")
+            elif is_word(token, "having"):
+                take()
+                add(f"分组筛选 {render_expr(collect_parens())}")
+            elif is_word(token, "order"):
+                take()
+                if not is_word(take(), "by"):
+                    raise Bad
+                items = []
+                while True:
+                    item = peek()
+                    if item is not None and item[0] == "var":
+                        items.append(take()[1])
+                    elif is_word(item, "asc", "desc"):
+                        word = take()[1].lower()
+                        inner = render_expr(collect_parens())
+                        items.append(f"{inner} {'升序' if word == 'asc' else '降序'}")
+                    elif item == ("punct", "("):
+                        items.append(render_expr(collect_parens()))
+                    elif (
+                        item is not None
+                        and item[0] == "word"
+                        and not is_word(item, "limit", "offset", "values")
+                    ):
+                        name = take()
+                        expr = [name]
+                        if peek() == ("punct", "("):
+                            expr.append(("punct", "("))
+                            expr.extend(collect_parens())
+                            expr.append(("punct", ")"))
+                        items.append(render_expr(expr))
+                    else:
+                        break
+                if not items:
+                    raise Bad
+                add(f"排序 {' '.join(items)}")
+            elif is_word(token, "limit", "offset"):
+                word = take()[1].lower()
+                number = take()
+                if number[0] != "word" or not number[1].isdigit():
+                    raise Bad
+                add(f"{'上限' if word == 'limit' else '偏移'} {number[1]}")
+            elif is_word(token, "values"):
+                parse_values()
+            else:
+                return
+
+    def parse_select(depth: int) -> None:
+        take()  # SELECT
+        if is_word(peek(), "distinct", "reduced"):
+            take()
+        names: list[str] = []
+        while True:
+            token = peek()
+            if token == ("op", "*"):
+                take()
+                names.append("全部")
+            elif token is not None and token[0] == "var":
+                names.append(take()[1])
+            elif token == ("punct", "("):
+                expr = collect_parens()
+                split = None
+                nest = 0
+                for idx, item in enumerate(expr):
+                    if item == ("punct", "("):
+                        nest += 1
+                    elif item == ("punct", ")"):
+                        nest -= 1
+                    elif nest == 0 and is_word(item, "as"):
+                        split = idx
+                if split is None or split + 1 >= len(expr):
+                    raise Bad
+                target = expr[split + 1]
+                if target[0] != "var":
+                    raise Bad
+                names.append(target[1])
+            else:
+                break
+        if not names:
+            raise Bad
+        add(f"查询 {' '.join(names)}")
+        parse_dataset()
+        if is_word(peek(), "where"):
+            take()
+        parse_group(depth + 1)
+        parse_modifiers()
+
+    def parse_prologue() -> None:
+        while True:
+            if is_word(peek(), "prefix"):
+                take()
+                name = take()
+                if name[0] != "word" or not name[1].endswith(":"):
+                    raise Bad
+                if take()[0] != "iri":
+                    raise Bad
+            elif is_word(peek(), "base"):
+                take()
+                if take()[0] != "iri":
+                    raise Bad
+            else:
+                return
+
+    def parse_query() -> None:
+        parse_prologue()
+        token = peek()
+        if is_word(token, "select"):
+            parse_select(0)
+        elif is_word(token, "ask"):
+            take()
+            add("是否存在")
+            parse_dataset()
+            if is_word(peek(), "where"):
+                take()
+            parse_group(1)
+            parse_modifiers()
+        elif is_word(token, "construct"):
+            take()
+            add("构造")
+            parse_group(1, "")
+            parse_dataset()
+            if is_word(peek(), "where"):
+                take()
+                parse_group(1, "条件")
+            parse_modifiers()
+        elif is_word(token, "describe"):
+            take()
+            names = []
+            while True:
+                item = peek()
+                if item == ("op", "*"):
+                    take()
+                    names.append("全部")
+                elif (
+                    item is not None
+                    and item[0] in {"var", "iri", "word"}
+                    and (item[0] != "word" or item[1].lower() not in _SPARQL_RESERVED)
+                ):
+                    names.append(parse_term(0))
+                else:
+                    break
+            if not names:
+                raise Bad
+            state["described"] += len(names)
+            add(f"描述 {' '.join(names)}")
+            parse_dataset()
+            if is_word(peek(), "where"):
+                take()
+                parse_group(1, "条件")
+            parse_modifiers()
+        elif is_word(token, "with", "insert", "delete"):
+            if is_word(token, "with"):
+                take()
+                if take()[0] != "iri":
+                    raise Bad
+            verb = take()
+            if not is_word(verb, "insert", "delete"):
+                raise Bad
+            add("插入" if verb[1].lower() == "insert" else "删除")
+            if is_word(peek(), "data"):
+                take()
+                parse_group(1)
+            elif is_word(peek(), "where") and verb[1].lower() == "delete":
+                take()
+                parse_group(1, "条件")
+            else:
+                parse_group(1)
+                while is_word(peek(), "using"):
+                    take()
+                    if is_word(peek(), "named"):
+                        take()
+                    if take()[0] != "iri":
+                        raise Bad
+                if is_word(peek(), "where"):
+                    take()
+                    parse_group(1, "条件")
+        else:
+            raise Bad
+
+    try:
+        parse_query()
+        while peek() == ("punct", ";"):
+            take()
+            if peek() is None:
+                break
+            parse_query()
+        if peek() is not None:
+            return []
+    except Bad:
+        return []
+    if not state["triples"] and not state["described"]:
+        return []
+    return lines
+
+
+def _expand_sparql(document: Path) -> list[tuple[str, str]]:
+    """展开 SPARQL → [(text, URL)]。
+
+    与 TriG 同缓存口径
+    （ADR-990）：变量与三元
+    组模式抽成单个纯文本
+    .txt 进 typetype-import-
+    sparql 缓存；坏文件/没有
+    可抽文字回 []，调用方按
+    空包承接。只读本地文件。
+    行/字数封顶同 TriG。
+    """
+    if not document.name.lower().endswith(SPARQL_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-sparql")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "SPARQL", _sparql_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -39069,6 +39869,19 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_trig(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(SPARQL_SUFFIXES):
+            # ADR-990：SPARQL 变
+            # 量与三元组模式抽成
+            # 单个文本进文本组
+            # （占原文件在队列中
+            # 的位置）；不存在的
+            # 无从展开、不按后缀
+            # 照收（同 TriG）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_sparql(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
