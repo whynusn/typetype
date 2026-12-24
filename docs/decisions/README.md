@@ -992,6 +992,7 @@
 | 973 | [Tulip 图 .tlp 导入](./973-tulip-import.md) | 2026-12-24 | accepted |
 | 974 | [GUESS 图 .gdf 导入](./974-gdf-import.md) | 2026-12-24 | accepted |
 | 975 | [UCINET DL 图 .dl 导入](./975-dl-import.md) | 2026-12-24 | accepted |
+| 976 | [PlantUML 图 .puml/.plantuml 导入](./976-puml-import.md) | 2026-12-24 | accepted |
 
 ---
 

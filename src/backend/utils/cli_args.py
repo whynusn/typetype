@@ -145,6 +145,7 @@ from .import_expand import (
     TULIP_SUFFIXES,
     GDF_SUFFIXES,
     DL_SUFFIXES,
+    PUML_SUFFIXES,
     NOTEBOOK_SUFFIXES,
     OFD_SUFFIXES,
     OUTLINE_SUFFIXES,
@@ -387,7 +388,8 @@ def usage_text(version: str) -> str:
         "  LEDA 图 .gw/.lgr 抽节点与边标签为文本（至多 20 个）、\n"
         "  Tulip 图 .tlp 抽节点与边标签为文本（至多 20 个）、\n"
         "  GUESS 图 .gdf 抽节点与边标签为文本（至多 20 个）、\n"
-        "  UCINET DL 图 .dl 抽标签与关系为文本（至多 20 个）\n"
+        "  UCINET DL 图 .dl 抽标签与关系为文本（至多 20 个）、\n"
+        "  PlantUML 图 .puml/.plantuml 抽参与者与消息为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -1643,6 +1645,21 @@ def _open_arg_kind(
                 "文字的图读不出文字）"
             )
         return "dl", None
+    if lowered.endswith(PUML_SUFFIXES):
+        # ADR-976：PlantUML 图与
+        # UCINET DL 同口径预扫分
+        # 类单点，无可抽文字/坏文
+        # 件明说退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"PlantUML 图里没有可导入的文本: {_echo(arg)}"
+                "（抽参与者与消息，损坏或没有可抽"
+                "文字的图读不出文字）"
+            )
+        return "puml", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -1887,6 +1904,7 @@ def evaluate_cli_args(
                 "tulip",
                 "gdf",
                 "dl",
+                "puml",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -2076,6 +2094,8 @@ def evaluate_cli_args(
                 if kind == "gdf"
                 else "UCINET DL 图"
                 if kind == "dl"
+                else "PlantUML 图"
+                if kind == "puml"
                 else _KIND_LABELS[kind]
             )
             return _error(

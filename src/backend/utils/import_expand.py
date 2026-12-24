@@ -1467,6 +1467,17 @@ GDF_SUFFIXES = (".gdf",)
 # 整份拒绝。只认专用扩展名
 # .dl。
 DL_SUFFIXES = (".dl",)
+# PlantUML 图后缀（ADR-976）：
+# .puml/.plantuml 是 PlantUML
+# 的纯文本图示源码（@start…/
+# @end… 配对块，参与者/消息/
+# 注释/标题文字全在源码里）。
+# 判定一律 name.lower()
+# .endswith；没有配对块、块
+# 名对不上、没有可抽文字整份
+# 拒绝。只认专用扩展名
+# .puml/.plantuml。
+PUML_SUFFIXES = (".puml", ".plantuml")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2183,6 +2194,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # DL 图同顶层口径展开，
                 # 抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_dl(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(PUML_SUFFIXES):
+                # ADR-976：夹内
+                # PlantUML 图同顶层口径
+                # 展开，抽出的正文占原
+                # 文件位置。
+                for member_kind, member_url in _expand_puml(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -32279,6 +32298,410 @@ def _expand_dl(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "UCINET DL 图", _dl_lines(document))
 
 
+# ---- PlantUML 图展开（ADR-976） ----
+_MAX_PUML_LINES = 100_000
+_MAX_PUML_TEXT_CHARS = 16_000_000
+_PUML_DECL_KEYWORDS = frozenset(
+    {
+        "participant",
+        "actor",
+        "boundary",
+        "control",
+        "entity",
+        "database",
+        "collections",
+        "queue",
+        "component",
+        "interface",
+        "class",
+        "abstract",
+        "enum",
+        "annotation",
+        "state",
+        "usecase",
+        "node",
+        "package",
+        "folder",
+        "frame",
+        "rectangle",
+        "cloud",
+        "file",
+        "stack",
+        "agent",
+        "artifact",
+        "card",
+        "person",
+        "object",
+        "map",
+        "json",
+        "circle",
+        "diamond",
+        "label",
+        "storage",
+        "process",
+        "hexagon",
+        "archimate",
+    }
+)
+_PUML_SKIP_PREFIXES = (
+    "skinparam",
+    "hide ",
+    "show ",
+    "scale ",
+    "autonumber",
+    "activate ",
+    "deactivate ",
+    "destroy ",
+    "left to right direction",
+    "top to bottom direction",
+    "newpage",
+    "end box",
+    "endbox",
+    "return",
+)
+_PUML_SKIP_EXACT = frozenset(
+    {"start", "stop", "end", "fork", "join", "detach", "kill", "else"}
+)
+_PUML_ARROW = re.compile(
+    r"(?P<rev><)?(?P<shaft>-(?:up|down|left|right|u|d|l|r)-{0,2}"
+    r"|[-.=~]{1,3}(?:\[[^\]]*\])?[-.=~]{0,3})"
+    r"(?P<head>>|x|o)?"
+)
+
+
+def _clean_puml_text(raw: str) -> str:
+    """Creole/HTML 标记剥净，留可读文字。"""
+    text = raw.strip()
+    text = re.sub(r"\[\[[^\s\]]+(?:\s+([^\]]+))?\]\]", r"\1", text)
+    text = re.sub(r"<[^>]+>", "", text)
+    text = text.replace("\\n", " ").replace("\\r", " ")
+    for mark in ("**", "//", "__", "--", "~~", "##"):
+        text = text.replace(mark, "")
+    text = re.sub(r"\s+", " ", text).strip(" \t\"'")
+    return text
+
+
+def _puml_endpoint(raw: str, aliases: dict[str, str]) -> str:
+    token = raw.strip().rstrip(",")
+    token = re.sub(r"^\"[^\"]*\"\s+", "", token)
+    token = re.sub(r"\s+\"[^\"]*\"$", "", token)
+    token = token.strip()
+    if token.startswith("[") and token.endswith("]"):
+        token = token[1:-1]
+    elif token.startswith("(") and token.endswith(")"):
+        token = token[1:-1]
+    elif token.startswith(":") and token.endswith(":") and len(token) > 2:
+        token = token[1:-1]
+    token = _clean_puml_text(token)
+    return aliases.get(token, token)
+
+
+def _puml_lines(document: Path) -> list[str]:
+    """一份 PlantUML 图 → 参与者/消息行（坏文件回空）。
+
+    .puml/.plantuml 是 PlantUML
+    纯文本图示源码：@start…/
+    @end… 配对块里声明参与者与
+    元素、写消息与关系、注释与
+    标题，文字全在源码里。标题/
+    页眉页脚/图例、声明标签、
+    消息箭头行（别名回指声明标
+    签、反向箭头交换端点）、注
+    释/分组/分隔/活动标签/思维
+    导图节点逐行出；Creole 与
+    HTML 标记剥净，注释、
+    skinparam 与预处理指令不进
+    正文，外部 !include 不读。
+    没有配对块、块名对不上、注
+    释块未闭合形不符整份拒绝，
+    不按后缀猜；没有可抽文字不
+    认。编码走本地文本单点
+    （BOM/UTF-8/GB18030）；文件
+    封顶 64MiB，行/字数封顶同
+    UCINET DL。
+    """
+    try:
+        text = decode_local_text(read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return []
+    lines: list[str] = []
+    total = 0
+
+    def add(raw: str) -> bool:
+        nonlocal total
+        line = _clean_puml_text(raw)
+        if not line:
+            return True
+        if len(lines) >= _MAX_PUML_LINES or total + len(line) > _MAX_PUML_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        return True
+
+    aliases: dict[str, str] = {}
+    declared: set[str] = set()
+    block: str | None = None
+    seen_block = False
+    multiline: str | None = None
+    in_comment = False
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        lowered = stripped.lower()
+        if in_comment:
+            if "'/" in stripped:
+                in_comment = False
+            continue
+        if stripped.startswith("/'"):
+            if "'/" not in stripped[2:]:
+                in_comment = True
+            continue
+        if multiline is not None:
+            if multiline == "style":
+                if lowered == "</style>":
+                    multiline = None
+                continue
+            if lowered in {f"end {multiline}", f"end{multiline}"}:
+                multiline = None
+                continue
+            if not add(stripped):
+                return lines
+            continue
+        if not stripped or stripped.startswith("'"):
+            continue
+        start = re.fullmatch(r"@start(\w+)(?:\s+.*)?", lowered)
+        if start:
+            if block is not None:
+                return []
+            block = start.group(1)
+            seen_block = True
+            continue
+        end = re.fullmatch(r"@end(\w+)", lowered)
+        if end:
+            if block is None or end.group(1) != block:
+                return []
+            block = None
+            continue
+        if block is None:
+            continue
+        if lowered == "<style>":
+            multiline = "style"
+            continue
+        if stripped.startswith("!") or lowered.startswith(_PUML_SKIP_PREFIXES):
+            if lowered == "return" or lowered.startswith("return "):
+                if not add(stripped[6:].lstrip(" :")):
+                    return lines
+            continue
+        if lowered in _PUML_SKIP_EXACT or stripped in {
+            "{",
+            "}",
+            "endif",
+            "endwhile",
+            "endswitch",
+        }:
+            continue
+        else_plain = re.fullmatch(r"else\s+(.+)", stripped, re.IGNORECASE)
+        if else_plain and not else_plain.group(1).startswith("("):
+            if not add(else_plain.group(1)):
+                return lines
+            continue
+        # 标题/页眉/页脚/图例/说明：单行或多行块。
+        head = re.match(
+            r"(title|header|footer|legend|caption)\b\s*:?\s*(.*)$",
+            stripped,
+            re.IGNORECASE,
+        )
+        if head:
+            keyword, rest = head.group(1).lower(), head.group(2)
+            if rest:
+                if not add(rest):
+                    return lines
+            else:
+                multiline = keyword
+            continue
+        # 注释：单行 note …: 文字 / 多行 note … end note。
+        if re.match(r"(note|hnote|rnote)\b", lowered):
+            rest = re.sub(r"^(?:note|hnote|rnote)\b", "", stripped, flags=re.I).strip()
+            if ":" in rest:
+                if not add(rest.split(":", 1)[1]):
+                    return lines
+            else:
+                multiline = "note"
+            continue
+        if re.match(r"ref\b", lowered):
+            rest = re.sub(r"^ref\b[^:]*", "", stripped, flags=re.I).strip()
+            if rest.startswith(":"):
+                if not add(rest[1:]):
+                    return lines
+            else:
+                multiline = "ref"
+            continue
+        # 分隔与延迟。
+        divider = re.fullmatch(r"==\s*(.+?)\s*==", stripped)
+        if divider:
+            if not add(divider.group(1)):
+                return lines
+            continue
+        delay = re.fullmatch(r"\.\.\.\s*(.*?)\s*\.\.\.", stripped)
+        if delay:
+            if delay.group(1) and not add(delay.group(1)):
+                return lines
+            continue
+        # 分组/备选/循环等带标签的块头。
+        group = re.match(
+            r"(alt|opt|loop|par|break|critical|group|partition|box|package|"
+            r"rectangle|node|folder|frame|cloud|database|state)\b\s+"
+            r"(?:\"([^\"]+)\"|(\S[^#{]*?))\s*(?:#[^\s{]+)?\s*\{?\s*$",
+            stripped,
+            re.IGNORECASE,
+        )
+        # 元素声明：keyword "标签" as 别名 / keyword 名称。
+        decl = re.match(
+            r"(\w+)\s+(?:\"([^\"]+)\"|(\[[^\]]+\]|\([^)]+\)|:[^:]+:|[^\s#{]+))"
+            r"(?:\s+as\s+(\S+))?(?:\s+<<[^>]+>>)?(?:\s+#[^\s{]+)?\s*\{?\s*$",
+            stripped,
+            re.IGNORECASE,
+        )
+        if decl and decl.group(1).lower() in _PUML_DECL_KEYWORDS:
+            label = _clean_puml_text(decl.group(2) or decl.group(3).strip("[]():"))
+            alias = decl.group(4)
+            if alias:
+                aliases[_clean_puml_text(alias)] = label
+            aliases.setdefault(label, label)
+            if label and label not in declared:
+                declared.add(label)
+                if not add(label):
+                    return lines
+            continue
+        if group and group.group(1).lower() in {
+            "alt",
+            "opt",
+            "loop",
+            "par",
+            "break",
+            "critical",
+            "group",
+            "partition",
+            "box",
+        }:
+            label = group.group(2) or group.group(3)
+            if label and not add(label):
+                return lines
+            continue
+        # 活动图标签 :文字; 与泳道 |名称|。
+        activity = re.fullmatch(r":(.+);", stripped)
+        if activity:
+            if not add(activity.group(1)):
+                return lines
+            continue
+        swimlane = re.fullmatch(r"\|([^|]+)\|", stripped)
+        if swimlane:
+            if not add(swimlane.group(1)):
+                return lines
+            continue
+        # 条件分支标签。
+        cond = re.match(
+            r"(?:if|elseif|while|repeat while|switch|case)\s*\(([^)]*)\)"
+            r"(?:\s+(?:then|is)\s*\(([^)]*)\))?",
+            stripped,
+            re.IGNORECASE,
+        )
+        if cond:
+            for part in cond.groups():
+                if part and not add(part):
+                    return lines
+            continue
+        else_label = re.fullmatch(r"else\s*\(([^)]*)\)", stripped, re.IGNORECASE)
+        if else_label:
+            if not add(else_label.group(1)):
+                return lines
+            continue
+        # 思维导图/WBS 节点：* ** - -- + ++ 前缀。
+        mind = re.match(r"^([*+\-]{1,})\s+(.+)$", stripped)
+        if block in {"mindmap", "wbs"} and mind:
+            if not add(mind.group(2).rstrip(";")):
+                return lines
+            continue
+        # 消息与关系：端点 箭头 端点 [: 标签]。
+        arrow = _PUML_ARROW.search(stripped)
+        if arrow and arrow.start() > 0:
+            left_raw = stripped[: arrow.start()].strip()
+            right_raw = stripped[arrow.end() :].strip()
+            label = ""
+            if ":" in right_raw:
+                right_raw, label = right_raw.split(":", 1)
+                right_raw, label = right_raw.strip(), label.strip()
+            left = _puml_endpoint(left_raw, aliases)
+            right = _puml_endpoint(right_raw, aliases)
+            if (
+                left
+                and right
+                and not (
+                    left.replace("*", "").isdigit() or right.replace("*", "").isdigit()
+                )
+            ):
+                if arrow.group("rev"):
+                    left, right = right, left
+                shaft = arrow.group("shaft")
+                joiner = (
+                    " — "
+                    if not arrow.group("head") and not arrow.group("rev")
+                    else " → "
+                )
+                if shaft.startswith(".") and not arrow.group("head"):
+                    joiner = " — "
+                line = f"{left}{joiner}{right}"
+                cleaned_label = _clean_puml_text(label)
+                if cleaned_label:
+                    line = f"{line}：{cleaned_label}"
+                if not add(line):
+                    return lines
+                continue
+        # 独立用例/组件/演员写法。
+        solo = re.fullmatch(r"\(([^)]+)\)|\[([^\]]+)\]|:([^:]+):", stripped)
+        if solo:
+            if not add(next(g for g in solo.groups() if g)):
+                return lines
+            continue
+        # 类体成员等其余带文字行：剥修饰后收下，
+        # 纯符号分隔行不收。
+        member = re.sub(r"^[+\-#~]\s*", "", stripped)
+        member = re.sub(r"^\{[^}]+\}\s*", "", member)
+        if re.search(r"[^\W\d_]", member, re.UNICODE) and not re.fullmatch(
+            r"[-=.~_]{2,}", member
+        ):
+            # 只收类/状态等块内的成员行，避免把
+            # 样式键值当正文：以冒号键值或等号
+            # 赋值结尾的行不收。
+            if not re.search(r"[:=]\s*[^:：]+$", member) or "：" in member:
+                if not add(member.rstrip("{")):
+                    return lines
+    if block is not None or multiline is not None or in_comment or not seen_block:
+        return []
+    return lines
+
+
+def _expand_puml(document: Path) -> list[tuple[str, str]]:
+    """展开 PlantUML 图 → [(text, URL)]。
+
+    与 UCINET DL 同缓存口径
+    （ADR-976）：参与者/消息抽
+    成单个纯文本 .txt 进
+    typetype-import-puml 缓存；
+    坏文件/没有可抽文字回 []，
+    调用方按空包承接。只读本地
+    文件。
+    """
+    if not document.name.lower().endswith(PUML_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-puml")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "PlantUML 图", _puml_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -33279,6 +33702,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_dl(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(PUML_SUFFIXES):
+            # ADR-976：PlantUML 图
+            # 参与者与消息抽成单个文
+            # 本进文本组（占原文件在
+            # 队列中的位置）；不存在
+            # 的无从展开、不按后缀照
+            # 收（同 UCINET DL）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_puml(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
