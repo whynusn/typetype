@@ -1456,6 +1456,17 @@ TULIP_SUFFIXES = (".tlp",)
 # 整份拒绝。只认专用扩展名
 # .gdf。
 GDF_SUFFIXES = (".gdf",)
+# UCINET DL 图后缀（ADR-975）：
+# .dl 是 UCINET 的 Data
+# Language 纯文本（dl 头声明维
+# 度/布局/标签，data: 后是矩阵
+# 值或边/节点表，文字全在标签
+# 里）。判定一律
+# name.lower().endswith；没有
+# dl/data:、标签数对不上形不符
+# 整份拒绝。只认专用扩展名
+# .dl。
+DL_SUFFIXES = (".dl",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2165,6 +2176,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_gdf(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(DL_SUFFIXES):
+                # ADR-975：夹内 UCINET
+                # DL 图同顶层口径展开，
+                # 抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_dl(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -31739,6 +31757,528 @@ def _expand_gdf(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "GUESS 图", _gdf_lines(document))
 
 
+# ---- UCINET DL 图展开（ADR-975） ----
+_MAX_DL_LINES = 100_000
+_MAX_DL_TEXT_CHARS = 16_000_000
+_DL_FORMATS = {
+    "fullmatrix",
+    "edgelist1",
+    "edgelist2",
+    "nodelist1",
+    "nodelist2",
+    "upperhalf",
+    "lowerhalf",
+}
+_DL_NUMBER = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?")
+
+
+def _dl_value(token: str) -> float | None:
+    """DL 数值 token → float（非数回 None）。"""
+    if _DL_NUMBER.fullmatch(token) is None:
+        return None
+    return float(token)
+
+
+def _dl_header(header: str) -> dict | None:
+    """DL 头（data: 之前）→ 声明表（形不符回 None）。
+
+    头里是 dl 之后的声明：n/nr/nc/
+    nm 维度、format 布局、diagonal
+    对角、labels/row labels/column
+    labels/matrix labels 标签表（逗
+    号/空白/等号分隔，可跨行），或
+    labels embedded 表示标签埋在数
+    据里。未知声明整份拒绝，不猜。
+    """
+    normalized = re.sub(r"\s*=\s*", "=", header)
+    tokens = [token for token in re.split(r"[\s,]+", normalized) if token]
+    result: dict = {
+        "labels": None,
+        "row_labels": None,
+        "column_labels": None,
+        "matrix_labels": None,
+        "labels_embedded": False,
+        "row_embedded": False,
+        "column_embedded": False,
+    }
+    seen: set[str] = set()
+    index = 0
+
+    def collect(start: int) -> tuple[list[str], int]:
+        found: list[str] = []
+        cursor = start
+        while cursor < len(tokens):
+            token = tokens[cursor]
+            lowered = token.lower()
+            if lowered in {"row", "column", "col", "matrix", "labels", "labels:"}:
+                break
+            if lowered.startswith("labels:"):
+                break
+            if re.match(r"(n|nr|nc|nm|format|diagonal)=", lowered):
+                break
+            found.extend(part for part in token.split("=") if part)
+            cursor += 1
+        return found, cursor
+
+    while index < len(tokens):
+        token = tokens[index]
+        lowered = token.lower()
+        scope = None
+        rest = ""
+        if lowered in {"row", "column", "col", "matrix"}:
+            scope = {"row": "row", "column": "column", "col": "column"}.get(
+                lowered, "matrix"
+            )
+            index += 1
+            if index >= len(tokens):
+                return None
+            lowered = tokens[index].lower()
+            if lowered.startswith("labels:"):
+                rest = tokens[index][len("labels:") :]
+            elif lowered != "labels":
+                return None
+            index += 1
+        elif lowered == "labels" or lowered.startswith("labels:"):
+            scope = "labels"
+            if lowered.startswith("labels:"):
+                rest = token[len("labels:") :]
+            index += 1
+        if scope is not None:
+            if scope in seen:
+                return None
+            seen.add(scope)
+            embedded = False
+            if index < len(tokens) and tokens[index].lower() in {
+                "embedded",
+                "embedded:",
+            }:
+                embedded = True
+                index += 1
+            if scope == "matrix" and embedded:
+                return None
+            labels, index = collect(index)
+            if rest:
+                labels = [rest, *labels]
+            if embedded and labels:
+                return None
+            if not embedded and not labels:
+                return None
+            cleaned = [_docbook_clean(label) for label in labels]
+            if any(not label for label in cleaned):
+                return None
+            if len({label.casefold() for label in cleaned}) != len(cleaned):
+                return None
+            if scope == "labels":
+                result["labels"] = cleaned or None
+                result["labels_embedded"] = embedded
+            elif scope == "matrix":
+                result["matrix_labels"] = cleaned
+            else:
+                result[f"{scope}_labels"] = cleaned or None
+                result[f"{scope}_embedded"] = embedded
+            continue
+        match = re.fullmatch(r"(n|nr|nc|nm|format|diagonal)=(.+)", lowered)
+        if match is None:
+            return None
+        key, value = match.groups()
+        if key in seen:
+            return None
+        seen.add(key)
+        if key == "format":
+            if value not in _DL_FORMATS:
+                return None
+            result["format"] = value
+        elif key == "diagonal":
+            if value not in {"present", "absent"}:
+                return None
+            result["diagonal"] = value
+        else:
+            if not value.isdigit() or not 1 <= int(value) <= 100_000:
+                return None
+            result[key] = int(value)
+        index += 1
+    return result
+
+
+def _dl_lines(document: Path) -> list[str]:
+    """一份 UCINET DL 图 → 标签/关系行（坏文件回空）。
+
+    .dl 是 UCINET 的 Data Language
+    纯文本：dl 开头声明维度（n 或
+    nr/nc、nm 多矩阵）、布局
+    format 与标签（labels/row
+    labels/column labels/matrix
+    labels，或 labels embedded 把
+    标签埋进数据），data: 之后是
+    矩阵值或边/节点表，文字全在标
+    签里、数值只是关系强弱。节点
+    标签逐行出（矩形二模先行标签
+    后列标签），非零关系拼箭头行
+    （upperhalf/lowerhalf 对称矩
+    阵拼无向线），多矩阵有 matrix
+    labels 时作标题行随关系。没有
+    dl/data:、维度或标签数对不
+    上、编号越界、埋入标签不在标
+    签表、数值个数对不上形不符整
+    份拒绝，不按后缀猜；没有标签
+    也没埋标签的纯数字图没有节点
+    文字不认。编码走本地文本单点
+    （BOM/UTF-8/GB18030）；文件
+    封顶 64MiB，行/字数封顶同
+    GUESS。
+    """
+    try:
+        text = decode_local_text(read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return []
+    head = re.match(r"\s*dl\b", text, re.IGNORECASE)
+    marker = re.search(r"\bdata\s*:", text, re.IGNORECASE)
+    if head is None or marker is None or marker.start() < head.end():
+        return []
+    header = _dl_header(text[head.end() : marker.start()])
+    if header is None:
+        return []
+    data = text[marker.end() :]
+    fmt = header.get("format", "fullmatrix")
+    diagonal = header.get("diagonal", "present") == "present"
+    matrices = header.get("nm", 1)
+    if matrices > 1000:
+        return []
+    rectangular = fmt in {"edgelist2", "nodelist2"}
+    if "n" in header:
+        rows = columns = header["n"]
+        if header.get("nr", rows) != rows or header.get("nc", columns) != columns:
+            return []
+    elif "nr" in header and "nc" in header:
+        rows, columns = header["nr"], header["nc"]
+    else:
+        return []
+    if rectangular and "n" in header:
+        return []
+    if fmt in {"edgelist1", "nodelist1", "upperhalf", "lowerhalf"} and rows != columns:
+        return []
+    labels = header["labels"]
+    row_labels = header["row_labels"]
+    column_labels = header["column_labels"]
+    matrix_labels = header["matrix_labels"]
+    if labels is not None:
+        if len(labels) != rows or rows != columns:
+            return []
+        if row_labels is not None and row_labels != labels:
+            return []
+        if column_labels is not None and column_labels != labels:
+            return []
+        row_labels = column_labels = labels
+    if row_labels is not None and len(row_labels) != rows:
+        return []
+    if column_labels is not None and len(column_labels) != columns:
+        return []
+    if matrix_labels is not None and len(matrix_labels) != matrices:
+        return []
+    row_embedded = header["labels_embedded"] or header["row_embedded"]
+    column_embedded = header["labels_embedded"] or header["column_embedded"]
+    if rows == columns and not rectangular:
+        # 方阵一模只给一侧标签时另一
+        # 侧同表（UCINET 方阵行列同
+        # 名），埋入侧也按此表校验。
+        if row_labels is None and column_labels is not None and not row_embedded:
+            row_labels = column_labels
+        if column_labels is None and row_labels is not None and not column_embedded:
+            column_labels = row_labels
+    if fmt in {"upperhalf", "lowerhalf"} and (row_embedded or column_embedded):
+        return []
+    if row_labels is None and not row_embedded:
+        return []
+    if column_labels is None and not column_embedded:
+        return []
+
+    # 数据切成矩阵块：| / ! 独立 token
+    # 是多矩阵分隔，其余按逗号/换行
+    # 切条目（边表/节点表一条一关系
+    # 组，矩阵形则摊平 token 流）。
+    chunks: list[list[list[str]]] = [[]]
+    separated = False
+    for segment in re.split(r"[,\n]", data):
+        entry: list[str] = []
+        for token in segment.split():
+            if token in {"|", "!"}:
+                if entry:
+                    chunks[-1].append(entry)
+                    entry = []
+                chunks.append([])
+                separated = True
+            else:
+                entry.append(token)
+        if entry:
+            chunks[-1].append(entry)
+    if separated and len(chunks) != matrices:
+        return []
+    if any(not chunk for chunk in chunks):
+        return []
+    if (
+        not separated
+        and matrices > 1
+        and fmt
+        not in {
+            "fullmatrix",
+            "upperhalf",
+            "lowerhalf",
+        }
+    ):
+        return []
+
+    collected_rows: list[str] = []
+    # 方阵一模行列同表：只作目标出
+    # 现的节点也要进节点行，共用一
+    # 张收集表；矩形二模行列分开。
+    square_mode = (
+        fmt in {"edgelist1", "nodelist1", "upperhalf", "lowerhalf"}
+        or labels is not None
+        or header["labels_embedded"]
+        or "n" in header
+    )
+    collected_columns: list[str] = collected_rows if square_mode else []
+
+    def resolve(
+        token: str,
+        known: list[str] | None,
+        embedded: bool,
+        collected: list[str],
+        limit: int,
+    ) -> str | None:
+        if embedded:
+            cleaned = _docbook_clean(token)
+            if not cleaned:
+                return None
+            if known is not None:
+                for label in known:
+                    if label.casefold() == cleaned.casefold():
+                        return label
+                return None
+            for label in collected:
+                if label.casefold() == cleaned.casefold():
+                    return label
+            if len(collected) >= limit:
+                return None
+            collected.append(cleaned)
+            return cleaned
+        if known is None or not token.isdigit():
+            return None
+        position = int(token)
+        if not 1 <= position <= len(known):
+            return None
+        return known[position - 1]
+
+    relations: list[list[str]] = []
+    for chunk in chunks:
+        lines: list[str] = []
+        if fmt in {"fullmatrix", "upperhalf", "lowerhalf"}:
+            tokens = [token for entry in chunk for token in entry]
+            per_matrix = None
+            if fmt == "fullmatrix":
+                width = columns if diagonal or rows != columns else columns - 1
+                per_matrix = rows * width
+                if row_embedded:
+                    per_matrix += rows
+                if column_embedded:
+                    per_matrix += columns
+            else:
+                per_matrix = (
+                    rows * (rows + 1) // 2 if diagonal else rows * (rows - 1) // 2
+                )
+            if separated or matrices == 1:
+                groups = [tokens]
+            else:
+                if len(tokens) != per_matrix * matrices:
+                    return []
+                groups = [
+                    tokens[i * per_matrix : (i + 1) * per_matrix]
+                    for i in range(matrices)
+                ]
+            for group in groups:
+                if len(group) != per_matrix:
+                    return []
+                cursor = 0
+                embedded_columns = None
+                if fmt == "fullmatrix" and column_embedded:
+                    embedded_columns = []
+                    for token in group[cursor : cursor + columns]:
+                        label = resolve(
+                            token, column_labels, True, collected_columns, columns
+                        )
+                        if label is None:
+                            return []
+                        embedded_columns.append(label)
+                    cursor += columns
+                    if len({label.casefold() for label in embedded_columns}) != columns:
+                        return []
+                if fmt == "fullmatrix":
+                    width = columns if diagonal or rows != columns else columns - 1
+                    for row_index in range(rows):
+                        if row_embedded:
+                            row_label = resolve(
+                                group[cursor],
+                                row_labels,
+                                True,
+                                collected_rows,
+                                rows,
+                            )
+                            cursor += 1
+                            if row_label is None:
+                                return []
+                            if (
+                                embedded_columns is not None
+                                and square_mode
+                                and row_label.casefold()
+                                != embedded_columns[row_index].casefold()
+                            ):
+                                return []
+                        elif row_labels is not None:
+                            row_label = row_labels[row_index]
+                        else:
+                            return []
+                        targets = []
+                        for column_index in range(columns):
+                            if not diagonal and rows == columns:
+                                if column_index == row_index:
+                                    continue
+                            targets.append(column_index)
+                        for column_index in targets:
+                            value = _dl_value(group[cursor])
+                            cursor += 1
+                            if value is None:
+                                return []
+                            if value == 0:
+                                continue
+                            if embedded_columns is not None:
+                                column_label = embedded_columns[column_index]
+                            elif column_labels is not None:
+                                column_label = column_labels[column_index]
+                            else:
+                                return []
+                            lines.append(f"{row_label} → {column_label}")
+                    if cursor != len(group):
+                        return []
+                else:
+                    pairs = []
+                    for i in range(rows):
+                        for j in range(rows):
+                            if fmt == "upperhalf" and (j > i or (diagonal and j == i)):
+                                pairs.append((i, j))
+                            if fmt == "lowerhalf" and (j < i or (diagonal and j == i)):
+                                pairs.append((i, j))
+                    if len(pairs) != len(group):
+                        return []
+                    node_labels = row_labels or column_labels
+                    if node_labels is None:
+                        return []
+                    for (i, j), token in zip(pairs, group, strict=True):
+                        value = _dl_value(token)
+                        if value is None:
+                            return []
+                        if value != 0:
+                            lines.append(f"{node_labels[i]} — {node_labels[j]}")
+                relations.append(lines)
+                lines = []
+            continue
+        for entry in chunk:
+            if fmt in {"edgelist1", "edgelist2"}:
+                if len(entry) not in {2, 3}:
+                    return []
+                source = resolve(
+                    entry[0], row_labels, row_embedded, collected_rows, rows
+                )
+                target = resolve(
+                    entry[1],
+                    column_labels,
+                    column_embedded,
+                    collected_columns,
+                    columns,
+                )
+                if source is None or target is None:
+                    return []
+                if len(entry) == 3:
+                    value = _dl_value(entry[2])
+                    if value is None:
+                        return []
+                    if value == 0:
+                        continue
+                lines.append(f"{source} → {target}")
+            else:
+                source = resolve(
+                    entry[0], row_labels, row_embedded, collected_rows, rows
+                )
+                if source is None:
+                    return []
+                for token in entry[1:]:
+                    target = resolve(
+                        token,
+                        column_labels,
+                        column_embedded,
+                        collected_columns,
+                        columns,
+                    )
+                    if target is None:
+                        return []
+                    lines.append(f"{source} → {target}")
+        relations.append(lines)
+    if len(relations) != matrices:
+        return []
+    node_lines: list[str] = []
+    if square_mode:
+        node_lines = row_labels or column_labels or collected_rows
+    else:
+        node_lines = (row_labels or collected_rows) + (
+            column_labels or collected_columns
+        )
+    if not node_lines:
+        return []
+    lines = []
+    total = 0
+
+    def add(line: str) -> bool:
+        nonlocal total
+        if not line:
+            return True
+        if len(lines) >= _MAX_DL_LINES or total + len(line) > _MAX_DL_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        return True
+
+    for label in node_lines:
+        if not add(label):
+            return lines
+    for position, group in enumerate(relations):
+        if matrix_labels is not None and not add(matrix_labels[position]):
+            return lines
+        for relation in group:
+            if not add(relation):
+                return lines
+    return lines
+
+
+def _expand_dl(document: Path) -> list[tuple[str, str]]:
+    """展开 UCINET DL 图 → [(text, URL)]。
+
+    与 GUESS 同缓存口径
+    （ADR-975）：标签/关系抽成单
+    个纯文本 .txt 进
+    typetype-import-dl 缓存；坏文
+    件/没有标签文字回 []，调用方
+    按空包承接。只读本地文件。
+    """
+    if not document.name.lower().endswith(DL_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-dl")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "UCINET DL 图", _dl_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -32727,6 +33267,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_gdf(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(DL_SUFFIXES):
+            # ADR-975：UCINET DL 图
+            # 标签与关系抽成单个文本进
+            # 文本组（占原文件在队列中
+            # 的位置）；不存在的无从展
+            # 开、不按后缀照收（同
+            # GUESS）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_dl(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
