@@ -1665,6 +1665,15 @@ PROTO_SUFFIXES = (".proto",)
 # 可抽文字整份拒绝。只认
 # 专用扩展名 .thrift。
 THRIFT_SUFFIXES = (".thrift",)
+# Cap'n Proto 后缀（ADR-994）：
+# .capnp 是 Cap'n Proto
+# 模式定义形（struct/enum/
+# interface）。判定一律
+# name.lower().endswith；
+# 句法损坏、没有定义、没有
+# 可抽文字整份拒绝。只认
+# 专用扩展名 .capnp。
+CAPNP_SUFFIXES = (".capnp",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2523,6 +2532,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 开，抽出的正文占原
                 # 文件位置。
                 for member_kind, member_url in _expand_thrift(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(CAPNP_SUFFIXES):
+                # ADR-994：夹内
+                # Cap'n Proto 同顶层
+                # 口径展开，抽出的正
+                # 文占原文件位置。
+                for member_kind, member_url in _expand_capnp(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -40409,6 +40426,579 @@ def _expand_thrift(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Thrift", _thrift_lines(document))
 
 
+# ---- Cap'n Proto 展开（ADR-994） ----
+_MAX_CAPNP_LINES = 100_000
+_MAX_CAPNP_TEXT_CHARS = 16_000_000
+
+
+def _capnp_tokens(text: str) -> list[tuple[str, str]] | None:
+    """Cap'n Proto 文本 → 有界词元列（坏形回 None 整份拒绝）。
+
+    词元口径同 Thrift，注释只有 # 行注释，字符串只有
+    双引号，另认 $@-> 标点（注解/字段编号/方法返回）。
+    未闭合字符串、非法字符整份拒绝；词元封顶 100 万
+    防病态输入。
+    """
+    tokens: list[tuple[str, str]] = []
+    i, n = 0, len(text)
+    escapes = {
+        "n": "\n",
+        "t": "\t",
+        "r": "\r",
+        "\\": "\\",
+        "'": "'",
+        '"': '"',
+        "a": "\a",
+        "b": "\b",
+        "f": "\f",
+        "v": "\v",
+    }
+    while i < n:
+        ch = text[i]
+        if ch.isspace() or ch == "\ufeff":
+            i += 1
+            continue
+        if ch == "#":
+            end = text.find("\n", i)
+            if end < 0:
+                end = n
+            tokens.append(("comment", text[i + 1 : end].strip()))
+            i = end
+            continue
+        if ch == '"':
+            i += 1
+            buf: list[str] = []
+            closed = False
+            while i < n:
+                cur = text[i]
+                if cur == '"':
+                    closed = True
+                    i += 1
+                    break
+                if cur == "\n":
+                    return None
+                if cur == "\\":
+                    i += 1
+                    if i >= n:
+                        return None
+                    esc = text[i]
+                    if esc in escapes:
+                        buf.append(escapes[esc])
+                        i += 1
+                    elif esc == "x":
+                        digits = text[i + 1 : i + 3]
+                        if len(digits) != 2 or any(
+                            c not in "0123456789abcdefABCDEF" for c in digits
+                        ):
+                            return None
+                        buf.append(chr(int(digits, 16)))
+                        i += 3
+                    elif esc == "u":
+                        digits = text[i + 1 : i + 5]
+                        if len(digits) != 4 or any(
+                            c not in "0123456789abcdefABCDEF" for c in digits
+                        ):
+                            return None
+                        buf.append(chr(int(digits, 16)))
+                        i += 5
+                    elif esc == "U":
+                        digits = text[i + 1 : i + 9]
+                        if len(digits) != 8 or any(
+                            c not in "0123456789abcdefABCDEF" for c in digits
+                        ):
+                            return None
+                        buf.append(chr(int(digits, 16)))
+                        i += 9
+                    else:
+                        buf.append(esc)
+                        i += 1
+                    continue
+                buf.append(cur)
+                i += 1
+            if not closed:
+                return None
+            tokens.append(("string", "".join(buf)))
+            continue
+        if ch.isalpha() or ch == "_":
+            j = i + 1
+            while j < n and (text[j].isalnum() or text[j] == "_"):
+                j += 1
+            tokens.append(("name", text[i:j]))
+            i = j
+            continue
+        if ch.isdigit() or (ch == "." and i + 1 < n and text[i + 1].isdigit()):
+            j = i
+            while j < n and (text[j].isalnum() or text[j] in "._+-"):
+                if text[j] in "+-" and text[j - 1] not in "eE":
+                    break
+                j += 1
+            tokens.append(("number", text[i:j]))
+            i = j
+            continue
+        if ch in "{}()[]:;,.=@$+-<>":
+            tokens.append((ch, ch))
+            i += 1
+            continue
+        return None
+    if len(tokens) > 1_000_000:
+        return None
+    return tokens
+
+
+def _capnp_lines(document: Path) -> list[str]:
+    """一份 Cap'n Proto 文档 → 结构体与字段行（坏文件回空）。
+
+    .capnp 是 Cap'n Proto 模式定义形：文件 ID 与
+    $注解、using 导入、struct/interface/enum/
+    annotation/const 定义混排，字段带 @编号 与类型，
+    union/group 嵌套，注释（#）写在定义与字段之前。
+    抽取口径：注释正文逐行出，导入/别名/常量逐行出，
+    结构体/接口/枚举作段头，字段逐行出「字段名 类型
+    编号」，方法出「方法 名称 参数 返回 结果」。编码
+    走 decode_local_text 本地文本单点；文件封顶
+    64MiB，行/字数封顶同 Thrift。句法损坏、没有
+    定义、没有可抽文字整份拒绝。
+    """
+    try:
+        text = decode_local_text(read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return []
+    tokens = _capnp_tokens(text)
+    if not tokens:
+        return []
+
+    class Bad(Exception):
+        pass
+
+    lines: list[str] = []
+    state = {"pos": 0, "total": 0, "definitions": 0}
+
+    def add(line: str) -> None:
+        line = " ".join(line.split())
+        if not line:
+            return
+        if len(lines) >= _MAX_CAPNP_LINES:
+            return
+        if state["total"] + len(line) > _MAX_CAPNP_TEXT_CHARS:
+            return
+        state["total"] += len(line)
+        lines.append(line)
+
+    def peek() -> tuple[str, str] | None:
+        pos = state["pos"]
+        return tokens[pos] if pos < len(tokens) else None
+
+    def take() -> tuple[str, str]:
+        tok = peek()
+        if tok is None:
+            raise Bad
+        state["pos"] += 1
+        return tok
+
+    def expect(kind: str) -> str:
+        tok = take()
+        if tok[0] != kind:
+            raise Bad
+        return tok[1]
+
+    def accept(kind: str, value: str | None = None) -> bool:
+        tok = peek()
+        if tok is not None and tok[0] == kind and (value is None or tok[1] == value):
+            state["pos"] += 1
+            return True
+        return False
+
+    def emit_comments() -> None:
+        while True:
+            tok = peek()
+            if tok is None or tok[0] != "comment":
+                return
+            state["pos"] += 1
+            for raw in tok[1].splitlines():
+                add(raw)
+
+    def qualified_name() -> str:
+        parts = [expect("name")]
+        while accept("."):
+            parts.append(expect("name"))
+        return ".".join(parts)
+
+    def value(depth: int = 0) -> str:
+        if depth > 32:
+            raise Bad
+        tok = peek()
+        if tok is None:
+            raise Bad
+        if tok[0] == "string":
+            return take()[1]
+        if tok[0] in "+-":
+            sign = take()[0]
+            inner = value(depth + 1)
+            return inner if sign == "+" else f"-{inner}"
+        if tok[0] == "number":
+            return take()[1]
+        if tok[0] == "name":
+            return qualified_name()
+        if tok[0] == "[":
+            take()
+            items = []
+            while not accept("]"):
+                emit_comments()
+                if accept("]"):
+                    break
+                items.append(value(depth + 1))
+                accept(",")
+            return "、".join(items) or "空"
+        if tok[0] == "(":
+            take()
+            items = []
+            while not accept(")"):
+                emit_comments()
+                if accept(")"):
+                    break
+                key = expect("name")
+                expect("=")
+                items.append(f"{key} {value(depth + 1)}")
+                accept(",")
+            return "、".join(items) or "空"
+        raise Bad
+
+    def annotations() -> list[str]:
+        # $名称 或 $名称(值)：字符串值附注，非字符串只消费不进正文
+        notes: list[str] = []
+        while accept("$"):
+            qualified_name()
+            if accept("("):
+                tok = peek()
+                nxt = (
+                    tokens[state["pos"] + 1] if state["pos"] + 1 < len(tokens) else None
+                )
+                if tok is not None and tok[0] == "name" and nxt == ("=", "="):
+                    # 结构体形注解值 $名称(字段 = 值, ...)
+                    items = []
+                    while not accept(")"):
+                        emit_comments()
+                        if accept(")"):
+                            break
+                        key = expect("name")
+                        expect("=")
+                        items.append(f"{key} {value()}")
+                        accept(",")
+                    if items:
+                        notes.append("、".join(items))
+                else:
+                    rendered = value()
+                    expect(")")
+                    if tok is not None and tok[0] == "string":
+                        notes.append(rendered)
+        return notes
+
+    def type_name(depth: int = 0) -> str:
+        if depth > 32:
+            raise Bad
+        rendered = qualified_name()
+        if accept("("):
+            args = []
+            while not accept(")"):
+                emit_comments()
+                if accept(")"):
+                    break
+                args.append(type_name(depth + 1))
+                accept(",")
+            rendered += "(" + ", ".join(args) + ")"
+        return rendered
+
+    def generic_params() -> list[str]:
+        params: list[str] = []
+        if not accept("("):
+            return params
+        while not accept(")"):
+            emit_comments()
+            if accept(")"):
+                break
+            params.append(expect("name"))
+            accept(",")
+        return params
+
+    def ordinal() -> str:
+        expect("@")
+        return expect("number")
+
+    def parse_using() -> None:
+        # using 名称 = import "路径" / using 名称 = 限定名
+        if accept("name", "import"):
+            path = expect("string")
+            notes = annotations()
+            expect(";")
+            add(f"导入 {path} " + " ".join(notes))
+            return
+        name = expect("name")
+        expect("=")
+        if accept("name", "import"):
+            path = expect("string")
+            suffix = ""
+            while accept("."):
+                suffix += "." + expect("name")
+            notes = annotations()
+            expect(";")
+            add(f"导入 {name} {path}{suffix} " + " ".join(notes))
+            return
+        target = type_name()
+        notes = annotations()
+        expect(";")
+        add(f"别名 {name} {target} " + " ".join(notes))
+
+    def parse_const() -> None:
+        name = expect("name")
+        expect(":")
+        kind = type_name()
+        expect("=")
+        rendered = value()
+        notes = annotations()
+        expect(";")
+        add(f"常量 {name} {kind} {rendered} " + " ".join(notes))
+        state["definitions"] += 1
+
+    def parse_annotation_decl() -> None:
+        name = expect("name")
+        targets = generic_params()
+        expect(":")
+        kind = type_name()
+        notes = annotations()
+        expect(";")
+        add(f"注解 {name} {'、'.join(targets)} {kind} " + " ".join(notes))
+        state["definitions"] += 1
+
+    def parse_enum() -> None:
+        name = expect("name")
+        notes = annotations()
+        expect("{")
+        add(f"枚举 {name} " + " ".join(notes))
+        state["definitions"] += 1
+        while True:
+            emit_comments()
+            if accept("}"):
+                break
+            member = expect("name")
+            number = ordinal()
+            notes = annotations()
+            expect(";")
+            add(f"{member} {number} " + " ".join(notes))
+
+    def parse_field_list(depth: int) -> None:
+        # struct/union/group 体：字段、嵌套定义、匿名 union
+        if depth > 32:
+            raise Bad
+        while True:
+            emit_comments()
+            if accept("}"):
+                return
+            tok = peek()
+            if tok is None:
+                raise Bad
+            if tok[0] == "$":
+                for note in annotations():
+                    add(note)
+                expect(";")
+                continue
+            if tok[0] != "name":
+                raise Bad
+            word = tok[1]
+            if word == "union":
+                take()
+                notes = annotations()
+                expect("{")
+                add("联合体 " + " ".join(notes))
+                parse_field_list(depth + 1)
+                continue
+            if word in ("struct", "interface", "enum", "annotation", "const", "using"):
+                take()
+                parse_decl(word, depth + 1)
+                continue
+            name = take()[1]
+            number = ordinal()
+            expect(":")
+            inner = peek()
+            if (
+                inner is not None
+                and inner[0] == "name"
+                and inner[1]
+                in (
+                    "union",
+                    "group",
+                )
+            ):
+                kind_word = take()[1]
+                notes = annotations()
+                expect("{")
+                label = "联合体" if kind_word == "union" else "组"
+                add(f"{label} {name} {number} " + " ".join(notes))
+                parse_field_list(depth + 1)
+                continue
+            kind = type_name()
+            rendered = f"{name} {kind} {number}"
+            if accept("="):
+                rendered += f" 默认 {value()}"
+            notes = annotations()
+            expect(";")
+            add(rendered + " " + " ".join(notes))
+
+    def parse_struct(depth: int) -> None:
+        name = expect("name")
+        params = generic_params()
+        notes = annotations()
+        expect("{")
+        header = f"结构体 {name}"
+        if params:
+            header += " " + " ".join(params)
+        add(header + " " + " ".join(notes))
+        state["definitions"] += 1
+        parse_field_list(depth)
+
+    def param_list() -> list[str]:
+        expect("(")
+        params = []
+        while not accept(")"):
+            emit_comments()
+            if accept(")"):
+                break
+            name = expect("name")
+            expect(":")
+            kind = type_name()
+            rendered = f"{name} {kind}"
+            if accept("="):
+                rendered += f" 默认 {value()}"
+            notes = annotations()
+            if notes:
+                rendered += " " + " ".join(notes)
+            params.append(rendered)
+            accept(",")
+        return params
+
+    def parse_interface(depth: int) -> None:
+        if depth > 32:
+            raise Bad
+        name = expect("name")
+        params = generic_params()
+        header = f"接口 {name}"
+        if params:
+            header += " " + " ".join(params)
+        if accept("name", "extends"):
+            expect("(")
+            bases = []
+            while not accept(")"):
+                emit_comments()
+                if accept(")"):
+                    break
+                bases.append(type_name())
+                accept(",")
+            if bases:
+                header += " 继承 " + "、".join(bases)
+        notes = annotations()
+        expect("{")
+        add(header + " " + " ".join(notes))
+        state["definitions"] += 1
+        while True:
+            emit_comments()
+            if accept("}"):
+                break
+            tok = peek()
+            if tok is None:
+                raise Bad
+            if tok[0] == "$":
+                for note in annotations():
+                    add(note)
+                expect(";")
+                continue
+            if tok[0] != "name":
+                raise Bad
+            word = tok[1]
+            if word in ("struct", "interface", "enum", "annotation", "const", "using"):
+                take()
+                parse_decl(word, depth + 1)
+                continue
+            method = take()[1]
+            number = ordinal()
+            args = param_list()
+            rendered = f"方法 {method} {number}"
+            if args:
+                rendered += " " + "、".join(args)
+            if accept("-"):
+                expect(">")
+                results = param_list()
+                if results:
+                    rendered += " 返回 " + "、".join(results)
+            notes = annotations()
+            expect(";")
+            add(rendered + " " + " ".join(notes))
+
+    def parse_decl(word: str, depth: int) -> None:
+        if word == "struct":
+            parse_struct(depth)
+        elif word == "interface":
+            parse_interface(depth)
+        elif word == "enum":
+            parse_enum()
+        elif word == "annotation":
+            parse_annotation_decl()
+        elif word == "const":
+            parse_const()
+        elif word == "using":
+            parse_using()
+        else:
+            raise Bad
+
+    try:
+        while True:
+            emit_comments()
+            tok = peek()
+            if tok is None:
+                break
+            if tok[0] == "@":
+                # 文件 ID 行 @0x...; 不进正文
+                take()
+                expect("number")
+                expect(";")
+                continue
+            if tok[0] == "$":
+                for note in annotations():
+                    add(note)
+                expect(";")
+                continue
+            if tok[0] != "name":
+                raise Bad
+            word = take()[1]
+            parse_decl(word, 0)
+    except (Bad, ValueError):
+        return []
+    if not state["definitions"] or not lines:
+        return []
+    return lines
+
+
+def _expand_capnp(document: Path) -> list[tuple[str, str]]:
+    """展开 Cap'n Proto → [(text, URL)]。
+
+    与 Thrift 同缓存口径
+    （ADR-994）：结构体与字段
+    抽成单个纯文本 .txt 进
+    typetype-import-capnp
+    缓存；坏文件/没有可抽文
+    字回 []，调用方按空包承
+    接。只读本地文件。行/字
+    数封顶同 Thrift。
+    """
+    if not document.name.lower().endswith(CAPNP_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-capnp")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Cap'n Proto", _capnp_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -41630,6 +42220,19 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_thrift(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(CAPNP_SUFFIXES):
+            # ADR-994：Cap'n
+            # Proto 结构体与字段抽
+            # 成单个文本进文本组
+            # （占原文件在队列中的
+            # 位置）；不存在的无从
+            # 展开、不按后缀照收
+            # （同 Thrift）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_capnp(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

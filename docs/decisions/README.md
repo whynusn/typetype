@@ -1010,6 +1010,7 @@
 | 991 | [GraphQL .graphql/.gql 导入](./991-graphql-import.md) | 2026-12-25 | accepted |
 | 992 | [Protobuf .proto 导入](./992-proto-import.md) | 2026-12-25 | accepted |
 | 993 | [Thrift .thrift 导入](./993-thrift-import.md) | 2026-12-25 | accepted |
+| 994 | [Cap'n Proto .capnp 导入](./994-capnp-import.md) | 2026-12-25 | accepted |
 
 ---
 
