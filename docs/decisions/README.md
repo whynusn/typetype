@@ -990,6 +990,7 @@
 | 971 | [SIF 图 .sif 导入](./971-sif-import.md) | 2026-12-24 | accepted |
 | 972 | [LEDA 图 .gw/.lgr 导入](./972-leda-import.md) | 2026-12-24 | accepted |
 | 973 | [Tulip 图 .tlp 导入](./973-tulip-import.md) | 2026-12-24 | accepted |
+| 974 | [GUESS 图 .gdf 导入](./974-gdf-import.md) | 2026-12-24 | accepted |
 
 ---
 

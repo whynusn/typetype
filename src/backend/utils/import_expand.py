@@ -1445,6 +1445,17 @@ LEDA_SUFFIXES = (".gw", ".lgr")
 # .tlp（.tlpz/.tlp.gz 压缩形
 # 不在此列）。
 TULIP_SUFFIXES = (".tlp",)
+# GUESS 图后缀（ADR-974）：.gdf
+# 是 GUESS 的类 CSV 纯文本图
+# （nodedef>/edgedef> 两段头声
+# 明列、逐行节点/边，端点靠
+# name 互指，文字在 label 与自
+# 定义字符串属性列里）。判定一
+# 律 name.lower().endswith；没
+# 有 nodedef、列数/端点形不符
+# 整份拒绝。只认专用扩展名
+# .gdf。
+GDF_SUFFIXES = (".gdf",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2147,6 +2158,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_tulip(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(GDF_SUFFIXES):
+                # ADR-974：夹内 GUESS 图
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_gdf(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -31385,6 +31403,342 @@ def _expand_tulip(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Tulip 图", _tulip_lines(document))
 
 
+# ---- GUESS 图展开（ADR-974） ----
+_MAX_GDF_LINES = 100_000
+_MAX_GDF_TEXT_CHARS = 16_000_000
+_GDF_TEXT_TYPES = {"", "varchar", "char", "character", "text", "string"}
+_GDF_TYPE_WORDS = _GDF_TEXT_TYPES | {
+    "boolean",
+    "bool",
+    "int",
+    "integer",
+    "long",
+    "double",
+    "float",
+    "real",
+    "date",
+}
+# 绘图/布局列不进正文（同 Tulip
+# view* 口径）：颜色、显隐、尺寸、
+# 坐标与边宽/方向本身不是文字。
+_GDF_DESIGN_COLUMNS = {
+    "color",
+    "ccolor",
+    "visible",
+    "labelvisible",
+    "width",
+    "height",
+    "x",
+    "y",
+    "z",
+    "fixed",
+    "weight",
+    "directed",
+}
+
+
+def _gdf_split_row(line: str) -> list[str] | None:
+    """GDF 一行 → 字段表（引号未闭合回 None）。
+
+    逗号分隔；单/双引号包住的字段
+    里逗号是正文（颜色 '114,116,177'
+    与带逗号的标签都靠它），双写引
+    号还原一个；引号后不是逗号/行尾
+    的按正文里的撇号保留（Gephi 例
+    'A correct 'GDF' file'）。未引
+    字段去首尾空白。
+    """
+    fields: list[str] = []
+    index = 0
+    length = len(line)
+    while True:
+        while index < length and line[index] in " \t":
+            index += 1
+        if index < length and line[index] in "'\"":
+            quote = line[index]
+            index += 1
+            parts: list[str] = []
+            closed = False
+            while index < length:
+                char = line[index]
+                if char == quote:
+                    following = line[index + 1] if index + 1 < length else ""
+                    if following == quote:
+                        parts.append(quote)
+                        index += 2
+                        continue
+                    rest = line[index + 1 :].lstrip(" \t")
+                    if not rest or rest.startswith(","):
+                        closed = True
+                        index += 1
+                        break
+                    parts.append(char)
+                    index += 1
+                    continue
+                parts.append(char)
+                index += 1
+            if not closed:
+                return None
+            fields.append("".join(parts))
+            while index < length and line[index] in " \t":
+                index += 1
+        else:
+            start = index
+            while index < length and line[index] != ",":
+                index += 1
+            fields.append(line[start:index].strip())
+        if index >= length:
+            return fields
+        if line[index] != ",":
+            return None
+        index += 1
+        if index >= length:
+            fields.append("")
+            return fields
+
+
+def _gdf_columns(header: str) -> list[tuple[str, str, str]] | None:
+    """nodedef>/edgedef> 头 → [(列名, 类型, 缺省)]。
+
+    列形如 name VARCHAR、
+    state VARCHAR(32)、无类型的
+    name、directed DEFAULT false；
+    列名可带空格（GUESS 的
+    node 1）。重名/空名形不符回
+    None。
+    """
+    specs = _gdf_split_row(header)
+    if not specs:
+        return None
+    columns: list[tuple[str, str, str]] = []
+    seen: set[str] = set()
+    for spec in specs:
+        tokens = spec.split()
+        if not tokens:
+            return None
+        default = ""
+        lowered = [token.lower() for token in tokens]
+        if "default" in lowered:
+            cut = lowered.index("default")
+            default = " ".join(tokens[cut + 1 :])
+            if len(default) >= 2 and default[0] == default[-1] and default[0] in "'\"":
+                default = default[1:-1]
+            tokens = tokens[:cut]
+            if not tokens:
+                return None
+        column_type = ""
+        if len(tokens) >= 2:
+            base = tokens[-1].lower().split("(", 1)[0]
+            if base in _GDF_TYPE_WORDS:
+                column_type = base
+                tokens = tokens[:-1]
+        name = " ".join(tokens)
+        if not name or name.lower() in seen:
+            return None
+        seen.add(name.lower())
+        columns.append((name, column_type, default))
+    return columns
+
+
+def _gdf_lines(document: Path) -> list[str]:
+    """一份 GUESS 图 → 节点/边行（坏文件回空）。
+
+    .gdf 是 GUESS 的类 CSV 纯文本
+    图：nodedef> 头声明节点列
+    （name 必备、label 可选，其余
+    是属性列）、逐行节点，edgedef>
+    头声明边列（node1/node2 必备，
+    directed/label/weight 可选）、
+    逐行边，端点靠 name 互指。节
+    点文字取 label（没有 label 列
+    时取 name 本身），自定义字符
+    串属性作「题：值」随节点/边，
+    颜色/坐标/尺寸等绘图列与数值
+    布尔列不进正文，缺值按列
+    DEFAULT 补位；边按 directed
+    拼箭头行（无此列/为假拼无向
+    线，边标签缀后，端点无文字时
+    只出边标签）。没有 nodedef、
+    列数越界、节点重名、端点不在
+    节点表形不符整份拒绝，不按后
+    缀猜。编码走本地文本单点
+    （BOM/UTF-8/GB18030）；文件
+    封顶 64MiB，行/字数封顶同
+    Tulip。没有节点文字不认。
+    """
+    try:
+        text = decode_local_text(read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return []
+    node_columns: list[tuple[str, str, str]] | None = None
+    edge_columns: list[tuple[str, str, str]] | None = None
+    nodes: list[tuple[str, list[str]]] = []
+    displays: dict[str, str] = {}
+    edges: list[tuple[str, str, str, bool, list[str]]] = []
+
+    def values(
+        columns: list[tuple[str, str, str]], row: list[str]
+    ) -> dict[str, str] | None:
+        if len(row) > len(columns):
+            return None
+        padded = row + [""] * (len(columns) - len(row))
+        return {
+            name.lower(): value if value else default
+            for (name, _type, default), value in zip(columns, padded, strict=True)
+        }
+
+    def extras(
+        columns: list[tuple[str, str, str]],
+        row_values: dict[str, str],
+        skip: set[str],
+    ) -> list[str]:
+        found = []
+        for name, column_type, _default in columns:
+            key = name.lower()
+            if key in skip or key in _GDF_DESIGN_COLUMNS:
+                continue
+            if column_type not in _GDF_TEXT_TYPES:
+                continue
+            cleaned = _docbook_clean(row_values[key])
+            if cleaned:
+                found.append(f"{name}：{cleaned}")
+        return found
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        lowered = line.lower()
+        if lowered.startswith("nodedef>"):
+            if node_columns is not None or edge_columns is not None:
+                return []
+            node_columns = _gdf_columns(line[len("nodedef>") :])
+            if node_columns is None:
+                return []
+            if "name" not in {name.lower() for name, _t, _d in node_columns}:
+                return []
+            continue
+        if lowered.startswith("edgedef>"):
+            if node_columns is None or edge_columns is not None:
+                return []
+            edge_columns = _gdf_columns(line[len("edgedef>") :])
+            if edge_columns is None:
+                return []
+            keys = {name.lower().replace(" ", "") for name, _t, _d in edge_columns}
+            if not {"node1", "node2"} <= keys:
+                return []
+            continue
+        row = _gdf_split_row(line)
+        if row is None:
+            return []
+        if edge_columns is not None:
+            row_values = values(edge_columns, row)
+            if row_values is None:
+                return []
+            normalized = {
+                key.replace(" ", ""): value for key, value in row_values.items()
+            }
+            source = normalized["node1"].strip()
+            target = normalized["node2"].strip()
+            if source not in displays or target not in displays:
+                return []
+            directed = normalized.get("directed", "").strip().lower() in {
+                "true",
+                "1",
+                "yes",
+                "y",
+                "t",
+            }
+            edges.append(
+                (
+                    source,
+                    target,
+                    _docbook_clean(normalized.get("label", "")),
+                    directed,
+                    extras(
+                        edge_columns,
+                        row_values,
+                        {"node1", "node2", "node 1", "node 2", "label"},
+                    ),
+                )
+            )
+        elif node_columns is not None:
+            row_values = values(node_columns, row)
+            if row_values is None:
+                return []
+            name = row_values["name"].strip()
+            if not name or name in displays:
+                return []
+            if "label" in row_values:
+                display = _docbook_clean(row_values["label"])
+            else:
+                display = _docbook_clean(name)
+            displays[name] = display
+            nodes.append((display, extras(node_columns, row_values, {"name", "label"})))
+        else:
+            return []
+    if node_columns is None or not nodes:
+        return []
+    if not any(display or extra for display, extra in nodes):
+        return []
+    lines: list[str] = []
+    total = 0
+
+    def add(line: str) -> bool:
+        nonlocal total
+        if not line:
+            return True
+        if len(lines) >= _MAX_GDF_LINES or total + len(line) > _MAX_GDF_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        return True
+
+    for display, extra in nodes:
+        if not add(display):
+            return lines
+        for item in extra:
+            if not add(item):
+                return lines
+    for source, target, label, directed, extra in edges:
+        source_label = displays[source]
+        target_label = displays[target]
+        if source_label and target_label:
+            arrow = "→" if directed else "—"
+            relation = f"{source_label} {arrow} {target_label}"
+            if label:
+                relation = f"{relation}：{label}"
+            if not add(relation):
+                return lines
+        elif label and not add(label):
+            return lines
+        for item in extra:
+            if not add(item):
+                return lines
+    return lines
+
+
+def _expand_gdf(document: Path) -> list[tuple[str, str]]:
+    """展开 GUESS 图 → [(text, URL)]。
+
+    与 Tulip 同缓存口径
+    （ADR-974）：节点/边抽成单个
+    纯文本 .txt 进
+    typetype-import-gdf 缓存；坏
+    文件/没有节点文字回 []，调用
+    方按空包承接。只读本地文件。
+    """
+    if not document.name.lower().endswith(GDF_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-gdf")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "GUESS 图", _gdf_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -32362,6 +32716,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_tulip(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(GDF_SUFFIXES):
+            # ADR-974：GUESS 图节点与
+            # 边抽成单个文本进文本组
+            # （占原文件在队列中的位
+            # 置）；不存在的无从展开、
+            # 不按后缀照收（同 Tulip）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_gdf(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
