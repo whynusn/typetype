@@ -1,0 +1,288 @@
+"""Turtle RDF 导入（ADR-986）。
+
+盘点：建模/语义侧已认 PlantUML/Mermaid/D2 图（ADR-976
+至 ADR-978）、OMG 三件套 BPMN/DMN/CMMN（ADR-979 至
+ADR-981）、ArchiMate 架构模型（ADR-982）、UML XMI
+模型（ADR-983）、EMF Ecore 元模型（ADR-984）与 OWL
+本体（ADR-985），唯 W3C Turtle .ttl 全路不认——本体/
+词表/链接数据三元组只能在文本编辑器里逐行看。格式是
+文本：@prefix 前缀声明 + 主谓宾三元组，; 省略主体、,
+省略主谓、[] 空白节点（限制）、() 集合、字面量可带
+语言标签/数据类型。改：有界分词解析抽主体与关系成单
+个纯文本 .txt 进同一缓存与文本预览队列；顶层拖放/粘
+贴/命令行/转发、文本对话框、文件夹内成员都认；句法
+损坏/没有三元组/没有可抽文字不认，压缩包内成员不递
+归。测试数据手写同形结构（含限制/集合/等价/不交/逆
+属性/个体断言/SPARQL 形前缀/GBK 编码）。
+"""
+
+import zipfile
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+from PySide6.QtCore import QObject
+
+from src.backend.presentation.bridge import Bridge
+from src.backend.utils.cli_args import evaluate_cli_args, usage_text
+from src.backend.utils.import_expand import classify_import_urls, file_url_to_path
+
+
+def _names(groups):
+    return [
+        (kind, [Path(file_url_to_path(url)).name for url in urls])
+        for kind, urls in groups
+    ]
+
+
+def _lines(path):
+    groups = classify_import_urls([path.as_uri()])
+    assert len(groups) == 1 and groups[0][0] == "text"
+    return (
+        Path(file_url_to_path(groups[0][1][0])).read_text(encoding="utf-8").splitlines()
+    )
+
+
+_MODEL = (
+    "@prefix ex: <http://example/order#> .\n"
+    "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n"
+    "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+    "<> a owl:Ontology ;\n"
+    '  rdfs:label "订单本体" ;\n'
+    "  owl:imports <http://example/base> .\n"
+    "ex:订单 a owl:Class ;\n"
+    '  rdfs:label "销售订单"@zh ;\n'
+    '  rdfs:comment """客户下单后\n生成""" ;\n'
+    "  rdfs:subClassOf ex:命名元素,\n"
+    "    [ a owl:Restriction ;\n"
+    "      owl:onProperty ex:明细 ;\n"
+    "      owl:someValuesFrom ex:订单明细 ] ;\n"
+    "  owl:equivalentClass ex:采购单 ;\n"
+    "  owl:disjointWith ex:退货单 .\n"
+    "ex:明细 a owl:ObjectProperty ;\n"
+    "  rdfs:domain ex:订单 ;\n"
+    "  rdfs:range ex:订单明细 ;\n"
+    "  owl:inverseOf ex:所属订单 .\n"
+    "ex:状态集合 owl:unionOf ( ex:待支付 ex:已完成 ) .\n"
+    "ex:订单一 a ex:订单 ;\n"
+    "  ex:金额 99.5 ;\n"
+    "  ex:已支付 true .\n"
+)
+_EXPECTED = [
+    "订单本体",
+    "导入 base",
+    "订单",
+    "销售订单",
+    "客户下单后",
+    "生成",
+    "订单 → Class",
+    "订单 → 命名元素",
+    "订单 → 明细（存在 订单明细）",
+    "订单 = 采购单",
+    "订单 ≠ 退货单",
+    "明细",
+    "明细 → ObjectProperty",
+    "明细 定义域 订单",
+    "明细 值域 订单明细",
+    "明细 ↔ 所属订单",
+    "状态集合",
+    "状态集合 = 待支付、已完成",
+    "订单一",
+    "订单一 → 订单",
+    "订单一 金额 99.5",
+    "订单一 已支付 true",
+]
+
+
+def _write_model(path, document=_MODEL):
+    path.write_text(document, encoding="utf-8")
+    return path
+
+
+def test_ttl_subjects_and_relations(tmp_path):
+    # 本体头/导入/类/标签/注释
+    # /父类/限制/等价/不交/属
+    # 性定义域值域/逆属性/集合
+    # /个体与断言逐行出。
+    path = _write_model(tmp_path / "order.ttl")
+    assert _lines(path) == _EXPECTED
+
+
+def test_sparql_prefix_and_same_subject_merged(tmp_path):
+    # SPARQL 形 PREFIX（无句点）
+    # 与同主体多句合并：主体名
+    # 只出一行，关系按文档序。
+    document = (
+        "PREFIX ex: <http://example/order#>\n"
+        "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>\n"
+        'ex:订单 rdfs:label "销售订单" .\n'
+        "ex:订单 rdfs:subClassOf ex:命名元素 .\n"
+    )
+    path = _write_model(tmp_path / "order.ttl", document)
+    assert _lines(path) == ["订单", "销售订单", "订单 → 命名元素"]
+
+
+def test_percent_encoded_and_cardinality_restriction(tmp_path):
+    # IRI 百分号编码解回中文名，
+    # 基数限制出「至少 N」。
+    document = (
+        "@prefix ex: <http://example/order#> .\n"
+        "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+        "<http://example/order#%E8%AE%A2%E5%8D%95> "
+        "<http://www.w3.org/2000/01/rdf-schema#subClassOf> "
+        "[ owl:onProperty ex:明细 ; owl:minCardinality 1 ] .\n"
+    )
+    path = _write_model(tmp_path / "enc.ttl", document)
+    assert _lines(path) == ["订单", "订单 → 明细（至少 1）"]
+
+
+def test_gbk_encoded_model(tmp_path):
+    # 中文工具常见 GBK 编码，
+    # 走 decode_local_text 单点。
+    path = tmp_path / "order.ttl"
+    path.write_bytes(_MODEL.encode("gbk"))
+    assert _lines(path) == _EXPECTED
+
+
+def test_bad_shape_and_no_text_rejected(tmp_path):
+    # 只有前缀/注释、句法损坏、
+    # 未闭合字面量、缺句点、没
+    # 有可抽文字整份拒绝。
+    cases = {
+        "prefix-only.ttl": "@prefix ex: <http://example/order#> .\n",
+        "comment-only.ttl": "# 只有注释\n",
+        "unterminated.ttl": 'ex:订单 ex:标签 "未闭合 .\n',
+        "missing-dot.ttl": "ex:订单 ex:父类 ex:命名元素\n",
+        "bad-directive.ttl": "@unknown ex: <http://example/> .\n",
+        "no-text.ttl": "_:b1 _:b2 _:b3 .\n",
+        "empty.ttl": "",
+    }
+    for name, document in cases.items():
+        path = _write_model(tmp_path / name, document)
+        assert classify_import_urls([path.as_uri()]) == [], name
+
+
+def test_folder_position_bad_skipped_and_dedupe(tmp_path):
+    folder = tmp_path / "data"
+    folder.mkdir()
+    (folder / "1.txt").write_text("第一章", encoding="utf-8")
+    doc_path = _write_model(folder / "2.ttl")
+    (folder / "3.ttl").write_text("ex:甲 ex:乙", encoding="utf-8")
+    groups = classify_import_urls([folder.as_uri()])
+    assert _names(groups) == [("text", ["1.txt", "2.txt"])]
+    groups = classify_import_urls([folder.as_uri(), doc_path.as_uri()])
+    assert _names(groups) == [("text", ["1.txt", "2.txt"])]
+
+
+def test_ttl_inside_archive_not_recursive(tmp_path):
+    inner = _write_model(tmp_path / "a.ttl")
+    archive = tmp_path / "pack.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.write(inner, "a.ttl")
+        bundle.writestr("b.txt", "正文")
+    groups = classify_import_urls([archive.as_uri()])
+    assert _names(groups) == [("text", ["b.txt"])]
+
+
+def test_cli_ttl_accepted_bad_and_cap(tmp_path):
+    path = _write_model(tmp_path / "order.ttl")
+    decision = evaluate_cli_args([str(path)], "0.0.0")
+    assert decision.exit_code is None
+    assert decision.open_files == (str(path),)
+    assert "Turtle RDF .ttl" in usage_text("0.0.0")
+
+    bad = tmp_path / "bad.ttl"
+    bad.write_text("ex:甲 ex:乙", encoding="utf-8")
+    decision = evaluate_cli_args([str(bad)], "0.0.0")
+    assert decision.exit_code == 2
+    assert "Turtle RDF 里没有可导入的文本" in decision.stderr
+
+    decision = evaluate_cli_args([str(path)] * 21, "0.0.0")
+    assert decision.exit_code == 2
+    assert "一次至多打开 20 个Turtle RDF" in decision.stderr
+
+
+class _FakeFileDialog:
+    exec_value = True
+    files_value: list[str] = []
+    filters: list[str] = []
+
+    class FileMode:
+        ExistingFile = 0
+        ExistingFiles = 1
+
+    def setFileMode(self, mode):
+        pass
+
+    def setNameFilter(self, name_filter):
+        _FakeFileDialog.filters.append(name_filter)
+
+    def setWindowTitle(self, title):
+        pass
+
+    def exec(self):
+        return _FakeFileDialog.exec_value
+
+    def selectedFiles(self):
+        return list(_FakeFileDialog.files_value)
+
+
+@pytest.fixture(autouse=True)
+def _fake_dialog(monkeypatch):
+    _FakeFileDialog.exec_value = True
+    _FakeFileDialog.files_value = []
+    _FakeFileDialog.filters = []
+    monkeypatch.setattr("PySide6.QtWidgets.QFileDialog", _FakeFileDialog)
+    yield
+
+
+def _build_bridge():
+    bridge = Bridge.__new__(Bridge)
+    QObject.__init__(bridge)
+    bridge._char_stats_adapter = MagicMock()
+    bridge._font_adapter = MagicMock()
+    return bridge
+
+
+def test_text_dialog_ttl_expands_and_filter_lists_it(tmp_path):
+    path = _write_model(tmp_path / "order.ttl")
+    _FakeFileDialog.files_value = [str(path)]
+    bridge = _build_bridge()
+    previews = []
+    bridge.textFilePathLoaded.connect(previews.append)
+
+    bridge.openTextFileDialog()
+
+    assert "*.owl *.ttl *.txt.gz" in (_FakeFileDialog.filters[0])
+    assert [Path(file_url_to_path(u) or u).name for u in previews] == ["order.txt"]
+    assert Bridge._dialog_import_paths([str(path)], "font") == []
+
+
+def test_bridge_open_import_url_accepts_ttl(tmp_path):
+    path = _write_model(tmp_path / "order.ttl")
+    bridge = _build_bridge()
+    assert bridge._open_import_url(str(path)) == path.resolve().as_uri()
+
+
+def test_uppercase_suffix_and_blank_subject(tmp_path):
+    # 后缀大小写不敏感；空白节
+    # 点主体出标签与关系行。
+    document = (
+        "@prefix ex: <http://example/order#> .\n"
+        "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n"
+        '[ rdfs:label "张三丰" ; ex:师父 ex:郭襄 ] .\n'
+    )
+    path = _write_model(tmp_path / "UPPER.TTL", document)
+    assert _lines(path) == ["张三丰", "师父 郭襄"]
+
+
+def test_subproperty_and_same_as(tmp_path):
+    # 父属性箭头与 sameAs 等号行。
+    document = (
+        "@prefix ex: <http://example/family#> .\n"
+        "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n"
+        "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+        "ex:父亲 rdfs:subPropertyOf ex:父母 ; owl:sameAs ex:爸爸 .\n"
+    )
+    path = _write_model(tmp_path / "family.ttl", document)
+    assert _lines(path) == ["父亲", "父亲 → 父母", "父亲 = 爸爸"]

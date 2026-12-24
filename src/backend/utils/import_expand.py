@@ -1580,6 +1580,17 @@ ECORE_SUFFIXES = (".ecore",)
 # 有可抽文字整份拒绝。只认
 # 专用扩展名 .owl。
 OWL_SUFFIXES = (".owl",)
+# Turtle RDF 后缀
+# （ADR-986）：.ttl 是
+# W3C Turtle 形（@prefix
+# 声明 + 主谓宾三元组，
+# ;/, 省略、[] 空白节点、
+# () 集合）。判定一律
+# name.lower().endswith；
+# 没有三元组、句法损坏、
+# 没有可抽文字整份拒绝。
+# 只认专用扩展名 .ttl。
+TTL_SUFFIXES = (".ttl",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2373,6 +2384,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 体同顶层口径展开，抽出
                 # 的正文占原文件位置。
                 for member_kind, member_url in _expand_owl(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(TTL_SUFFIXES):
+                # ADR-986：夹内 Turtle
+                # RDF 同顶层口径展开，
+                # 抽出的正文占原文件位
+                # 置。
+                for member_kind, member_url in _expand_ttl(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -36444,6 +36463,524 @@ def _expand_owl(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "OWL 本体", _owl_lines(document))
 
 
+# ---- Turtle RDF 展开（ADR-986） ----
+_MAX_TTL_LINES = 100_000
+_MAX_TTL_TEXT_CHARS = 16_000_000
+_MAX_TTL_DEPTH = 32
+
+_TTL_SKIP_PREDICATES = {
+    "versioninfo",
+    "priorversion",
+    "deprecated",
+    "backwardcompatiblewith",
+    "incompatiblewith",
+    "first",
+    "rest",
+}
+_TTL_LABEL_PREDICATES = {"label", "preflabel", "title"}
+_TTL_COMMENT_PREDICATES = {"comment", "description", "abstract", "definition"}
+
+
+def _ttl_unescape(text: str) -> str:
+    """Turtle 字符串/IRI 转义 → 原文（坏转义原样保留）。"""
+    out: list[str] = []
+    index = 0
+    simple = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f"}
+    while index < len(text):
+        char = text[index]
+        if char != "\\" or index + 1 >= len(text):
+            out.append(char)
+            index += 1
+            continue
+        nxt = text[index + 1]
+        if nxt in simple:
+            out.append(simple[nxt])
+            index += 2
+        elif nxt == "u" and index + 6 <= len(text):
+            try:
+                out.append(chr(int(text[index + 2 : index + 6], 16)))
+                index += 6
+            except ValueError:
+                out.append(nxt)
+                index += 2
+        elif nxt == "U" and index + 10 <= len(text):
+            try:
+                out.append(chr(int(text[index + 2 : index + 10], 16)))
+                index += 10
+            except ValueError:
+                out.append(nxt)
+                index += 2
+        else:
+            out.append(nxt)
+            index += 2
+    return "".join(out)
+
+
+def _ttl_tokens(text: str) -> list[tuple[str, str]] | None:
+    """Turtle 文本 → 有界词元列（坏形回 None 整份拒绝）。"""
+    tokens: list[tuple[str, str]] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char.isspace():
+            index += 1
+            continue
+        if char == "#":
+            while index < length and text[index] not in "\r\n":
+                index += 1
+            continue
+        if char in ";,[]()":
+            tokens.append(("punct", char))
+            index += 1
+            continue
+        if char == "." and not (index + 1 < length and text[index + 1].isdigit()):
+            tokens.append(("punct", "."))
+            index += 1
+            continue
+        if text.startswith("^^", index):
+            tokens.append(("punct", "^^"))
+            index += 2
+            continue
+        if char == "<":
+            end = text.find(">", index + 1)
+            if end < 0 or "\n" in text[index:end]:
+                return None
+            tokens.append(("iri", _ttl_unescape(text[index + 1 : end])))
+            index = end + 1
+            continue
+        if char in "\"'":
+            quote = char * 3 if text.startswith(char * 3, index) else char
+            start = index + len(quote)
+            cursor = start
+            pieces: list[str] = []
+            closed = False
+            while cursor < length:
+                if text[cursor] == "\\" and cursor + 1 < length:
+                    pieces.append(text[cursor : cursor + 2])
+                    cursor += 2
+                    continue
+                if text.startswith(quote, cursor):
+                    closed = True
+                    break
+                if len(quote) == 1 and text[cursor] in "\r\n":
+                    return None
+                pieces.append(text[cursor])
+                cursor += 1
+            if not closed:
+                return None
+            tokens.append(("lit", _ttl_unescape("".join(pieces))))
+            index = cursor + len(quote)
+            if index < length and text[index] == "@":
+                end = index + 1
+                while end < length and (text[end].isalnum() or text[end] == "-"):
+                    end += 1
+                index = end
+            continue
+        if char == "@":
+            end = index + 1
+            while end < length and (text[end].isalpha() or text[end] == "-"):
+                end += 1
+            if end == index + 1:
+                return None
+            tokens.append(("directive", text[index + 1 : end].lower()))
+            index = end
+            continue
+        end = index
+        while (
+            end < length and not text[end].isspace() and text[end] not in ";,[]()<>\"'"
+        ):
+            if text[end] == "#" and end > index and text[end - 1] not in ":_":
+                # 词元中段的 # 是注释起（本地名不含 #）。
+                break
+            end += 1
+        word = text[index:end]
+        if not word:
+            return None
+        # 句末点号不属本地名/数值：逐个剥回词元流。
+        trailing = 0
+        while word.endswith(".") and len(word) > 1 and not word[-2].isdigit():
+            word = word[:-1]
+            trailing += 1
+        if word == ".":
+            tokens.append(("punct", "."))
+        else:
+            tokens.append(("word", word))
+            tokens.extend(("punct", ".") for _ in range(trailing))
+        index = end
+    return tokens
+
+
+def _ttl_name(token: tuple[str, str]) -> str:
+    """IRI/前缀名/空白节点词元 → 本地名。"""
+    kind, value = token
+    if kind == "iri":
+        return _owl_iri_name(value)
+    if value.startswith("_:"):
+        return ""
+    return _owl_iri_name(_ttl_unescape(value))
+
+
+def _ttl_lines(document: Path) -> list[str]:
+    """一份 Turtle RDF → 主体与关系行（坏文件回空）。
+
+    .ttl 是 W3C Turtle 的
+    常用扩展名：@prefix 前缀
+    声明后以「主体 谓词 宾
+    语」三元组写本体/词表/
+    数据，; 省略主体、, 省略
+    主谓、[] 空白节点、()
+    集合、字面量可带语言标
+    签或数据类型。与 OWL
+    （ADR-985）同口径抽取：
+    主体按文档序逐行、标签/
+    注释随行，类型/父类/父
+    属性拼箭头行，等价/不
+    交/逆属性、定义域/值域、
+    导入与一般断言逐行出；
+    空白节点限制出「属性
+    （存在/任意/取值/基数
+    目标）」，集合以、连；
+    前缀/基址声明与版本字段
+    不进正文，IRI 按片段末
+    名解、百分号编码解回原
+    文。编码走 decode_local_
+    text 本地文本单点；文件
+    封顶 64MiB，行/字数封
+    顶同 OWL。没有三元组、
+    词元/句法损坏、没有可抽
+    文字整份拒绝。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    tokens = _ttl_tokens(decode_local_text(data))
+    if tokens is None:
+        return []
+
+    # 节点形：("name", 本地名) / ("lit", 正文) /
+    # ("blank", [(谓词, [宾语])]) / ("coll", [宾语])。
+    position = 0
+
+    def peek() -> tuple[str, str] | None:
+        return tokens[position] if position < len(tokens) else None
+
+    def take() -> tuple[str, str] | None:
+        nonlocal position
+        token = peek()
+        position += 1
+        return token
+
+    def parse_object(depth: int):
+        token = peek()
+        if token is None or depth > _MAX_TTL_DEPTH:
+            return None
+        if token == ("punct", "["):
+            take()
+            pairs = parse_pairs(depth + 1)
+            if pairs is None or take() != ("punct", "]"):
+                return None
+            return ("blank", pairs)
+        if token == ("punct", "("):
+            take()
+            items = []
+            while peek() not in (("punct", ")"), None):
+                item = parse_object(depth + 1)
+                if item is None:
+                    return None
+                items.append(item)
+            if take() != ("punct", ")"):
+                return None
+            return ("coll", items)
+        take()
+        if token[0] == "lit":
+            if peek() == ("punct", "^^"):
+                take()
+                datatype = take()
+                if datatype is None or datatype[0] not in {"iri", "word"}:
+                    return None
+            return ("lit", token[1])
+        if token[0] == "iri":
+            return ("name", _ttl_name(token))
+        if token[0] == "word" and ":" in token[1]:
+            return ("name", _ttl_name(token))
+        if token[0] == "word" and (
+            token[1] in {"true", "false"}
+            or token[1][0].isdigit()
+            or token[1][0] in "+-."
+        ):
+            return ("lit", token[1])
+        return None
+
+    def parse_pairs(depth: int):
+        pairs = []
+        while True:
+            token = peek()
+            if token is None:
+                return None
+            if token in (("punct", "]"), ("punct", ".")):
+                return pairs
+            predicate = take()
+            if predicate == ("word", "a"):
+                pred_name = "type"
+            elif predicate[0] in {"iri", "word"} and (
+                predicate[0] == "iri" or ":" in predicate[1]
+            ):
+                pred_name = _ttl_name(predicate)
+            else:
+                return None
+            objects = []
+            while True:
+                obj = parse_object(depth)
+                if obj is None:
+                    return None
+                objects.append(obj)
+                if peek() == ("punct", ","):
+                    take()
+                    continue
+                break
+            pairs.append((pred_name, objects))
+            if peek() == ("punct", ";"):
+                take()
+                if peek() in (("punct", "]"), ("punct", ".")):
+                    return pairs
+                continue
+            return pairs
+
+    def render(node) -> str:
+        kind, value = node
+        if kind == "name":
+            return value
+        if kind == "lit":
+            return _docbook_clean(value)
+        if kind == "coll":
+            return "、".join(render(item) for item in value if render(item))
+        prop = ""
+        pieces: list[str] = []
+        generic: list[str] = []
+        for pred, objects in value:
+            lowered = pred.lower()
+            for obj in objects:
+                target = render(obj)
+                if lowered in {"onproperty", "onproperties"}:
+                    prop = target
+                elif lowered in _OWL_RESTRICTION_WORDS:
+                    word = _OWL_RESTRICTION_WORDS[lowered]
+                    pieces.append(f"{word} {target}" if target else word)
+                elif lowered in {"onclass", "ondatarange"}:
+                    if target:
+                        pieces.append(target)
+                elif lowered in _TTL_LABEL_PREDICATES:
+                    if target:
+                        generic.append(target)
+                elif target:
+                    generic.append(f"{pred} {target}")
+        if prop and pieces:
+            return f"{prop}（{'，'.join(pieces)}）"
+        if prop:
+            return prop
+        return "；".join(generic)
+
+    subjects: list[tuple[str, list]] = []
+    by_name: dict[str, list] = {}
+    triples = 0
+    while position < len(tokens):
+        token = peek()
+        if token[0] == "directive":
+            take()
+            if token[1] == "prefix":
+                prefix = take()
+                iri = take()
+                if (
+                    prefix is None
+                    or prefix[0] != "word"
+                    or not prefix[1].endswith(":")
+                    or iri is None
+                    or iri[0] != "iri"
+                    or take() != ("punct", ".")
+                ):
+                    return []
+            elif token[1] == "base":
+                iri = take()
+                if iri is None or iri[0] != "iri" or take() != ("punct", "."):
+                    return []
+            else:
+                return []
+            continue
+        if token[0] == "word" and token[1].lower() in {"prefix", "base"}:
+            take()
+            if token[1].lower() == "prefix":
+                prefix = take()
+                iri = take()
+                if (
+                    prefix is None
+                    or prefix[0] != "word"
+                    or not prefix[1].endswith(":")
+                    or iri is None
+                    or iri[0] != "iri"
+                ):
+                    return []
+            else:
+                iri = take()
+                if iri is None or iri[0] != "iri":
+                    return []
+            continue
+        if token == ("punct", "["):
+            subject = parse_object(0)
+            if subject is None:
+                return []
+            if peek() == ("punct", "."):
+                take()
+                pairs = subject[1]
+                subjects.append(("", pairs))
+                triples += sum(len(objs) for _, objs in pairs)
+                continue
+            pairs = parse_pairs(0)
+            if pairs is None or take() != ("punct", "."):
+                return []
+            subjects.append(("", subject[1] + pairs))
+            triples += sum(len(objs) for _, objs in subject[1] + pairs)
+            continue
+        if token == ("punct", "("):
+            subject = parse_object(0)
+            if subject is None:
+                return []
+            pairs = parse_pairs(0)
+            if pairs is None or take() != ("punct", "."):
+                return []
+            name = "、".join(render(item) for item in subject[1])
+            subjects.append((name, pairs))
+            triples += sum(len(objs) for _, objs in pairs)
+            continue
+        subject_token = take()
+        if subject_token[0] not in {"iri", "word"} or (
+            subject_token[0] == "word" and ":" not in subject_token[1]
+        ):
+            return []
+        pairs = parse_pairs(0)
+        if pairs is None or not pairs or take() != ("punct", "."):
+            return []
+        name = _ttl_name(subject_token)
+        triples += sum(len(objs) for _, objs in pairs)
+        if name and name in by_name:
+            by_name[name].extend(pairs)
+        else:
+            subjects.append((name, pairs))
+            if name:
+                by_name[name] = pairs
+    if not triples:
+        return []
+
+    lines: list[str] = []
+    total = 0
+    has_body = False
+
+    def add(line: str) -> bool:
+        nonlocal total, has_body
+        if not line:
+            return True
+        if len(lines) >= _MAX_TTL_LINES or total + len(line) > _MAX_TTL_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        has_body = True
+        return True
+
+    def add_block(raw: str) -> bool:
+        for piece in raw.splitlines():
+            if not add(_docbook_clean(piece)):
+                return False
+        return True
+
+    for name, pairs in subjects:
+        labels: list[str] = []
+        comments: list[str] = []
+        relations: list[str] = []
+        for pred, objects in pairs:
+            lowered = pred.lower()
+            if lowered in _TTL_SKIP_PREDICATES:
+                continue
+            for obj in objects:
+                target = render(obj)
+                if lowered in _TTL_LABEL_PREDICATES and obj[0] == "lit":
+                    if target and target != name:
+                        labels.append(obj[1])
+                elif lowered in _TTL_COMMENT_PREDICATES and obj[0] == "lit":
+                    comments.append(obj[1])
+                elif not target:
+                    continue
+                elif lowered == "imports":
+                    relations.append(f"导入 {target}")
+                elif lowered in {"type", "subclassof", "subpropertyof"}:
+                    if name:
+                        relations.append(f"{name} → {target}")
+                elif lowered in {
+                    "equivalentclass",
+                    "equivalentproperty",
+                    "sameas",
+                }:
+                    if name:
+                        relations.append(f"{name} = {target}")
+                elif lowered in {
+                    "disjointwith",
+                    "propertydisjointwith",
+                    "differentfrom",
+                }:
+                    if name:
+                        relations.append(f"{name} ≠ {target}")
+                elif lowered == "inverseof":
+                    if name:
+                        relations.append(f"{name} ↔ {target}")
+                elif lowered == "domain":
+                    if name:
+                        relations.append(f"{name} 定义域 {target}")
+                elif lowered == "range":
+                    if name:
+                        relations.append(f"{name} 值域 {target}")
+                elif lowered in {"unionof", "intersectionof", "oneof"}:
+                    if name:
+                        relations.append(f"{name} = {target}")
+                elif name:
+                    relations.append(f"{name} {pred} {target}")
+                else:
+                    relations.append(f"{pred} {target}")
+        if name and not add(name):
+            return lines if has_body else []
+        for label in labels:
+            if not add_block(label):
+                return lines if has_body else []
+        for comment in comments:
+            if not add_block(comment):
+                return lines if has_body else []
+        for relation in relations:
+            if not add(relation):
+                return lines if has_body else []
+    return lines if has_body else []
+
+
+def _expand_ttl(document: Path) -> list[tuple[str, str]]:
+    """展开 Turtle RDF → [(text, URL)]。
+
+    与 OWL 同缓存口径
+    （ADR-986）：主体与关系
+    抽成单个纯文本 .txt 进
+    typetype-import-ttl 缓
+    存；坏文件/没有可抽文字
+    回 []，调用方按空包承
+    接。只读本地文件。
+    """
+    if not document.name.lower().endswith(TTL_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-ttl")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Turtle RDF", _ttl_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -37564,6 +38101,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_owl(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(TTL_SUFFIXES):
+            # ADR-986：Turtle RDF
+            # 主体与关系抽成单个文本
+            # 进文本组（占原文件在队
+            # 列中的位置）；不存在的
+            # 无从展开、不按后缀照收
+            # （同 OWL）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_ttl(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
