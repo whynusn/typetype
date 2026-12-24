@@ -1521,6 +1521,18 @@ BPMN_SUFFIXES = (".bpmn",)
 # 可抽文字整份拒绝。只认专
 # 用扩展名 .dmn。
 DMN_SUFFIXES = (".dmn",)
+# CMMN 案例模型后缀
+# （ADR-981）：.cmmn 是
+# CMMN 案例管理模型的 XML
+# 交换形（根 definitions，
+# case 下 planItem 引用阶
+# 段/任务/里程碑定义，
+# sentry 准则挂入口/出口）。
+# 判定一律 name.lower()
+# .endswith；根形不符、没有
+# 可抽文字整份拒绝。只认专
+# 用扩展名 .cmmn。
+CMMN_SUFFIXES = (".cmmn",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2275,6 +2287,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 抽出的正文占原文件位
                 # 置。
                 for member_kind, member_url in _expand_dmn(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(CMMN_SUFFIXES):
+                # ADR-981：夹内 CMMN 案
+                # 例模型同顶层口径展开，
+                # 抽出的正文占原文件位
+                # 置。
+                for member_kind, member_url in _expand_cmmn(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -34848,6 +34868,291 @@ def _expand_dmn(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "DMN 决策模型", _dmn_lines(document))
 
 
+# ---- CMMN 案例模型展开（ADR-981） ----
+_MAX_CMMN_LINES = 100_000
+_MAX_CMMN_TEXT_CHARS = 16_000_000
+_CMMN_NODE_TAGS = frozenset(
+    {
+        "case",
+        "caseplanmodel",
+        "stage",
+        "humantask",
+        "processtask",
+        "casetask",
+        "decisiontask",
+        "milestone",
+        "eventlistener",
+        "timereventlistener",
+        "usereventlistener",
+        "caserole",
+        "casefileitemdefinition",
+        "casefileitem",
+        "planfragment",
+    }
+)
+_CMMN_RULE_TAGS = frozenset(
+    {
+        "requiredrule",
+        "repetitionrule",
+        "manualactivationrule",
+        "completionrule",
+    }
+)
+_CMMN_SKIP_TAGS = frozenset(
+    {
+        "extensionelements",
+        "cmmndi",
+    }
+)
+
+
+def _cmmn_name(element: ElementTree.Element) -> str:
+    """元素显示名：@label 优先，退 @name。"""
+    return _docbook_clean(element.get("label") or element.get("name") or "")
+
+
+def _cmmn_text(element: ElementTree.Element) -> str:
+    """子元素 text 的清洗后单行文字（无则空）。"""
+    for child in element:
+        if _local_tag(child.tag).lower() == "text":
+            return _docbook_clean("".join(child.itertext()))
+    return ""
+
+
+def _cmmn_lines(document: Path) -> list[str]:
+    """一份 CMMN 模型 → 案例与准则行（坏文件回空）。
+
+    .cmmn 是 CMMN 案例管理
+    模型的 XML 交换形（与
+    BPMN/DMN 同为 OMG 三件
+    套）：根 definitions，
+    case 下 casePlanModel 以
+    planItem 引用阶段/任务/
+    里程碑/事件监听定义，
+    sentry 的 onPart 指来源
+    项、ifPart 带条件，被
+    entryCriterion/
+    exitCriterion 以
+    sentryRef 挂到计划项上。
+    模型/案例/阶段/任务/里
+    程碑/事件监听/角色/案例
+    文件项名按文档序逐行，
+    入口准则拼箭头行（来源
+    → 计划项，条件缀后），
+    出口准则同形缀（退出），
+    计划项控制规则与定时表
+    达式逐行出，说明/注释逐
+    行出，association 拼横
+    线行。图元（CMMNDI）、
+    扩展元素不进正文；计划
+    项自身无名时不重复出定
+    义名。文件封顶 64MiB、
+    带 ENTITY 拒绝（同大纲
+    口径）；行/字数封顶同
+    DMN。根不是
+    definitions、没有 case
+    元素、没有可抽文字整份
+    拒绝。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None or _local_tag(root.tag).lower() != "definitions":
+        return []
+    if not any(_local_tag(child.tag).lower() == "case" for child in root):
+        return []
+
+    labels: dict[str, str] = {}
+    for element in root.iter():
+        node_id = element.get("id") or ""
+        if node_id and node_id not in labels:
+            name = _cmmn_name(element)
+            if not name and _local_tag(element.tag).lower() == "textannotation":
+                name = _cmmn_text(element)
+            if name:
+                labels[node_id] = name
+
+    def resolve(ref: str) -> str:
+        return labels.get(ref[1:] if ref.startswith("#") else ref, "")
+
+    # 无名计划项以定义名作标签，
+    # sentry 来源指计划项 id 时
+    # 才能解析出显示名。
+    for element in root.iter():
+        if _local_tag(element.tag).lower() != "planitem":
+            continue
+        node_id = element.get("id") or ""
+        if node_id and node_id not in labels:
+            defined = resolve(element.get("definitionRef") or "")
+            if defined:
+                labels[node_id] = defined
+
+    def condition_text(element: ElementTree.Element) -> str:
+        # condition/timerExpression
+        # 下 expression 的文字，
+        # 无 expression 退自身文字。
+        for child in element:
+            if _local_tag(child.tag).lower() == "expression":
+                return _docbook_clean("".join(child.itertext()))
+        return _docbook_clean("".join(element.itertext()))
+
+    # sentry id → (来源名列表, 条件)
+    sentries: dict[str, tuple[list[str], str]] = {}
+    for element in root.iter():
+        if _local_tag(element.tag).lower() != "sentry":
+            continue
+        sentry_id = element.get("id") or ""
+        if not sentry_id or sentry_id in sentries:
+            continue
+        sources: list[str] = []
+        condition = ""
+        for child in element:
+            tag = _local_tag(child.tag).lower()
+            if tag == "onpart":
+                for sub in child:
+                    if _local_tag(sub.tag).lower() in {
+                        "planitemonpart",
+                        "casefileitemonpart",
+                    }:
+                        source = resolve(sub.get("sourceRef") or "")
+                        if source:
+                            sources.append(source)
+            elif tag == "ifpart":
+                for sub in child:
+                    if _local_tag(sub.tag).lower() == "condition":
+                        condition = condition_text(sub)
+        sentries[sentry_id] = (sources, condition)
+
+    lines: list[str] = []
+    total = 0
+    has_body = False
+
+    def add(line: str) -> bool:
+        nonlocal total, has_body
+        if not line:
+            return True
+        if len(lines) >= _MAX_CMMN_LINES or total + len(line) > _MAX_CMMN_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        has_body = True
+        return True
+
+    def add_block(raw: str) -> bool:
+        for piece in raw.splitlines():
+            if not add(_docbook_clean(piece)):
+                return False
+        return True
+
+    def walk_children(element: ElementTree.Element, owner: str) -> bool:
+        for child in element:
+            if not walk(child, owner):
+                return False
+        return True
+
+    def walk(element: ElementTree.Element, owner: str) -> bool:
+        tag = _local_tag(element.tag).lower()
+        if tag in _CMMN_SKIP_TAGS:
+            return True
+        if tag == "sentry":
+            # 箭头行在引用它的准则处
+            # 出，sentry 本身不出行。
+            return True
+        if tag == "documentation":
+            return add_block("".join(element.itertext()))
+        if tag == "textannotation":
+            name = _cmmn_name(element)
+            if name and not add(name):
+                return False
+            for child in element:
+                if _local_tag(child.tag).lower() == "text":
+                    return add_block("".join(child.itertext()))
+            return True
+        if tag in {"entrycriterion", "exitcriterion"}:
+            ref = element.get("sentryRef") or ""
+            sources, condition = sentries.get(
+                ref[1:] if ref.startswith("#") else ref, ([], "")
+            )
+            suffix = "（退出）" if tag == "exitcriterion" else ""
+            if sources and owner:
+                for source in sources:
+                    line = f"{source} → {owner}{suffix}"
+                    if condition:
+                        line = f"{line}（{condition}）"
+                    if not add(line):
+                        return False
+            elif condition and owner:
+                if not add(f"{owner}{suffix}（{condition}）"):
+                    return False
+            elif sources:
+                for source in sources:
+                    if not add(source):
+                        return False
+            return True
+        if tag == "association":
+            source = resolve(element.get("sourceRef") or "")
+            target = resolve(element.get("targetRef") or "")
+            for child in element:
+                child_tag = _local_tag(child.tag).lower()
+                if child_tag == "sourceref":
+                    source = source or resolve(child.get("href") or "")
+                elif child_tag == "targetref":
+                    target = target or resolve(child.get("href") or "")
+            if source and target:
+                return add(f"{source} — {target}")
+            return add(_cmmn_name(element))
+        if tag in _CMMN_RULE_TAGS or tag == "timerexpression":
+            for child in element:
+                if _local_tag(child.tag).lower() in {"condition", "expression"}:
+                    return add(condition_text(child))
+            return add(condition_text(element))
+        if tag == "planitem":
+            own = _cmmn_name(element)
+            defined = resolve(element.get("definitionRef") or "")
+            if own and own != defined and not add(own):
+                return False
+            return walk_children(element, own or defined or owner)
+        if tag in _CMMN_NODE_TAGS:
+            name = _cmmn_name(element)
+            if not name and tag == "casefileitem":
+                name = resolve(element.get("definitionRef") or "")
+            if name and not add(name):
+                return False
+            return walk_children(element, name or owner)
+        return walk_children(element, owner)
+
+    if not add(_cmmn_name(root)):
+        return lines
+    for child in root:
+        if not walk(child, ""):
+            break
+    return lines if has_body else []
+
+
+def _expand_cmmn(document: Path) -> list[tuple[str, str]]:
+    """展开 CMMN 模型 → [(text, URL)]。
+
+    与 DMN 同缓存口径
+    （ADR-981）：案例与准则
+    抽成单个纯文本 .txt 进
+    typetype-import-cmmn 缓
+    存；坏文件/没有可抽文字回
+    []，调用方按空包承接。只
+    读本地文件。
+    """
+    if not document.name.lower().endswith(CMMN_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-cmmn")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "CMMN 案例模型", _cmmn_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -35908,6 +36213,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_dmn(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(CMMN_SUFFIXES):
+            # ADR-981：CMMN 案例模型
+            # 案例与准则抽成单个文本
+            # 进文本组（占原文件在队
+            # 列中的位置）；不存在的
+            # 无从展开、不按后缀照收
+            # （同 DMN）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_cmmn(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

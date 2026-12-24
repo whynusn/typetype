@@ -997,6 +997,7 @@
 | 978 | [D2 图 .d2 导入](./978-d2-import.md) | 2026-12-24 | accepted |
 | 979 | [BPMN 图 .bpmn 导入](./979-bpmn-import.md) | 2026-12-24 | accepted |
 | 980 | [DMN 决策模型 .dmn 导入](./980-dmn-import.md) | 2026-12-24 | accepted |
+| 981 | [CMMN 案例模型 .cmmn 导入](./981-cmmn-import.md) | 2026-12-24 | accepted |
 
 ---
 
