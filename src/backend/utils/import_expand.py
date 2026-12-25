@@ -1882,6 +1882,19 @@ SSML_SUFFIXES = (".ssml",)
 # 份拒绝。只认专用扩展名
 # .emma。
 EMMA_SUFFIXES = (".emma",)
+# SMIL 多媒体演示后缀
+# （ADR-1014）：.smil 是
+# W3C SMIL 多媒体演示
+# （smil 根、head/body、
+# par/seq/excl/switch
+# 时序容器、audio/video/
+# img/text 媒体）。判定
+# 一律 name.lower().
+# endswith；根不对、缺
+# body、没有媒体内容、
+# 语法损坏整份拒绝。只认
+# 专用扩展名 .smil。
+SMIL_SUFFIXES = (".smil",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2892,6 +2905,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 展开，抽出的正文占原
                 # 文件位置。
                 for member_kind, member_url in _expand_emma(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(SMIL_SUFFIXES):
+                # ADR-1014：夹内 SMIL
+                # 多媒体演示同顶层口径
+                # 展开，抽出的正文占原
+                # 文件位置。
+                for member_kind, member_url in _expand_smil(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -49382,6 +49403,364 @@ def _expand_emma(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "EMMA", _emma_lines(document))
 
 
+_MAX_SMIL_LINES = 100_000
+_MAX_SMIL_TEXT_CHARS = 16_000_000
+_SMIL_NS = (
+    "http://www.w3.org/ns/SMIL",
+    "http://www.w3.org/2001/SMIL20",
+    "http://www.w3.org/2001/SMIL20/Language",
+)
+_SMIL_MEDIA = {
+    "audio": "音频",
+    "video": "视频",
+    "img": "图片",
+    "text": "文本",
+    "textstream": "文本流",
+    "animation": "动画",
+    "ref": "引用",
+    "brush": "画刷",
+}
+_SMIL_CONTAINERS = {
+    "par": "并行",
+    "seq": "顺序",
+    "excl": "互斥",
+    "switch": "切换",
+    "priorityclass": "优先组",
+    "a": "链接",
+    "area": "区域链接",
+}
+_SMIL_FILLS = ("remove", "freeze", "hold", "transition", "auto", "default")
+_SMIL_RESTARTS = ("always", "never", "whennotactive", "default")
+_SMIL_CLOCK = re.compile(
+    r"^(\d+(\.\d+)?(h|min|s|ms)?|indefinite|media"
+    r"|wallclock\([^)]*\)|[\w.-]+\.(begin|end)"
+    r"([+-]\d+(\.\d+)?(h|min|s|ms)?)?)$"
+)
+
+
+def _smil_lines(document: Path) -> list[str]:
+    """一份 SMIL → 媒体与时序行（坏回空）。
+
+    .smil 是 W3C SMIL 多媒体演示（根
+    smil，head 放 meta/layout/
+    transition，body 放 par/seq/excl/
+    switch 时序容器与 audio/video/
+    img/text 等媒体）。抽取口径：题名
+    作首行，时序容器与链接逐行，媒体
+    逐行带文件名/替代文字/起止时长，
+    区域与转场逐行；外部 src/href 只
+    出文件名不跟随。XML 走
+    _parse_outline_xml 有界单点
+    （ENTITY 声明拒绝、GBK 编码声明回
+    落）；文件封顶 64MiB，行/字数封顶
+    同 EMMA。根不对、命名空间不对、缺
+    body、媒体缺 src（text 可内联文
+    字、brush 须 color）、链接缺
+    href、时钟值不对、fill/restart
+    不对、容器为空、未知 SMIL 元素、
+    没有媒体内容整份拒绝，不运行 SMIL
+    播放引擎。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None:
+        return []
+
+    def uri_of(element: ElementTree.Element) -> str:
+        if element.tag.startswith("{"):
+            return element.tag[1:].split("}", 1)[0]
+        return ""
+
+    root_uri = uri_of(root)
+    if _local_tag(root.tag).lower() != "smil":
+        return []
+    if root_uri not in ("", *_SMIL_NS):
+        return []
+
+    class Bad(Exception):
+        pass
+
+    lines: list[str] = []
+    state = {"total": 0, "content": 0, "nodes": 0, "title": ""}
+
+    def add(line: str) -> None:
+        line = " ".join(line.split())
+        if not line:
+            return
+        if len(lines) >= _MAX_SMIL_LINES:
+            return
+        if state["total"] + len(line) > _MAX_SMIL_TEXT_CHARS:
+            return
+        state["total"] += len(line)
+        lines.append(line)
+
+    def add_text(text: str | None) -> int:
+        count = 0
+        if text:
+            for raw in text.splitlines():
+                if raw.split():
+                    count += 1
+                    state["content"] += 1
+                    add(raw)
+        return count
+
+    def tick(depth: int) -> None:
+        state["nodes"] += 1
+        if depth > 100 or state["nodes"] > 1_000_000:
+            raise Bad
+
+    def attr(element: ElementTree.Element, name: str) -> str:
+        return _xmi_attr(element, name).strip()
+
+    def is_smil(element: ElementTree.Element) -> bool:
+        uri = uri_of(element)
+        if uri in _SMIL_NS:
+            return True
+        return uri == "" and root_uri == ""
+
+    def src_name(value: str) -> str:
+        name = value.replace("\\", "/").rsplit("/", 1)[-1]
+        name = name.split("?", 1)[0].split("#", 1)[0]
+        if not name:
+            raise Bad
+        return name
+
+    def foreign(element: ElementTree.Element) -> int:
+        count = 0
+        for raw in "".join(element.itertext()).splitlines():
+            if raw.split():
+                count += 1
+                state["content"] += 1
+                add(raw)
+        return count
+
+    def timing(element: ElementTree.Element) -> list[str]:
+        parts: list[str] = []
+        for name, label in (
+            ("begin", "开始"),
+            ("end", "结束"),
+            ("dur", "时长"),
+            ("repeatCount", "重复"),
+            ("repeatDur", "重复时长"),
+        ):
+            value = attr(element, name)
+            if not value:
+                continue
+            for piece in value.split(";"):
+                if not _SMIL_CLOCK.match(piece.strip()):
+                    raise Bad
+            parts.extend([label, value])
+        fill = attr(element, "fill")
+        if fill:
+            if fill.lower() not in _SMIL_FILLS:
+                raise Bad
+            parts.extend(["填充", fill])
+        restart = attr(element, "restart")
+        if restart:
+            if restart.lower() not in _SMIL_RESTARTS:
+                raise Bad
+            parts.extend(["重演", restart])
+        for name, label in (
+            ("systemLanguage", "语言"),
+            ("systemBitrate", "码率"),
+            ("region", "区域"),
+        ):
+            if attr(element, name):
+                parts.extend([label, attr(element, name)])
+        return parts
+
+    def media(element: ElementTree.Element, tag: str) -> None:
+        parts = [_SMIL_MEDIA[tag]]
+        if attr(element, "id"):
+            parts.append(attr(element, "id"))
+        if tag == "brush":
+            if not attr(element, "color"):
+                raise Bad
+            parts.extend(["颜色", attr(element, "color")])
+        elif attr(element, "src"):
+            parts.append(src_name(attr(element, "src")))
+        elif tag != "text":
+            raise Bad
+        parts.extend(timing(element))
+        for name in ("alt", "title", "longdesc"):
+            if attr(element, name):
+                parts.append(attr(element, name))
+        inline = " ".join("".join(element.itertext()).split())
+        if tag == "text" and not attr(element, "src") and not inline:
+            raise Bad
+        if inline:
+            parts.append(inline)
+        add(" ".join(parts))
+        state["content"] += 1
+
+    def head(element: ElementTree.Element, depth: int) -> None:
+        for child in element:
+            tick(depth)
+            if not is_smil(child):
+                foreign(child)
+                continue
+            tag = _local_tag(child.tag).lower()
+            if tag == "meta":
+                name = attr(child, "name").lower()
+                content = attr(child, "content")
+                if name == "title" and content:
+                    state["title"] = content
+                elif name and content:
+                    add(" ".join(["元数据", name, content]))
+            elif tag == "layout":
+                for sub in child:
+                    tick(depth + 1)
+                    sub_tag = _local_tag(sub.tag).lower()
+                    if not is_smil(sub):
+                        foreign(sub)
+                    elif sub_tag in ("region", "root-layout", "viewport"):
+                        parts = ["区域"]
+                        if attr(sub, "id"):
+                            parts.append(attr(sub, "id"))
+                        for name, label in (
+                            ("width", "宽"),
+                            ("height", "高"),
+                            ("left", "左"),
+                            ("top", "上"),
+                        ):
+                            if attr(sub, name):
+                                parts.extend([label, attr(sub, name)])
+                        add(" ".join(parts))
+                    elif sub_tag in ("regpoint", "top-layout"):
+                        add(" ".join(["区域", attr(sub, "id")]))
+                    else:
+                        raise Bad
+            elif tag == "transition":
+                parts = ["转场"]
+                if attr(child, "id"):
+                    parts.append(attr(child, "id"))
+                for name, label in (
+                    ("type", "类型"),
+                    ("subtype", "子型"),
+                    ("dur", "时长"),
+                ):
+                    if attr(child, name):
+                        parts.extend([label, attr(child, name)])
+                add(" ".join(parts))
+            elif tag in ("customattributes", "styling", "state"):
+                continue
+            else:
+                raise Bad
+
+    def flow(element: ElementTree.Element, depth: int) -> int:
+        """body 内时序流逐行，回内容件数。"""
+        count = add_text(element.text)
+        for child in element:
+            tick(depth)
+            if not is_smil(child):
+                count += foreign(child)
+                count += add_text(child.tail)
+                continue
+            tag = _local_tag(child.tag).lower()
+            if tag in _SMIL_MEDIA:
+                media(child, tag)
+                count += 1
+            elif tag in _SMIL_CONTAINERS:
+                parts = [_SMIL_CONTAINERS[tag]]
+                if attr(child, "id"):
+                    parts.append(attr(child, "id"))
+                if tag in ("a", "area"):
+                    href = attr(child, "href")
+                    if not href:
+                        raise Bad
+                    parts.append(src_name(href))
+                    if attr(child, "alt"):
+                        parts.append(attr(child, "alt"))
+                parts.extend(timing(child))
+                add(" ".join(parts))
+                if tag == "area":
+                    if list(child):
+                        raise Bad
+                    state["content"] += 1
+                    count += 1
+                elif not flow(child, depth + 1):
+                    raise Bad
+                else:
+                    count += 1
+            elif tag in ("animate", "set", "animatemotion", "animatecolor"):
+                parts = ["动画"]
+                if attr(child, "id"):
+                    parts.append(attr(child, "id"))
+                for name, label in (
+                    ("attributeName", "属性"),
+                    ("from", "从"),
+                    ("to", "到"),
+                    ("values", "值"),
+                ):
+                    if attr(child, name):
+                        parts.extend([label, attr(child, name)])
+                parts.extend(timing(child))
+                add(" ".join(parts))
+                state["content"] += 1
+                count += 1
+            else:
+                raise Bad
+            count += add_text(child.tail)
+        return count
+
+    try:
+        version = attr(root, "version")
+        if version and any(ch.isspace() for ch in version):
+            raise Bad
+        bodies = []
+        for child in root:
+            tick(1)
+            if not is_smil(child):
+                foreign(child)
+                continue
+            tag = _local_tag(child.tag).lower()
+            if tag == "head":
+                head(child, 2)
+            elif tag == "body":
+                bodies.append(child)
+            else:
+                raise Bad
+        if len(bodies) != 1:
+            raise Bad
+        parts = ["多媒体演示"]
+        if state["title"]:
+            parts.append(state["title"])
+        if version:
+            parts.extend(["版本", version])
+        lines.insert(0, " ".join(parts))
+        if not flow(bodies[0], 2):
+            raise Bad
+    except Bad:
+        return []
+    if not state["content"] or len(lines) < 2:
+        return []
+    return lines
+
+
+def _expand_smil(document: Path) -> list[tuple[str, str]]:
+    """展开 SMIL → [(text, URL)]。
+
+    与 EMMA 同缓存口径（ADR-1014）：媒体
+    与时序抽成单个纯文本 .txt 进
+    typetype-import-smil 缓存；坏文件/
+    没有媒体内容回 []，调用方按空包承
+    接。只读本地文件。行/字数封顶同
+    EMMA。
+    """
+    if not document.name.lower().endswith(SMIL_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-smil")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "SMIL", _smil_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -50840,6 +51219,19 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_emma(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(SMIL_SUFFIXES):
+            # ADR-1014：SMIL 多媒
+            # 体演示媒体与时序抽成
+            # 单个文本进文本组（占
+            # 原文件在队列中的位
+            # 置）；不存在的无从展
+            # 开、不按后缀照收（同
+            # EMMA 多模态标注）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_smil(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
