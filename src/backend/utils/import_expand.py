@@ -1718,8 +1718,8 @@ XSD_SUFFIXES = (".xsd",)
 # 不是 grammar、没有命名
 # 定义、没有可抽文字整份
 # 拒绝。只认专用扩展名
-# .rng，紧凑形 .rnc 不在
-# 此列。
+# .rng，紧凑形 .rnc 见
+# ADR-1002。
 RNG_SUFFIXES = (".rng",)
 # Schematron 后缀（ADR-1000）：
 # .sch 是 Schematron 的
@@ -1743,6 +1743,17 @@ SCH_SUFFIXES = (".sch",)
 # 有可抽文字整份拒绝。只
 # 认专用扩展名 .dtd。
 DTD_SUFFIXES = (".dtd",)
+# RNC 后缀（ADR-1002）：
+# .rnc 是 RELAX NG 的紧
+# 凑语法形（namespace/
+# include/start/命名定
+# 义/element 名类）。判
+# 定一律 name.lower()
+# .endswith；语法损坏、
+# 没有开始或命名定义、没
+# 有可抽文字整份拒绝。只
+# 认专用扩展名 .rnc。
+RNC_SUFFIXES = (".rnc",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2657,6 +2668,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 出的正文占原文件位
                 # 置。
                 for member_kind, member_url in _expand_dtd(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(RNC_SUFFIXES):
+                # ADR-1002：夹内 RNC
+                # 同顶层口径展开，抽
+                # 出的正文占原文件位
+                # 置。
+                for member_kind, member_url in _expand_rnc(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -42969,6 +42988,594 @@ def _expand_dtd(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "DTD", _dtd_lines(document))
 
 
+_MAX_RNC_LINES = 100_000
+_MAX_RNC_TEXT_CHARS = 16_000_000
+_RNC_KEYWORDS = frozenset(
+    {
+        "attribute",
+        "default",
+        "datatypes",
+        "div",
+        "element",
+        "empty",
+        "external",
+        "grammar",
+        "include",
+        "inherit",
+        "list",
+        "mixed",
+        "namespace",
+        "notAllowed",
+        "parent",
+        "start",
+        "text",
+    }
+)
+_RNC_SEPARATOR_LABELS = {",": "组", "&": "交叠", "|": "选择"}
+_RNC_POSTFIX_LABELS = {"?": "可选", "*": "零或多", "+": "一或多"}
+
+
+def _rnc_lines(document: Path) -> list[str]:
+    """一份 RNC → 定义与元素行（坏文件回空）。
+
+    .rnc 是 RELAX NG 的紧凑
+    语法形（namespace/
+    datatypes 声明、include
+    包含、start 与命名定义、
+    element/attribute 名类
+    与组合器），# 注释与
+    a:documentation 注解是人
+    写的说明。抽取口径：注
+    释与文档注解逐行出，命
+    名空间/数据类型/包含逐
+    行出（包含与外部引用只
+    出文件名不联网拉取），
+    开始/定义逐行出，元素/
+    属性逐行出（名类含选择
+    与除外，a:defaultValue
+    注解作属性默认值），组/
+    交叠/选择与可选/零或多/
+    一或多逐行出，引用/父引
+    用/文本/空/不允许/混合/
+    列表逐行出，数据类型逐
+    行出（参数逐行出，除外
+    模式随后），值逐行出。
+    解码走 decode_local_text
+    （BOM → utf-8 →
+    gb18030，中文旧文件常见
+    GBK）；文件封顶 64MiB，
+    行/字数封顶同 DTD。语
+    法损坏、未知声明、没有
+    开始或命名定义、没有可
+    抽文字整份拒绝。
+    """
+    try:
+        text = decode_local_text(read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES))
+    except (OSError, UnicodeDecodeError):
+        return []
+
+    class Bad(Exception):
+        pass
+
+    lines: list[str] = []
+    state = {"total": 0, "patterns": 0, "default": ""}
+
+    def add(line: str) -> None:
+        line = " ".join(line.split())
+        if not line:
+            return
+        if len(lines) >= _MAX_RNC_LINES:
+            return
+        if state["total"] + len(line) > _MAX_RNC_TEXT_CHARS:
+            return
+        state["total"] += len(line)
+        lines.append(line)
+
+    def is_name_char(ch: str) -> bool:
+        return ch.isalnum() or ch in "_-."
+
+    def unescape(raw: str) -> str:
+        out: list[str] = []
+        i = 0
+        while i < len(raw):
+            ch = raw[i]
+            if ch != "\\" or i + 1 >= len(raw):
+                out.append(ch)
+                i += 1
+                continue
+            nxt = raw[i + 1]
+            if nxt == "x" and i + 2 < len(raw) and raw[i + 2] == "{":
+                end = raw.find("}", i + 3)
+                if end < 0:
+                    raise Bad
+                try:
+                    out.append(chr(int(raw[i + 3 : end], 16)))
+                except (ValueError, OverflowError):
+                    raise Bad from None
+                i = end + 1
+            elif nxt in "ntr":
+                out.append({"n": "\n", "t": "\t", "r": "\r"}[nxt])
+                i += 2
+            elif nxt in "\"'\\":
+                out.append(nxt)
+                i += 2
+            else:
+                out.append("\\" + nxt)
+                i += 2
+        return "".join(out)
+
+    def tokenize(source: str) -> list[tuple[str, str]]:
+        tokens: list[tuple[str, str]] = []
+        i = 0
+        while i < len(source):
+            ch = source[i]
+            if ch.isspace():
+                i += 1
+                continue
+            if ch == "#":
+                end = source.find("\n", i)
+                if end < 0:
+                    end = len(source)
+                note = source[i:end].lstrip("#").strip()
+                if note:
+                    tokens.append(("comment", note))
+                i = end
+                continue
+            if ch in "\"'":
+                if source.startswith(ch * 3, i):
+                    end = source.find(ch * 3, i + 3)
+                    if end < 0:
+                        raise Bad
+                    tokens.append(("string", unescape(source[i + 3 : end])))
+                    i = end + 3
+                    continue
+                j = i + 1
+                while j < len(source) and source[j] != ch:
+                    if source[j] == "\n":
+                        raise Bad
+                    if source[j] == "\\":
+                        j += 1
+                    j += 1
+                if j >= len(source):
+                    raise Bad
+                tokens.append(("string", unescape(source[i + 1 : j])))
+                i = j + 1
+                continue
+            if ch == "\\":
+                j = i + 1
+                if j >= len(source) or not (source[j].isalpha() or source[j] == "_"):
+                    raise Bad
+                while j < len(source) and is_name_char(source[j]):
+                    j += 1
+                tokens.append(("ename", source[i + 1 : j]))
+                i = j
+                continue
+            if ch.isalpha() or ch == "_":
+                j = i
+                while j < len(source) and is_name_char(source[j]):
+                    j += 1
+                if j < len(source) and source[j] == ":":
+                    k = j + 1
+                    if k < len(source) and source[k] == "*":
+                        tokens.append(("name", source[i : k + 1]))
+                        i = k + 1
+                        continue
+                    if k < len(source) and (source[k].isalpha() or source[k] == "_"):
+                        while k < len(source) and is_name_char(source[k]):
+                            k += 1
+                        tokens.append(("name", source[i:k]))
+                        i = k
+                        continue
+                    raise Bad
+                tokens.append(("name", source[i:j]))
+                i = j
+                continue
+            if ch == "*":
+                if (
+                    i + 2 < len(source)
+                    and source[i + 1] == ":"
+                    and (source[i + 2].isalpha() or source[i + 2] == "_")
+                ):
+                    j = i + 2
+                    while j < len(source) and is_name_char(source[j]):
+                        j += 1
+                    tokens.append(("name", source[i:j]))
+                    i = j
+                    continue
+                tokens.append(("symbol", "*"))
+                i += 1
+                continue
+            if ch.isdigit():
+                j = i
+                while j < len(source) and is_name_char(source[j]):
+                    j += 1
+                tokens.append(("name", source[i:j]))
+                i = j
+                continue
+            if source.startswith(("|=", "&="), i):
+                tokens.append(("symbol", source[i : i + 2]))
+                i += 2
+                continue
+            if ch in "=|&,?+-{}()[]~":
+                tokens.append(("symbol", ch))
+                i += 1
+                continue
+            raise Bad
+        tokens.append(("eof", ""))
+        return tokens
+
+    try:
+        tokens = tokenize(text)
+    except Bad:
+        return []
+    pos = {"i": 0}
+
+    def peek() -> tuple[str, str]:
+        while tokens[pos["i"]][0] == "comment":
+            add(tokens[pos["i"]][1])
+            pos["i"] += 1
+        return tokens[pos["i"]]
+
+    def take() -> tuple[str, str]:
+        token = peek()
+        pos["i"] += 1
+        return token
+
+    def expect_symbol(symbol: str) -> None:
+        if take() != ("symbol", symbol):
+            raise Bad
+
+    def valid_segment(segment: str) -> bool:
+        if segment == "*":
+            return True
+        if not segment or not (segment[0].isalpha() or segment[0] == "_"):
+            return False
+        return all(is_name_char(ch) for ch in segment)
+
+    def valid_name(value: str) -> bool:
+        parts = value.split(":")
+        return len(parts) <= 2 and all(valid_segment(p) for p in parts)
+
+    def literal() -> str:
+        kind, value = take()
+        if kind != "string":
+            raise Bad
+        while peek() == ("symbol", "~"):
+            take()
+            kind, part = take()
+            if kind != "string":
+                raise Bad
+            value += part
+        return value
+
+    def base_name(value: str) -> str:
+        return Path(value.replace("\\", "/")).name or value
+
+    def annotation() -> None:
+        # 注解 [ ... ]：文档注解
+        # 的字符串逐行出，
+        # a:defaultValue 的值留
+        # 给紧随的属性；其余外
+        # 来注解只验括号配平。
+        expect_symbol("[")
+        depth = 1
+        inner: list[tuple[str, str]] = []
+        while depth:
+            token = tokens[pos["i"]]
+            pos["i"] += 1
+            if token[0] == "eof":
+                raise Bad
+            if token == ("symbol", "["):
+                depth += 1
+            elif token == ("symbol", "]"):
+                depth -= 1
+                if not depth:
+                    break
+            if token[0] != "comment":
+                inner.append(token)
+        for index, token in enumerate(inner):
+            if token[0] != "name":
+                continue
+            local = token[1].split(":")[-1]
+            rest = inner[index + 1 :]
+            if local == "documentation":
+                for kind, value in rest:
+                    if kind == "string":
+                        for raw in value.splitlines():
+                            add(raw)
+                        break
+            elif local == "defaultValue":
+                if (
+                    len(rest) >= 2
+                    and rest[0] == ("symbol", "=")
+                    and rest[1][0] == "string"
+                ):
+                    state["default"] = " ".join(rest[1][1].split())
+
+    def annotations() -> None:
+        while peek() == ("symbol", "["):
+            annotation()
+
+    def name_class(depth: int) -> str:
+        if depth > 50:
+            raise Bad
+        if peek() == ("symbol", "("):
+            take()
+            parts = [name_class(depth + 1)]
+            while peek() == ("symbol", "|"):
+                take()
+                parts.append(name_class(depth + 1))
+            expect_symbol(")")
+            rendered = "(" + " | ".join(parts) + ")"
+        elif peek() == ("symbol", "*"):
+            take()
+            rendered = "*"
+        else:
+            kind, value = take()
+            if kind not in ("name", "ename") or not valid_name(value):
+                raise Bad
+            if kind == "name" and value in _RNC_KEYWORDS:
+                raise Bad
+            rendered = value
+        if peek() == ("symbol", "-"):
+            take()
+            rendered += " - " + name_class(depth + 1)
+        return rendered
+
+    def pattern(depth: int) -> None:
+        if depth > 50:
+            raise Bad
+        peek()
+        mark = len(lines)
+        unary(depth)
+        separator = ""
+        while peek()[0] == "symbol" and peek()[1] in _RNC_SEPARATOR_LABELS:
+            symbol = take()[1]
+            if separator and symbol != separator:
+                raise Bad
+            if not separator:
+                separator = symbol
+                if len(lines) < _MAX_RNC_LINES:
+                    lines.insert(mark, _RNC_SEPARATOR_LABELS[symbol])
+            unary(depth)
+
+    def unary(depth: int) -> None:
+        primary(depth)
+        kind, value = peek()
+        if kind == "symbol" and value in _RNC_POSTFIX_LABELS:
+            take()
+            add(_RNC_POSTFIX_LABELS[value])
+
+    def datatype(name: str, depth: int) -> None:
+        if peek()[0] == "string":
+            add(" ".join(["值", name, literal() or '""']))
+            return
+        add(" ".join(["数据", name]))
+        if peek() == ("symbol", "{"):
+            take()
+            count = 0
+            while peek() != ("symbol", "}"):
+                annotations()
+                kind, param = take()
+                if (
+                    kind not in ("name", "ename")
+                    or ":" in param
+                    or not valid_name(param)
+                ):
+                    raise Bad
+                expect_symbol("=")
+                add(" ".join(["参数", param, literal()]))
+                count += 1
+            take()
+            if not count:
+                raise Bad
+        if peek() == ("symbol", "-"):
+            take()
+            add("除外")
+            unary(depth + 1)
+
+    def primary(depth: int) -> None:
+        if depth > 50:
+            raise Bad
+        annotations()
+        kind, value = peek()
+        if (kind, value) == ("symbol", "("):
+            state["default"] = ""
+            take()
+            pattern(depth + 1)
+            expect_symbol(")")
+            return
+        if kind == "string":
+            state["default"] = ""
+            add(" ".join(["值", literal() or '""']))
+            return
+        if kind not in ("name", "ename"):
+            raise Bad
+        take()
+        if kind == "name" and value in ("element", "attribute"):
+            rendered = name_class(depth + 1)
+            if value == "element":
+                state["default"] = ""
+                add(" ".join(["元素", rendered]))
+            else:
+                shown = ["属性", rendered]
+                if state["default"]:
+                    shown.extend(["默认", state["default"]])
+                state["default"] = ""
+                add(" ".join(shown))
+            expect_symbol("{")
+            pattern(depth + 1)
+            expect_symbol("}")
+            return
+        state["default"] = ""
+        if kind == "name" and value in ("mixed", "list"):
+            add("混合" if value == "mixed" else "列表")
+            expect_symbol("{")
+            pattern(depth + 1)
+            expect_symbol("}")
+            return
+        if kind == "name" and value == "grammar":
+            add("语法")
+            expect_symbol("{")
+            before = state["patterns"]
+            declarations(depth + 1, in_block=True)
+            expect_symbol("}")
+            if state["patterns"] == before:
+                raise Bad
+            return
+        if kind == "name" and value == "external":
+            add(" ".join(["外部", base_name(literal())]))
+            if peek() == ("name", "inherit"):
+                take()
+                expect_symbol("=")
+                kind, prefix = take()
+                if kind not in ("name", "ename") or not valid_name(prefix):
+                    raise Bad
+            return
+        if kind == "name" and value == "parent":
+            kind, name = take()
+            if (
+                kind not in ("name", "ename")
+                or ":" in name
+                or not valid_name(name)
+                or (kind == "name" and name in _RNC_KEYWORDS)
+            ):
+                raise Bad
+            add(" ".join(["父引用", name]))
+            return
+        if kind == "name" and value in ("empty", "text", "notAllowed"):
+            add({"empty": "空", "text": "文本", "notAllowed": "不允许"}[value])
+            return
+        if kind == "name" and value in _RNC_KEYWORDS:
+            raise Bad
+        if ":" in value or value in ("string", "token"):
+            if not valid_name(value) or value.endswith(":*"):
+                raise Bad
+            datatype(value, depth)
+            return
+        if not valid_name(value):
+            raise Bad
+        add(" ".join(["引用", value]))
+
+    def declarations(depth: int, in_block: bool) -> None:
+        if depth > 50:
+            raise Bad
+        while True:
+            annotations()
+            kind, value = peek()
+            if kind == "eof":
+                if in_block:
+                    raise Bad
+                return
+            if (kind, value) == ("symbol", "}"):
+                if not in_block:
+                    raise Bad
+                return
+            take()
+            if kind == "name" and value in ("namespace", "datatypes"):
+                kind, prefix = take()
+                if (
+                    kind not in ("name", "ename")
+                    or ":" in prefix
+                    or not valid_name(prefix)
+                ):
+                    raise Bad
+                expect_symbol("=")
+                if peek() == ("name", "inherit"):
+                    if value != "namespace":
+                        raise Bad
+                    take()
+                    uri = "inherit"
+                else:
+                    uri = literal()
+                label = "命名空间" if value == "namespace" else "数据类型"
+                add(" ".join([label, prefix, uri]))
+                continue
+            if kind == "name" and value == "default":
+                if take() != ("name", "namespace"):
+                    raise Bad
+                shown = ["默认命名空间"]
+                if peek()[0] in ("name", "ename"):
+                    kind, prefix = take()
+                    if ":" in prefix or not valid_name(prefix):
+                        raise Bad
+                    shown.append(prefix)
+                expect_symbol("=")
+                if peek() == ("name", "inherit"):
+                    take()
+                    shown.append("inherit")
+                else:
+                    shown.append(literal())
+                add(" ".join(shown))
+                continue
+            if kind == "name" and value == "include":
+                add(" ".join(["包含", base_name(literal())]))
+                if peek() == ("name", "inherit"):
+                    take()
+                    expect_symbol("=")
+                    kind, prefix = take()
+                    if kind not in ("name", "ename") or not valid_name(prefix):
+                        raise Bad
+                if peek() == ("symbol", "{"):
+                    take()
+                    declarations(depth + 1, in_block=True)
+                    expect_symbol("}")
+                continue
+            if kind == "name" and value == "div":
+                add("分段")
+                expect_symbol("{")
+                declarations(depth + 1, in_block=True)
+                expect_symbol("}")
+                continue
+            if kind not in ("name", "ename") or ":" in value:
+                raise Bad
+            if kind == "name" and value in _RNC_KEYWORDS and value != "start":
+                raise Bad
+            if not valid_name(value):
+                raise Bad
+            op_kind, op = take()
+            if op_kind != "symbol" or op not in ("=", "|=", "&="):
+                raise Bad
+            if value == "start" and kind == "name":
+                shown = ["开始"] if op == "=" else ["开始", op]
+            else:
+                shown = ["定义", value] if op == "=" else ["定义", value, op]
+            add(" ".join(shown))
+            state["patterns"] += 1
+            pattern(depth + 1)
+
+    try:
+        declarations(0, in_block=False)
+    except Bad:
+        return []
+    if not state["patterns"] or not lines:
+        return []
+    return lines
+
+
+def _expand_rnc(document: Path) -> list[tuple[str, str]]:
+    """展开 RNC → [(text, URL)]。
+
+    与 DTD 同缓存口径
+    （ADR-1002）：定义与元素
+    抽成单个纯文本 .txt 进
+    typetype-import-rnc 缓
+    存；坏文件/没有可抽文字
+    回 []，调用方按空包承
+    接。只读本地文件。行/字
+    数封顶同 DTD。
+    """
+    if not document.name.lower().endswith(RNC_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-rnc")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "RNC", _rnc_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -44280,6 +44887,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_dtd(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(RNC_SUFFIXES):
+            # ADR-1002：RNC 定义与
+            # 元素抽成单个文本进
+            # 文本组（占原文件在
+            # 队列中的位置）；不
+            # 存在的无从展开、不
+            # 按后缀照收（同 DTD）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_rnc(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
