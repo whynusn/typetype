@@ -182,6 +182,7 @@ from .import_expand import (
     SMIL_SUFFIXES,
     MATHML_SUFFIXES,
     INKML_SUFFIXES,
+    N3_SUFFIXES,
     SSML_SUFFIXES,
     XSLT_SUFFIXES,
     XSD_SUFFIXES,
@@ -467,7 +468,8 @@ def usage_text(version: str) -> str:
         "  EMMA 多模态标注 .emma 抽解释与标注为文本（至多 20 个）、\n"
         "  SMIL 多媒体演示 .smil 抽媒体与时序为文本（至多 20 个）、\n"
         "  MathML 数学公式 .mml 抽公式为文本（至多 20 个）、\n"
-        "  InkML 数字墨迹 .inkml 抽标注与笔迹为文本（至多 20 个）\n"
+        "  InkML 数字墨迹 .inkml 抽标注与笔迹为文本（至多 20 个）、\n"
+        "  Notation3 规则 .n3 抽规则与关系为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -2329,6 +2331,22 @@ def _open_arg_kind(
                 "笔迹的文档读不出文字）"
             )
         return "inkml", None
+    if lowered.endswith(N3_SUFFIXES):
+        # ADR-1017：Notation3
+        # 规则与 InkML 数字墨迹
+        # 同口径预扫分类单点，
+        # 无可抽文字/坏文件明说
+        # 退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"Notation3 规则里没有可导入的文本: {_echo(arg)}"
+                "（抽规则与关系，损坏或没有"
+                "三元组的文档读不出文字）"
+            )
+        return "n3", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -2613,6 +2631,7 @@ def evaluate_cli_args(
                 "smil",
                 "mathml",
                 "inkml",
+                "n3",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -2882,6 +2901,8 @@ def evaluate_cli_args(
                 if kind == "mathml"
                 else "InkML 数字墨迹"
                 if kind == "inkml"
+                else "Notation3 规则"
+                if kind == "n3"
                 else _KIND_LABELS[kind]
             )
             return _error(

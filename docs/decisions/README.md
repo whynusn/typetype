@@ -1033,6 +1033,7 @@
 | 1014 | [SMIL 多媒体演示 .smil 导入](./1014-smil-import.md) | 2026-12-26 | accepted |
 | 1015 | [MathML 数学公式 .mml 导入](./1015-mathml-import.md) | 2026-12-26 | accepted |
 | 1016 | [InkML 数字墨迹 .inkml 导入](./1016-inkml-import.md) | 2026-12-26 | accepted |
+| 1017 | [Notation3 规则 .n3 导入](./1017-n3-import.md) | 2026-12-26 | accepted |
 
 ---
 

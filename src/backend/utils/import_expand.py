@@ -1919,6 +1919,16 @@ MATHML_SUFFIXES = (".mml",)
 # 拒绝。只认专用扩展名
 # .inkml。
 INKML_SUFFIXES = (".inkml",)
+# Notation3 规则后缀
+# （ADR-1017）：.n3 是
+# Notation3（Turtle 超集，
+# 公式/量词/蕴含/变量）。
+# 判定一律 name.lower().
+# endswith；没有三元组、
+# 未知指令、语法损坏整份
+# 拒绝。只认专用扩展名
+# .n3。
+N3_SUFFIXES = (".n3",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2953,6 +2963,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 层口径展开，抽出的正
                 # 文占原文件位置。
                 for member_kind, member_url in _expand_inkml(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(N3_SUFFIXES):
+                # ADR-1017：夹内
+                # Notation3 规则同顶
+                # 层口径展开，抽出的正
+                # 文占原文件位置。
+                for member_kind, member_url in _expand_n3(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -50421,6 +50439,515 @@ def _expand_inkml(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "InkML", _inkml_lines(document))
 
 
+_MAX_N3_LINES = 100_000
+_MAX_N3_TEXT_CHARS = 16_000_000
+_MAX_N3_DEPTH = 32
+
+
+def _n3_tokens(text: str) -> list[tuple[str, str]] | None:
+    """Notation3 文本 → 有界词元列（坏形回 None）。"""
+    tokens: list[tuple[str, str]] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char.isspace():
+            index += 1
+            continue
+        if char == "#":
+            while index < length and text[index] not in "\r\n":
+                index += 1
+            continue
+        if text.startswith(("=>", "<=", "^^"), index):
+            tokens.append(("punct", text[index : index + 2]))
+            index += 2
+            continue
+        if char in ";,[](){}=!^":
+            tokens.append(("punct", char))
+            index += 1
+            continue
+        if char == "." and not (index + 1 < length and text[index + 1].isdigit()):
+            tokens.append(("punct", "."))
+            index += 1
+            continue
+        if char == "<":
+            end = text.find(">", index + 1)
+            if end < 0 or "\n" in text[index:end]:
+                return None
+            tokens.append(("iri", _ttl_unescape(text[index + 1 : end])))
+            index = end + 1
+            continue
+        if char in "\"'":
+            quote = char * 3 if text.startswith(char * 3, index) else char
+            start = index + len(quote)
+            cursor = start
+            pieces: list[str] = []
+            closed = False
+            while cursor < length:
+                if text[cursor] == "\\" and cursor + 1 < length:
+                    pieces.append(text[cursor : cursor + 2])
+                    cursor += 2
+                    continue
+                if text.startswith(quote, cursor):
+                    closed = True
+                    break
+                if len(quote) == 1 and text[cursor] in "\r\n":
+                    return None
+                pieces.append(text[cursor])
+                cursor += 1
+            if not closed:
+                return None
+            tokens.append(("lit", _ttl_unescape("".join(pieces))))
+            index = cursor + len(quote)
+            if index < length and text[index] == "@":
+                end = index + 1
+                while end < length and (text[end].isalnum() or text[end] == "-"):
+                    end += 1
+                if end == index + 1:
+                    return None
+                index = end
+            continue
+        if char == "@":
+            end = index + 1
+            while end < length and text[end].isalpha():
+                end += 1
+            if end == index + 1:
+                return None
+            tokens.append(("directive", text[index + 1 : end]))
+            index = end
+            continue
+        end = index
+        while (
+            end < length
+            and not text[end].isspace()
+            and text[end] not in ";,[](){}<>\"'=!^"
+        ):
+            if text[end] == "#" and end > index and text[end - 1] not in ":_":
+                break
+            end += 1
+        word = text[index:end]
+        if not word:
+            return None
+        trailing = 0
+        while word.endswith(".") and len(word) > 1 and not word[-2].isdigit():
+            word = word[:-1]
+            trailing += 1
+        if word == ".":
+            tokens.append(("punct", "."))
+        else:
+            tokens.append(("word", word))
+            tokens.extend(("punct", ".") for _ in range(trailing))
+        index = end
+    return tokens
+
+
+def _n3_lines(document: Path) -> list[str]:
+    """一份 Notation3 → 规则与关系行（坏回空）。
+
+    .n3 是 Notation3（Turtle
+    的超集，RDF 语法族里此前
+    唯一未认的文本形）：@prefix
+    前缀、@forAll/@forSome 量
+    词、{ } 公式、=>/<= 蕴含、
+    = 等值、?变量、! / ^ 路
+    径、is … of 逆谓词。抽取
+    口径：量词逐行，主体逐行、
+    标签/注释随行，类型/等价/
+    一般断言拼关系行，公式作
+    主/宾语时内层三元组以；
+    连成「…」内嵌，蕴含出
+    「若 … 则 …」。编码走
+    decode_local_text 单点；
+    文件封顶 64MiB，行/字数
+    封顶同 Turtle。没有三元
+    组、未知指令、空公式、字
+    面量作主体、词元/句法损
+    坏整份拒绝，不运行推理引
+    擎、不求值公式。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    tokens = _n3_tokens(decode_local_text(data))
+    if tokens is None:
+        return []
+    position = 0
+    triples = 0
+
+    def peek() -> tuple[str, str] | None:
+        return tokens[position] if position < len(tokens) else None
+
+    def take() -> tuple[str, str] | None:
+        nonlocal position
+        token = peek()
+        if token is not None:
+            position += 1
+        return token
+
+    def is_name(token) -> bool:
+        return token is not None and (
+            token[0] == "iri"
+            or (token[0] == "word" and (":" in token[1] or token[1].startswith("?")))
+        )
+
+    def parse_node(depth: int):
+        token = peek()
+        if token is None or depth > _MAX_N3_DEPTH:
+            return None
+        if token == ("punct", "{"):
+            take()
+            inner = parse_block(depth + 1)
+            if inner is None or take() != ("punct", "}"):
+                return None
+            node = ("formula", inner)
+        elif token == ("punct", "["):
+            take()
+            if peek() == ("punct", "]"):
+                take()
+                node = ("blank", [])
+            else:
+                pairs = parse_pairs(depth + 1)
+                if pairs is None or take() != ("punct", "]"):
+                    return None
+                node = ("blank", pairs)
+        elif token == ("punct", "("):
+            take()
+            items = []
+            while peek() not in (("punct", ")"), None):
+                item = parse_node(depth + 1)
+                if item is None:
+                    return None
+                items.append(item)
+            if take() != ("punct", ")"):
+                return None
+            node = ("coll", items)
+        else:
+            take()
+            if token[0] == "lit":
+                if peek() == ("punct", "^^"):
+                    take()
+                    datatype = take()
+                    if not is_name(datatype):
+                        return None
+                node = ("lit", token[1])
+            elif token[0] == "iri":
+                node = ("name", _ttl_name(token))
+            elif token[0] == "word" and token[1].startswith("?"):
+                if len(token[1]) == 1:
+                    return None
+                node = ("var", token[1])
+            elif token[0] == "word" and ":" in token[1]:
+                node = ("name", _ttl_name(token))
+            elif token[0] == "word" and (
+                token[1] in {"true", "false"}
+                or token[1][0].isdigit()
+                or token[1][0] in "+-."
+            ):
+                node = ("lit", token[1])
+            else:
+                return None
+        while peek() in (("punct", "!"), ("punct", "^")):
+            marker = take()[1]
+            step = take()
+            if not is_name(step) or step[1].startswith("?"):
+                return None
+            node = ("path", (marker, node, _ttl_name(step)))
+        return node
+
+    def parse_verb():
+        token = peek()
+        if token in (("punct", "=>"), ("punct", "<="), ("punct", "=")):
+            take()
+            return token[1]
+        if token == ("word", "a"):
+            take()
+            return "type"
+        if token == ("word", "is"):
+            take()
+            name = take()
+            if not is_name(name) or take() != ("word", "of"):
+                return None
+            return "被" + _ttl_name(name)
+        if token == ("word", "has"):
+            take()
+            name = take()
+            if not is_name(name):
+                return None
+            return _ttl_name(name)
+        if is_name(token):
+            take()
+            if token[1].startswith("?"):
+                return token[1]
+            return _ttl_name(token)
+        return None
+
+    def parse_pairs(depth: int):
+        pairs = []
+        while True:
+            token = peek()
+            if token in (("punct", "]"), ("punct", "."), ("punct", "}")):
+                return pairs
+            verb = parse_verb()
+            if verb is None:
+                return None
+            objects = []
+            while True:
+                obj = parse_node(depth)
+                if obj is None:
+                    return None
+                objects.append(obj)
+                if peek() == ("punct", ","):
+                    take()
+                    continue
+                break
+            pairs.append((verb, objects))
+            if peek() == ("punct", ";"):
+                take()
+                if peek() in (("punct", "]"), ("punct", "."), ("punct", "}")):
+                    return pairs
+                continue
+            return pairs
+
+    def parse_statement(depth: int, in_formula: bool):
+        nonlocal triples
+        token = peek()
+        if token is None:
+            return None
+        if token[0] == "directive":
+            take()
+            kind = token[1].lower()
+            if kind == "prefix":
+                prefix, iri = take(), take()
+                if (
+                    prefix is None
+                    or prefix[0] != "word"
+                    or not prefix[1].endswith(":")
+                    or iri is None
+                    or iri[0] != "iri"
+                    or take() != ("punct", ".")
+                ):
+                    return None
+                return ("skip",)
+            if kind == "base":
+                iri = take()
+                if iri is None or iri[0] != "iri" or take() != ("punct", "."):
+                    return None
+                return ("skip",)
+            if kind in ("forall", "forsome"):
+                names = []
+                while peek() is not None and peek()[0] == "word":
+                    name = take()[1]
+                    if ":" not in name and not name.startswith("?"):
+                        return None
+                    names.append(
+                        name if name.startswith("?") else _ttl_name(("word", name))
+                    )
+                if not names or take() != ("punct", "."):
+                    return None
+                label = "全称" if kind == "forall" else "存在"
+                return ("quant", label, names)
+            if kind == "keywords":
+                words = []
+                while peek() is not None and peek()[0] == "word":
+                    words.append(take()[1])
+                if not words or take() != ("punct", "."):
+                    return None
+                return ("skip",)
+            return None
+        if token[0] == "word" and token[1].lower() in {"prefix", "base"}:
+            take()
+            if token[1].lower() == "prefix":
+                prefix, iri = take(), take()
+                if (
+                    prefix is None
+                    or prefix[0] != "word"
+                    or not prefix[1].endswith(":")
+                    or iri is None
+                    or iri[0] != "iri"
+                ):
+                    return None
+            else:
+                iri = take()
+                if iri is None or iri[0] != "iri":
+                    return None
+            return ("skip",)
+        subject = parse_node(depth)
+        if subject is None or subject[0] == "lit":
+            return None
+        if peek() == ("punct", ".") or (in_formula and peek() == ("punct", "}")):
+            if subject[0] != "formula":
+                return None
+            if peek() == ("punct", "."):
+                take()
+            return ("triple", subject, [])
+        pairs = parse_pairs(depth)
+        if not pairs:
+            return None
+        if peek() == ("punct", "."):
+            take()
+        elif not (in_formula and peek() == ("punct", "}")):
+            return None
+        triples += sum(len(objs) for _, objs in pairs)
+        return ("triple", subject, pairs)
+
+    def parse_block(depth: int):
+        statements = []
+        while peek() not in (("punct", "}"), None):
+            statement = parse_statement(depth, True)
+            if statement is None:
+                return None
+            if statement[0] != "skip":
+                statements.append(statement)
+        if not any(item[0] == "triple" for item in statements):
+            return None
+        return statements
+
+    statements = []
+    while position < len(tokens):
+        statement = parse_statement(0, False)
+        if statement is None:
+            return []
+        if statement[0] != "skip":
+            statements.append(statement)
+    if not triples and not any(
+        item[0] == "triple" and item[1][0] == "formula" for item in statements
+    ):
+        return []
+
+    def render(node) -> str:
+        kind, value = node
+        if kind in ("name", "var"):
+            return value
+        if kind == "lit":
+            return _docbook_clean(value)
+        if kind == "coll":
+            return "、".join(render(item) for item in value if render(item))
+        if kind == "path":
+            marker, base, step = value
+            if marker == "!":
+                return f"{render(base)} 的 {step}"
+            return f"{step} 的 {render(base)}"
+        if kind == "formula":
+            inner = "；".join(render_statement(item) for item in value)
+            return f"「{inner}」"
+        pieces = []
+        for pred, objects in value:
+            for obj in objects:
+                target = render(obj)
+                if target:
+                    pieces.append(f"{pred} {target}")
+        return "；".join(pieces)
+
+    def render_statement(statement) -> str:
+        if statement[0] == "quant":
+            return statement[1] + " " + " ".join(statement[2])
+        _, subject, pairs = statement
+        if not pairs:
+            return render(subject)
+        pieces = []
+        for pred, objects in pairs:
+            for obj in objects:
+                pieces.append(relation(subject, pred, obj))
+        return "；".join(piece for piece in pieces if piece)
+
+    def relation(subject, pred: str, obj) -> str:
+        left, right = render(subject), render(obj)
+        if not right:
+            return ""
+        if pred == "=>":
+            return f"若 {left} 则 {right}"
+        if pred == "<=":
+            return f"若 {right} 则 {left}"
+        if pred == "=":
+            return f"{left} = {right}"
+        if pred == "type":
+            return f"{left} → {right}" if left else right
+        if pred.lower() in {"equivalentclass", "equivalentproperty", "sameas"}:
+            return f"{left} = {right}"
+        if pred.lower() in {"subclassof", "subpropertyof"}:
+            return f"{left} → {right}"
+        return f"{left} {pred} {right}" if left else f"{pred} {right}"
+
+    lines: list[str] = []
+    total = 0
+
+    def add(line: str) -> bool:
+        nonlocal total
+        line = " ".join(line.split())
+        if not line:
+            return True
+        if len(lines) >= _MAX_N3_LINES or total + len(line) > _MAX_N3_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        return True
+
+    if not add("Notation3 规则"):
+        return []
+    for statement in statements:
+        if statement[0] == "quant":
+            if not add(render_statement(statement)):
+                break
+            continue
+        _, subject, pairs = statement
+        if subject[0] == "name" and subject[1]:
+            labels, comments, relations = [], [], []
+            for pred, objects in pairs:
+                lowered = pred.lower()
+                if lowered in _TTL_SKIP_PREDICATES:
+                    continue
+                for obj in objects:
+                    if lowered in _TTL_LABEL_PREDICATES and obj[0] == "lit":
+                        if render(obj) and render(obj) != subject[1]:
+                            labels.append(obj[1])
+                    elif lowered in _TTL_COMMENT_PREDICATES and obj[0] == "lit":
+                        comments.append(obj[1])
+                    else:
+                        text = relation(subject, pred, obj)
+                        if text:
+                            relations.append(text)
+            if not add(subject[1]):
+                break
+            for block in labels + comments:
+                for piece in block.splitlines():
+                    add(_docbook_clean(piece))
+            for text in relations:
+                if not add(text):
+                    break
+        elif not pairs:
+            if not add(render(subject)):
+                break
+        else:
+            for pred, objects in pairs:
+                for obj in objects:
+                    if not add(relation(subject, pred, obj)):
+                        break
+    return lines if len(lines) > 1 else []
+
+
+def _expand_n3(document: Path) -> list[tuple[str, str]]:
+    """展开 Notation3 → [(text, URL)]。
+
+    与 Turtle 同缓存口径
+    （ADR-1017）：规则与关系
+    抽成单个纯文本 .txt 进
+    typetype-import-n3 缓存；
+    坏文件/没有三元组回 []，
+    调用方按空包承接。只读本
+    地文件，不运行推理引擎。
+    """
+    if not document.name.lower().endswith(N3_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-n3")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Notation3", _n3_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -51918,6 +52445,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_inkml(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(N3_SUFFIXES):
+            # ADR-1017：Notation3
+            # 规则与关系抽成单个文
+            # 本进文本组（占原文件
+            # 在队列中的位置）；不
+            # 存在的无从展开、不按
+            # 后缀照收（同 InkML）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_n3(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
