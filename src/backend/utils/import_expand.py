@@ -1791,6 +1791,17 @@ ASN1_SUFFIXES = (".asn", ".asn1")
 # 份拒绝。只认专用扩展名
 # .wsdl。
 WSDL_SUFFIXES = (".wsdl",)
+# XSLT 后缀（ADR-1006）：
+# .xsl/.xslt 是 XSLT 样式
+# 表（stylesheet/transform、
+# template/param/variable
+# 与字面结果文字）。判定一
+# 律 name.lower().endswith；
+# 根不对、缺 version、没有
+# 模板或函数、语法损坏整份
+# 拒绝。只认专用扩展名
+# .xsl 与 .xslt。
+XSLT_SUFFIXES = (".xsl", ".xslt")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2737,6 +2748,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 出的正文占原文件位
                 # 置。
                 for member_kind, member_url in _expand_wsdl(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(XSLT_SUFFIXES):
+                # ADR-1006：夹内 XSLT
+                # 同顶层口径展开，抽
+                # 出的正文占原文件位
+                # 置。
+                for member_kind, member_url in _expand_xslt(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -44950,6 +44969,580 @@ def _expand_wsdl(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "WSDL", _wsdl_lines(document))
 
 
+_MAX_XSLT_LINES = 100_000
+_MAX_XSLT_TEXT_CHARS = 16_000_000
+_XSLT_NS = "http://www.w3.org/1999/XSL/Transform"
+
+
+def _xslt_lines(document: Path) -> list[str]:
+    """一份 XSLT 样式表 → 模板与指令行（坏文件回空）。
+
+    .xsl/.xslt 是 XSLT 样式表（根 stylesheet/
+    transform，3.0 另有 package；template 是
+    模板、param/variable 是参数变量、字面结
+    果元素与 xsl:text 是人写的输出文字）。
+    抽取口径：版本作首行，导入/包含只出文件
+    名不跟随，输出方式、参数/变量（名与
+    select 或正文）、键、属性集、十进制格式、
+    命名空间别名、空白保留/去除、函数/累加
+    器/模式声明按文档序逐行；模板头（match/
+    名称/模式/优先级）与模板体内的字面文字、
+    取值/应用模板/调用模板/逐个/分组/条件/
+    选择/排序/消息/注释等指令逐行出，字面结
+    果元素只出其文字不进标签名；顶层外来元
+    素（数据岛/说明）出其文字。简式样式表
+    （字面根带 xsl:version）按字面正文抽。
+    XML 走 _parse_outline_xml 有界单点
+    （ENTITY 声明拒绝、GBK 编码声明回落）；
+    文件封顶 64MiB，行/字数封顶同 WSDL。根
+    不对、命名空间不对、缺 version、模板既
+    无 match 又无 name、指令必填属性缺失、
+    未知 XSLT 顶层元素/指令、没有模板或函
+    数、没有可抽文字整份拒绝。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None:
+        return []
+
+    def uri_of(element: ElementTree.Element) -> str:
+        if element.tag.startswith("{"):
+            return element.tag[1:].split("}", 1)[0]
+        return ""
+
+    root_tag = _local_tag(root.tag).lower()
+    root_uri = uri_of(root)
+    simplified = False
+    if root_tag in ("stylesheet", "transform", "package"):
+        if root_uri not in ("", _XSLT_NS):
+            return []
+        version = root.attrib.get("version", "").strip()
+    else:
+        version = root.attrib.get(f"{{{_XSLT_NS}}}version", "").strip()
+        if not version:
+            return []
+        simplified = True
+    if not version or any(ch.isspace() for ch in version):
+        return []
+
+    class Bad(Exception):
+        pass
+
+    lines: list[str] = []
+    state = {"total": 0, "definitions": 0, "nodes": 0}
+
+    def add(line: str) -> None:
+        line = " ".join(line.split())
+        if not line:
+            return
+        if len(lines) >= _MAX_XSLT_LINES:
+            return
+        if state["total"] + len(line) > _MAX_XSLT_TEXT_CHARS:
+            return
+        state["total"] += len(line)
+        lines.append(line)
+
+    def add_text(text: str | None) -> None:
+        if text:
+            for raw in text.splitlines():
+                add(raw)
+
+    def tick(depth: int) -> None:
+        state["nodes"] += 1
+        if depth > 100 or state["nodes"] > 1_000_000:
+            raise Bad
+
+    def attr(element: ElementTree.Element, name: str) -> str:
+        return _xmi_attr(element, name).strip()
+
+    def is_xsl(element: ElementTree.Element) -> bool:
+        uri = uri_of(element)
+        if uri == _XSLT_NS:
+            return True
+        return uri == "" and root_uri == "" and not simplified
+
+    def required(element: ElementTree.Element, name: str) -> str:
+        value = attr(element, name)
+        if not value:
+            raise Bad
+        return value
+
+    def name_of(element: ElementTree.Element) -> str:
+        value = required(element, "name")
+        if any(ch.isspace() for ch in value):
+            raise Bad
+        return value
+
+    def href_name(value: str) -> str:
+        name = value.replace("\\", "/").rsplit("/", 1)[-1]
+        name = name.split("?", 1)[0].split("#", 1)[0]
+        if not name:
+            raise Bad
+        return name
+
+    def declaration(element: ElementTree.Element, word: str, depth: int) -> None:
+        parts = [word, name_of(element)]
+        if attr(element, "select"):
+            parts.append(attr(element, "select"))
+        if attr(element, "as"):
+            parts.append(attr(element, "as"))
+        add(" ".join(parts))
+        walk_children(element, depth + 1)
+
+    def instruction(element: ElementTree.Element, depth: int) -> None:
+        tick(depth)
+        if not is_xsl(element):
+            # 字面结果元素只出文字，标签名与属性不进正文。
+            walk_children(element, depth + 1)
+            return
+        tag = _local_tag(element.tag).lower()
+        if tag == "text":
+            if len(element):
+                raise Bad
+            add_text(element.text)
+        elif tag == "value-of":
+            parts = ["取值", required(element, "select")]
+            if attr(element, "separator"):
+                parts.append(attr(element, "separator"))
+            add(" ".join(parts))
+        elif tag in ("apply-templates", "apply-imports", "next-match"):
+            word = {
+                "apply-templates": "应用模板",
+                "apply-imports": "应用导入",
+                "next-match": "下一匹配",
+            }[tag]
+            parts = [word]
+            if attr(element, "select"):
+                parts.append(attr(element, "select"))
+            if attr(element, "mode"):
+                parts.extend(["模式", attr(element, "mode")])
+            add(" ".join(parts))
+            walk_children(element, depth + 1)
+        elif tag == "call-template":
+            add(" ".join(["调用模板", name_of(element)]))
+            walk_children(element, depth + 1)
+        elif tag == "for-each":
+            add(" ".join(["逐个", required(element, "select")]))
+            walk_children(element, depth + 1)
+        elif tag == "for-each-group":
+            grouping = ""
+            for key in (
+                "group-by",
+                "group-adjacent",
+                "group-starting-with",
+                "group-ending-with",
+            ):
+                if attr(element, key):
+                    grouping = attr(element, key)
+                    break
+            if not grouping:
+                raise Bad
+            add(" ".join(["分组", required(element, "select"), grouping]))
+            walk_children(element, depth + 1)
+        elif tag == "if":
+            add(" ".join(["条件", required(element, "test")]))
+            walk_children(element, depth + 1)
+        elif tag == "choose":
+            whens = 0
+            for child in element:
+                tick(depth + 1)
+                if not is_xsl(child):
+                    raise Bad
+                ctag = _local_tag(child.tag).lower()
+                if ctag == "when":
+                    whens += 1
+                    add(" ".join(["当", required(child, "test")]))
+                elif ctag == "otherwise":
+                    add("否则")
+                else:
+                    raise Bad
+                walk_children(child, depth + 2)
+            if not whens:
+                raise Bad
+        elif tag in ("variable", "param"):
+            declaration(element, "变量" if tag == "variable" else "参数", depth)
+        elif tag == "with-param":
+            declaration(element, "传参", depth)
+        elif tag == "sort":
+            parts = ["排序"]
+            if attr(element, "select"):
+                parts.append(attr(element, "select"))
+            if attr(element, "order"):
+                parts.append(attr(element, "order"))
+            if attr(element, "data-type"):
+                parts.append(attr(element, "data-type"))
+            add(" ".join(parts))
+            walk_children(element, depth + 1)
+        elif tag == "message":
+            parts = ["消息"]
+            if attr(element, "select"):
+                parts.append(attr(element, "select"))
+            if attr(element, "terminate"):
+                parts.append(attr(element, "terminate"))
+            add(" ".join(parts))
+            walk_children(element, depth + 1)
+        elif tag == "comment":
+            for raw in "".join(element.itertext()).splitlines():
+                if raw.strip():
+                    add(" ".join(["注释", raw]))
+        elif tag == "processing-instruction":
+            add(" ".join(["处理指令", name_of(element)]))
+            walk_children(element, depth + 1)
+        elif tag in ("element", "attribute", "namespace"):
+            word = {"element": "元素", "attribute": "属性", "namespace": "命名空间"}[
+                tag
+            ]
+            parts = [word, name_of(element)]
+            if attr(element, "select"):
+                parts.append(attr(element, "select"))
+            add(" ".join(parts))
+            walk_children(element, depth + 1)
+        elif tag == "copy":
+            add("复制")
+            walk_children(element, depth + 1)
+        elif tag == "copy-of":
+            add(" ".join(["复制节点", required(element, "select")]))
+        elif tag == "sequence":
+            parts = ["序列"]
+            if attr(element, "select"):
+                parts.append(attr(element, "select"))
+            add(" ".join(parts))
+            walk_children(element, depth + 1)
+        elif tag == "number":
+            parts = ["编号"]
+            for key in ("value", "count", "from", "format", "level"):
+                if attr(element, key):
+                    parts.append(attr(element, key))
+            add(" ".join(parts))
+        elif tag == "fallback":
+            add("回退")
+            walk_children(element, depth + 1)
+        elif tag == "analyze-string":
+            add(
+                " ".join(
+                    [
+                        "分析字符串",
+                        required(element, "select"),
+                        required(element, "regex"),
+                    ]
+                )
+            )
+            for child in element:
+                tick(depth + 1)
+                if not is_xsl(child):
+                    raise Bad
+                ctag = _local_tag(child.tag).lower()
+                if ctag == "matching-substring":
+                    add("匹配子串")
+                elif ctag == "non-matching-substring":
+                    add("非匹配子串")
+                elif ctag == "fallback":
+                    add("回退")
+                else:
+                    raise Bad
+                walk_children(child, depth + 2)
+        elif tag == "result-document":
+            parts = ["结果文档"]
+            if attr(element, "href"):
+                parts.append(href_name(attr(element, "href")))
+            if attr(element, "format"):
+                parts.append(attr(element, "format"))
+            add(" ".join(parts))
+            walk_children(element, depth + 1)
+        elif tag == "perform-sort":
+            parts = ["执行排序"]
+            if attr(element, "select"):
+                parts.append(attr(element, "select"))
+            add(" ".join(parts))
+            walk_children(element, depth + 1)
+        elif tag == "iterate":
+            add(" ".join(["迭代", required(element, "select")]))
+            walk_children(element, depth + 1)
+        elif tag == "on-completion":
+            parts = ["完成时"]
+            if attr(element, "select"):
+                parts.append(attr(element, "select"))
+            add(" ".join(parts))
+            walk_children(element, depth + 1)
+        elif tag == "try":
+            add("尝试")
+            catches = 0
+            add_text(element.text)
+            for child in element:
+                if is_xsl(child) and _local_tag(child.tag).lower() == "catch":
+                    tick(depth + 1)
+                    catches += 1
+                    parts = ["捕获"]
+                    if attr(child, "errors"):
+                        parts.append(attr(child, "errors"))
+                    add(" ".join(parts))
+                    walk_children(child, depth + 2)
+                else:
+                    instruction(child, depth + 1)
+                add_text(child.tail)
+            if not catches:
+                raise Bad
+        elif tag == "evaluate":
+            add(" ".join(["求值", required(element, "xpath")]))
+            walk_children(element, depth + 1)
+        elif tag == "source-document":
+            add(" ".join(["源文档", href_name(required(element, "href"))]))
+            walk_children(element, depth + 1)
+        elif tag == "assert":
+            add(" ".join(["断言", required(element, "test")]))
+            walk_children(element, depth + 1)
+        elif tag in ("break", "next-iteration"):
+            add("中断" if tag == "break" else "下一迭代")
+            walk_children(element, depth + 1)
+        elif tag in ("where-populated", "on-empty", "on-non-empty"):
+            add(
+                {
+                    "where-populated": "有内容时",
+                    "on-empty": "为空时",
+                    "on-non-empty": "非空时",
+                }[tag]
+            )
+            walk_children(element, depth + 1)
+        elif tag == "fork":
+            add("分叉")
+            walk_children(element, depth + 1)
+        elif tag == "merge":
+            add("合并")
+            walk_children(element, depth + 1)
+        elif tag == "merge-source":
+            parts = ["合并源"]
+            if attr(element, "select"):
+                parts.append(attr(element, "select"))
+            if attr(element, "for-each-item"):
+                parts.append(attr(element, "for-each-item"))
+            if len(parts) == 1:
+                raise Bad
+            add(" ".join(parts))
+            walk_children(element, depth + 1)
+        elif tag == "merge-key":
+            parts = ["合并键"]
+            if attr(element, "select"):
+                parts.append(attr(element, "select"))
+            if attr(element, "order"):
+                parts.append(attr(element, "order"))
+            add(" ".join(parts))
+            walk_children(element, depth + 1)
+        elif tag == "merge-action":
+            add("合并动作")
+            walk_children(element, depth + 1)
+        elif tag == "map":
+            add("映射")
+            walk_children(element, depth + 1)
+        elif tag == "map-entry":
+            add(" ".join(["映射条目", required(element, "key")]))
+            walk_children(element, depth + 1)
+        elif tag == "array":
+            add("数组")
+            walk_children(element, depth + 1)
+        elif tag == "accumulator-rule":
+            parts = ["累加器规则", required(element, "match")]
+            if attr(element, "phase"):
+                parts.append(attr(element, "phase"))
+            if attr(element, "select"):
+                parts.append(attr(element, "select"))
+            add(" ".join(parts))
+            walk_children(element, depth + 1)
+        elif tag == "context-item":
+            parts = ["上下文项"]
+            if attr(element, "as"):
+                parts.append(attr(element, "as"))
+            add(" ".join(parts))
+        else:
+            raise Bad
+
+    def walk_children(element: ElementTree.Element, depth: int) -> None:
+        add_text(element.text)
+        for child in element:
+            instruction(child, depth)
+            add_text(child.tail)
+
+    def top_level(element: ElementTree.Element, depth: int) -> None:
+        tick(depth)
+        if not is_xsl(element):
+            # 顶层外来元素（数据岛/说明）出文字，不进标签名。
+            for raw in "".join(element.itertext()).splitlines():
+                add(raw)
+            return
+        tag = _local_tag(element.tag).lower()
+        if tag in ("import", "include"):
+            word = "导入" if tag == "import" else "包含"
+            add(" ".join([word, href_name(required(element, "href"))]))
+        elif tag == "output":
+            parts = ["输出"]
+            for key in ("method", "encoding", "media-type", "indent"):
+                if attr(element, key):
+                    parts.append(attr(element, key))
+            add(" ".join(parts))
+        elif tag in ("param", "variable"):
+            declaration(element, "参数" if tag == "param" else "变量", depth)
+        elif tag == "template":
+            match = attr(element, "match")
+            name = attr(element, "name")
+            if not match and not name:
+                raise Bad
+            if name and any(ch.isspace() for ch in name):
+                raise Bad
+            parts = ["模板"]
+            if match:
+                parts.append(match)
+            if name:
+                parts.extend(["名称", name])
+            if attr(element, "mode"):
+                parts.extend(["模式", attr(element, "mode")])
+            if attr(element, "priority"):
+                parts.extend(["优先级", attr(element, "priority")])
+            add(" ".join(parts))
+            state["definitions"] += 1
+            walk_children(element, depth + 1)
+        elif tag == "key":
+            add(
+                " ".join(
+                    [
+                        "键",
+                        name_of(element),
+                        required(element, "match"),
+                        required(element, "use"),
+                    ]
+                )
+            )
+        elif tag == "attribute-set":
+            parts = ["属性集", name_of(element)]
+            if attr(element, "use-attribute-sets"):
+                parts.append(attr(element, "use-attribute-sets"))
+            add(" ".join(parts))
+            walk_children(element, depth + 1)
+        elif tag == "decimal-format":
+            parts = ["十进制格式"]
+            if attr(element, "name"):
+                parts.append(name_of(element))
+            for key in ("decimal-separator", "grouping-separator", "infinity", "nan"):
+                if attr(element, key):
+                    parts.append(attr(element, key))
+            add(" ".join(parts))
+        elif tag == "namespace-alias":
+            add(
+                " ".join(
+                    [
+                        "命名空间别名",
+                        required(element, "stylesheet-prefix"),
+                        required(element, "result-prefix"),
+                    ]
+                )
+            )
+        elif tag in ("preserve-space", "strip-space"):
+            word = "保留空白" if tag == "preserve-space" else "去除空白"
+            add(" ".join([word, required(element, "elements")]))
+        elif tag == "function":
+            parts = ["函数", name_of(element)]
+            if attr(element, "as"):
+                parts.append(attr(element, "as"))
+            add(" ".join(parts))
+            state["definitions"] += 1
+            walk_children(element, depth + 1)
+        elif tag == "accumulator":
+            parts = ["累加器", name_of(element)]
+            if attr(element, "initial-value"):
+                parts.append(attr(element, "initial-value"))
+            add(" ".join(parts))
+            walk_children(element, depth + 1)
+        elif tag == "mode":
+            parts = ["模式声明"]
+            if attr(element, "name"):
+                parts.append(name_of(element))
+            if attr(element, "on-no-match"):
+                parts.append(attr(element, "on-no-match"))
+            add(" ".join(parts))
+        elif tag == "character-map":
+            add(" ".join(["字符映射", name_of(element)]))
+            for child in element:
+                tick(depth + 1)
+                if (
+                    not is_xsl(child)
+                    or _local_tag(child.tag).lower() != "output-character"
+                ):
+                    raise Bad
+                add(
+                    " ".join(
+                        [
+                            "输出字符",
+                            required(child, "character"),
+                            required(child, "string"),
+                        ]
+                    )
+                )
+        elif tag == "import-schema":
+            parts = ["导入模式"]
+            if attr(element, "namespace"):
+                parts.append(attr(element, "namespace"))
+            if attr(element, "schema-location"):
+                parts.append(href_name(attr(element, "schema-location")))
+            if len(parts) == 1:
+                raise Bad
+            add(" ".join(parts))
+        elif tag == "use-package":
+            add(" ".join(["使用包", name_of(element)]))
+            for child in element:
+                top_level(child, depth + 1)
+        elif tag == "expose":
+            add(
+                " ".join(
+                    ["公开", required(element, "component"), required(element, "names")]
+                )
+            )
+        elif tag == "override":
+            for child in element:
+                top_level(child, depth + 1)
+        elif tag == "global-context-item":
+            parts = ["全局上下文项"]
+            if attr(element, "as"):
+                parts.append(attr(element, "as"))
+            add(" ".join(parts))
+        else:
+            raise Bad
+
+    try:
+        add(" ".join(["样式表", "版本", version]))
+        if simplified:
+            state["definitions"] += 1
+            walk_children(root, 1)
+        else:
+            for child in root:
+                top_level(child, 1)
+    except Bad:
+        return []
+    if not state["definitions"] or len(lines) < 2:
+        return []
+    return lines
+
+
+def _expand_xslt(document: Path) -> list[tuple[str, str]]:
+    """展开 XSLT → [(text, URL)]。
+
+    与 WSDL 同缓存口径（ADR-1006）：模板与指
+    令抽成单个纯文本 .txt 进
+    typetype-import-xslt 缓存；坏文件/没有
+    可抽文字回 []，调用方按空包承接。只读本
+    地文件。行/字数封顶同 WSDL。
+    """
+    if not document.name.lower().endswith(XSLT_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-xslt")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "XSLT", _xslt_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -46310,6 +46903,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_wsdl(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(XSLT_SUFFIXES):
+            # ADR-1006：XSLT 模板与
+            # 指令抽成单个文本进文
+            # 本组（占原文件在队列
+            # 中的位置）；不存在的
+            # 无从展开、不按后缀照
+            # 收（同 WSDL）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_xslt(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

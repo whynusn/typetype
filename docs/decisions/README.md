@@ -1022,6 +1022,7 @@
 | 1003 | [YANG 数据建模 .yang 导入](./1003-yang-import.md) | 2026-12-25 | accepted |
 | 1004 | [ASN.1 .asn/.asn1 导入](./1004-asn1-import.md) | 2026-12-25 | accepted |
 | 1005 | [WSDL .wsdl 导入](./1005-wsdl-import.md) | 2026-12-25 | accepted |
+| 1006 | [XSLT .xsl/.xslt 导入](./1006-xslt-import.md) | 2026-12-25 | accepted |
 
 ---
 
