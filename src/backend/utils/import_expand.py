@@ -1868,6 +1868,20 @@ GRXML_SUFFIXES = (".grxml",)
 # 语法损坏整份拒绝。只认专
 # 用扩展名 .ssml。
 SSML_SUFFIXES = (".ssml",)
+# EMMA 多模态标注后缀
+# （ADR-1013）：.emma 是
+# W3C EMMA 多模态标注
+# （emma 根、
+# interpretation/
+# one-of/group/
+# sequence/literal/
+# info/model）。判定一律
+# name.lower().endswith；
+# 根不对、缺 version、没
+# 有解释内容、语法损坏整
+# 份拒绝。只认专用扩展名
+# .emma。
+EMMA_SUFFIXES = (".emma",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2870,6 +2884,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 开，抽出的正文占原文
                 # 件位置。
                 for member_kind, member_url in _expand_ssml(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(EMMA_SUFFIXES):
+                # ADR-1013：夹内 EMMA
+                # 多模态标注同顶层口径
+                # 展开，抽出的正文占原
+                # 文件位置。
+                for member_kind, member_url in _expand_emma(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -49105,6 +49127,261 @@ def _expand_ssml(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "SSML", _ssml_lines(document))
 
 
+_MAX_EMMA_LINES = 100_000
+_MAX_EMMA_TEXT_CHARS = 16_000_000
+_EMMA_NS = "http://www.w3.org/2003/04/emma"
+_EMMA_MEDIA = ("acoustic", "visual", "tactile")
+_EMMA_BOOLEANS = ("true", "false", "1", "0")
+_EMMA_ATTRS = (
+    ("confidence", "置信度"),
+    ("mode", "模式"),
+    ("medium", "媒介"),
+    ("lang", "语言"),
+    ("start", "开始"),
+    ("end", "结束"),
+    ("duration", "时长"),
+    ("timestamp", "时刻"),
+    ("source", "来源"),
+    ("process", "处理"),
+    ("tokens", "词元"),
+    ("function", "函数"),
+    ("no-input", "无输入"),
+    ("discard", "丢弃"),
+    ("verbal", "口头"),
+)
+
+
+def _emma_lines(document: Path) -> list[str]:
+    """一份 EMMA → 解释与标注行（坏回空）。
+
+    .emma 是 W3C EMMA 多模态标注（根
+    emma，interpretation 是解释，one-of
+    是择一，group/sequence 是分组/序列，
+    literal 是字面输入，info 是信息，
+    model 是模型；应用语义在外来命名空
+    间里）。抽取口径：根声明作首行，解
+    释/择一/分组/序列/信息/模型逐行并
+    带置信度/模式/媒介/语言/起止等标
+    注，字面与应用语义文字逐行；外部
+    signal/grammar-ref/ref-uri 只出文
+    件名不跟随。XML 走
+    _parse_outline_xml 有界单点
+    （ENTITY 声明拒绝、GBK 编码声明回
+    落）；文件封顶 64MiB，行/字数封顶同
+    SSML。根不对、命名空间不对、缺
+    version、confidence 不是 0..1 数
+    字、medium 不对、布尔标注不对、容
+    器为空、字面为空或混入 EMMA 子元
+    素、未知 EMMA 元素、没有解释内容整
+    份拒绝，不运行多模态解释引擎。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None:
+        return []
+
+    def uri_of(element: ElementTree.Element) -> str:
+        if element.tag.startswith("{"):
+            return element.tag[1:].split("}", 1)[0]
+        return ""
+
+    root_uri = uri_of(root)
+    if _local_tag(root.tag).lower() != "emma":
+        return []
+    if root_uri not in ("", _EMMA_NS):
+        return []
+
+    class Bad(Exception):
+        pass
+
+    lines: list[str] = []
+    state = {"total": 0, "content": 0, "nodes": 0}
+
+    def add(line: str) -> None:
+        line = " ".join(line.split())
+        if not line:
+            return
+        if len(lines) >= _MAX_EMMA_LINES:
+            return
+        if state["total"] + len(line) > _MAX_EMMA_TEXT_CHARS:
+            return
+        state["total"] += len(line)
+        lines.append(line)
+
+    def add_text(text: str | None) -> int:
+        count = 0
+        if text:
+            for raw in text.splitlines():
+                if raw.split():
+                    count += 1
+                    state["content"] += 1
+                    add(raw)
+        return count
+
+    def tick(depth: int) -> None:
+        state["nodes"] += 1
+        if depth > 100 or state["nodes"] > 1_000_000:
+            raise Bad
+
+    def attr(element: ElementTree.Element, name: str) -> str:
+        return _xmi_attr(element, name).strip()
+
+    def is_em(element: ElementTree.Element) -> bool:
+        uri = uri_of(element)
+        if uri == _EMMA_NS:
+            return True
+        return uri == "" and root_uri == ""
+
+    def required(element: ElementTree.Element, name: str) -> str:
+        value = attr(element, name)
+        if not value:
+            raise Bad
+        return value
+
+    def token(element: ElementTree.Element, name: str) -> str:
+        value = required(element, name)
+        if any(ch.isspace() for ch in value):
+            raise Bad
+        return value
+
+    def src_name(value: str) -> str:
+        name = value.replace("\\", "/").rsplit("/", 1)[-1]
+        name = name.split("?", 1)[0].split("#", 1)[0]
+        if not name:
+            raise Bad
+        return name
+
+    def foreign(element: ElementTree.Element) -> int:
+        count = 0
+        for raw in "".join(element.itertext()).splitlines():
+            if raw.split():
+                count += 1
+                state["content"] += 1
+                add(raw)
+        return count
+
+    def text_of(element: ElementTree.Element) -> str:
+        for child in element:
+            if is_em(child):
+                raise Bad
+        text = " ".join("".join(element.itertext()).split())
+        if not text:
+            raise Bad
+        return text
+
+    def annotated(element: ElementTree.Element, label: str) -> list[str]:
+        parts = [label]
+        if attr(element, "id"):
+            parts.append(attr(element, "id"))
+        for name, text in _EMMA_ATTRS:
+            value = attr(element, name)
+            if not value:
+                continue
+            if name == "confidence":
+                try:
+                    number = float(value)
+                except ValueError:
+                    raise Bad from None
+                if not 0.0 <= number <= 1.0:
+                    raise Bad
+            elif name == "medium" and value not in _EMMA_MEDIA:
+                raise Bad
+            elif name in ("no-input", "discard", "verbal"):
+                if value not in _EMMA_BOOLEANS:
+                    raise Bad
+            parts.extend([text, value])
+        for name, text in (
+            ("signal", "信号"),
+            ("grammar-ref", "语法"),
+            ("ref-uri", "引用"),
+        ):
+            if attr(element, name):
+                parts.extend([text, src_name(attr(element, name))])
+        if attr(element, "ref"):
+            parts.extend(["引用", attr(element, "ref")])
+        return parts
+
+    def container(element: ElementTree.Element, depth: int, label: str) -> None:
+        add(" ".join(annotated(element, label)))
+        if not flow(element, depth + 1):
+            raise Bad
+
+    def flow(element: ElementTree.Element, depth: int) -> int:
+        """容器内解释流逐行，回内容件数。"""
+        count = add_text(element.text)
+        for child in element:
+            tick(depth)
+            if not is_em(child):
+                count += foreign(child)
+                count += add_text(child.tail)
+                continue
+            count += 1
+            tag = _local_tag(child.tag).lower()
+            if tag == "interpretation":
+                container(child, depth, "解释")
+            elif tag == "one-of":
+                container(child, depth, "择一")
+            elif tag == "group":
+                container(child, depth, "分组")
+            elif tag == "sequence":
+                container(child, depth, "序列")
+            elif tag == "info":
+                add(" ".join(annotated(child, "信息")))
+                got = add_text(child.text)
+                for sub in child:
+                    tick(depth + 1)
+                    got += foreign(sub)
+                    got += add_text(sub.tail)
+                if not got:
+                    raise Bad
+            elif tag == "literal":
+                add(" ".join([*annotated(child, "字面"), text_of(child)]))
+                state["content"] += 1
+            elif tag == "model":
+                add(" ".join(annotated(child, "模型")))
+                flow(child, depth + 1)
+            else:
+                raise Bad
+            count += add_text(child.tail)
+        return count
+
+    try:
+        parts = ["多模态标注", "版本", token(root, "version")]
+        if attr(root, "lang"):
+            parts.extend(["语言", attr(root, "lang")])
+        add(" ".join(parts))
+        flow(root, 1)
+    except Bad:
+        return []
+    if not state["content"] or len(lines) < 2:
+        return []
+    return lines
+
+
+def _expand_emma(document: Path) -> list[tuple[str, str]]:
+    """展开 EMMA → [(text, URL)]。
+
+    与 SSML 同缓存口径（ADR-1013）：解释
+    与标注抽成单个纯文本 .txt 进
+    typetype-import-emma 缓存；坏文件/
+    没有解释内容回 []，调用方按空包承
+    接。只读本地文件。行/字数封顶同
+    SSML。
+    """
+    if not document.name.lower().endswith(EMMA_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-emma")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "EMMA", _emma_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -50550,6 +50827,19 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_ssml(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(EMMA_SUFFIXES):
+            # ADR-1013：EMMA 多模
+            # 态标注解释与标注抽成
+            # 单个文本进文本组（占
+            # 原文件在队列中的位
+            # 置）；不存在的无从展
+            # 开、不按后缀照收（同
+            # SSML 语音合成）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_emma(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

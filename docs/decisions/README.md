@@ -1029,6 +1029,7 @@
 | 1010 | [VoiceXML .vxml 导入](./1010-vxml-import.md) | 2026-12-25 | accepted |
 | 1011 | [SRGS 语法 .grxml 导入](./1011-grxml-import.md) | 2026-12-26 | accepted |
 | 1012 | [SSML 语音合成 .ssml 导入](./1012-ssml-import.md) | 2026-12-26 | accepted |
+| 1013 | [EMMA 多模态标注 .emma 导入](./1013-emma-import.md) | 2026-12-26 | accepted |
 
 ---
 
