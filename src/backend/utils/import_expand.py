@@ -1907,6 +1907,18 @@ SMIL_SUFFIXES = (".smil",)
 # 拒绝。只认专用扩展名
 # .mml。
 MATHML_SUFFIXES = (".mml",)
+# InkML 数字墨迹后缀
+# （ADR-1016）：.inkml 是
+# W3C InkML 数字墨迹
+# （ink 根、definitions
+# 通道、trace 笔迹、
+# traceGroup/annotation）。
+# 判定一律 name.lower().
+# endswith；根不对、没有
+# 笔迹、语法损坏整份
+# 拒绝。只认专用扩展名
+# .inkml。
+INKML_SUFFIXES = (".inkml",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2933,6 +2945,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 层口径展开，抽出的正
                 # 文占原文件位置。
                 for member_kind, member_url in _expand_mathml(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(INKML_SUFFIXES):
+                # ADR-1016：夹内
+                # InkML 数字墨迹同顶
+                # 层口径展开，抽出的正
+                # 文占原文件位置。
+                for member_kind, member_url in _expand_inkml(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -50136,6 +50156,271 @@ def _expand_mathml(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "MathML", _mathml_lines(document))
 
 
+_MAX_INKML_LINES = 100_000
+_MAX_INKML_TEXT_CHARS = 16_000_000
+_INKML_NS = "http://www.w3.org/2003/InkML"
+_INKML_TRACE_TYPES = {"pendown", "penup", "indeterminate"}
+_INKML_CHANNEL_TYPES = {"decimal", "integer", "boolean"}
+
+
+def _inkml_lines(document: Path) -> list[str]:
+    """一份 InkML → 墨迹行（坏回空）。
+
+    .inkml 是 W3C InkML 数字墨迹
+    （根 ink，definitions/context
+    定义通道与墨源，trace 笔迹点
+    串，traceGroup 笔迹组，
+    annotation/annotationXML 标注
+    ——手写识别文字多在此）。
+    抽取口径：标注逐行（type 作
+    标签），通道/墨源/画笔逐行，
+    笔迹逐行出 id/type/点数与起
+    止点（不倾倒全部坐标），笔迹
+    组逐行带其标注。XML 走
+    _parse_outline_xml 有界单点
+    （ENTITY 声明拒绝、GBK 编码
+    声明回落）；文件封顶 64MiB，
+    行/字数封顶同 MathML。根不
+    对、命名空间不对、trace type
+    不对、通道形不对、笔迹点不是
+    数/点内通道数不齐、未知 InkML
+    元素、没有笔迹整份拒绝，不运
+    行墨迹渲染/识别引擎。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None:
+        return []
+
+    def uri_of(element: ElementTree.Element) -> str:
+        if element.tag.startswith("{"):
+            return element.tag[1:].split("}", 1)[0]
+        return ""
+
+    root_uri = uri_of(root)
+    if _local_tag(root.tag).lower() != "ink":
+        return []
+    if root_uri not in ("", _INKML_NS):
+        return []
+
+    class Bad(Exception):
+        pass
+
+    lines: list[str] = []
+    state = {"total": 0, "traces": 0, "nodes": 0}
+
+    def add(line: str) -> None:
+        line = " ".join(line.split())
+        if not line:
+            return
+        if len(lines) >= _MAX_INKML_LINES:
+            return
+        if state["total"] + len(line) > _MAX_INKML_TEXT_CHARS:
+            return
+        state["total"] += len(line)
+        lines.append(line)
+
+    def tick(depth: int) -> None:
+        state["nodes"] += 1
+        if depth > 100 or state["nodes"] > 1_000_000:
+            raise Bad
+
+    def attr(element: ElementTree.Element, name: str) -> str:
+        return _xmi_attr(element, name).strip()
+
+    def is_ink(element: ElementTree.Element) -> bool:
+        uri = uri_of(element)
+        if uri == _INKML_NS:
+            return True
+        return uri == "" and root_uri == ""
+
+    def text_of(element: ElementTree.Element) -> str:
+        return " ".join("".join(element.itertext()).split())
+
+    def annotation_line(element: ElementTree.Element) -> str:
+        note = text_of(element)
+        if not note:
+            raise Bad
+        kind = attr(element, "type")
+        return f"标注 {kind} {note}" if kind else f"标注 {note}"
+
+    def parse_trace(element: ElementTree.Element) -> str:
+        if list(element):
+            raise Bad
+        trace_type = attr(element, "type").lower()
+        if trace_type and trace_type not in _INKML_TRACE_TYPES:
+            raise Bad
+        duration = attr(element, "duration")
+        if duration:
+            try:
+                if float(duration) < 0:
+                    raise Bad
+            except ValueError:
+                raise Bad from None
+        raw = (element.text or "").strip()
+        if not raw:
+            raise Bad
+        points: list[list[str]] = []
+        arity = None
+        for chunk in raw.split(","):
+            tokens = chunk.split()
+            if not tokens:
+                raise Bad
+            values = []
+            for token in tokens:
+                value = token.lstrip("!'\"")
+                if value.lower() in ("true", "false"):
+                    values.append(value.lower())
+                    continue
+                try:
+                    float(value)
+                except ValueError:
+                    raise Bad from None
+                values.append(value)
+            if arity is None:
+                arity = len(values)
+            elif len(values) != arity:
+                raise Bad
+            points.append(values)
+        state["traces"] += 1
+        parts = ["笔迹"]
+        if attr(element, "id"):
+            parts.append(attr(element, "id"))
+        if trace_type:
+            parts.append(trace_type)
+        if duration:
+            parts.extend(["时长", duration])
+        parts.extend(["点数", str(len(points))])
+        parts.append("起 (" + ", ".join(points[0]) + ")")
+        parts.append("止 (" + ", ".join(points[-1]) + ")")
+        return " ".join(parts)
+
+    def walk(element: ElementTree.Element, depth: int) -> None:
+        tick(depth)
+        if not is_ink(element):
+            raise Bad
+        tag = _local_tag(element.tag).lower()
+        children = list(element)
+        if tag in ("annotation", "annotationxml"):
+            # annotationXML 内可嵌外来
+            # 命名空间内容，只取文字。
+            add(annotation_line(element))
+            return
+        if tag == "trace":
+            add(parse_trace(element))
+            return
+        if tag == "channel":
+            name = attr(element, "name")
+            if not name or children:
+                raise Bad
+            channel_type = attr(element, "type").lower()
+            if channel_type and channel_type not in _INKML_CHANNEL_TYPES:
+                raise Bad
+            parts = ["通道", name]
+            if channel_type:
+                parts.append(channel_type)
+            for key in ("min", "max", "units"):
+                if attr(element, key):
+                    parts.append(f"{key}={attr(element, key)}")
+            add(" ".join(parts))
+            return
+        if tag in ("channelproperty", "brushproperty"):
+            name = attr(element, "name")
+            value = attr(element, "value")
+            if not name or not value or children:
+                raise Bad
+            label = "通道属性" if tag == "channelproperty" else "画笔属性"
+            add(f"{label} {name}={value}")
+            return
+        if tag == "inksource":
+            parts = ["墨源"]
+            for key in ("manufacturer", "model", "serialNo"):
+                if attr(element, key):
+                    parts.append(attr(element, key))
+            if len(parts) == 1 and not children:
+                raise Bad
+            if len(parts) > 1:
+                add(" ".join(parts))
+            for child in children:
+                walk(child, depth + 1)
+            return
+        if tag == "brush":
+            parts = ["画笔"]
+            if attr(element, "id"):
+                parts.append(attr(element, "id"))
+            if len(parts) > 1:
+                add(" ".join(parts))
+            if not children and len(parts) == 1:
+                raise Bad
+            for child in children:
+                walk(child, depth + 1)
+            return
+        if tag == "tracegroup":
+            parts = ["笔迹组"]
+            if attr(element, "id"):
+                parts.append(attr(element, "id"))
+            add(" ".join(parts))
+            if not children:
+                raise Bad
+            for child in children:
+                walk(child, depth + 1)
+            return
+        if tag in (
+            "definitions",
+            "context",
+            "traceformat",
+            "intermittentchannels",
+            "canvas",
+            "canvastransform",
+            "timestamp",
+        ):
+            if tag == "traceformat" and attr(element, "id"):
+                add(f"笔迹格式 {attr(element, 'id')}")
+            if tag == "timestamp" and text_of(element):
+                add(f"时间 {text_of(element)}")
+            for child in children:
+                walk(child, depth + 1)
+            return
+        raise Bad
+
+    try:
+        children = list(root)
+        if not children:
+            raise Bad
+        add("数字墨迹")
+        for child in children:
+            walk(child, 1)
+    except Bad:
+        return []
+    if not state["traces"] or len(lines) < 2:
+        return []
+    return lines
+
+
+def _expand_inkml(document: Path) -> list[tuple[str, str]]:
+    """展开 InkML → [(text, URL)]。
+
+    与 MathML 同缓存口径（ADR-1016）：
+    标注与笔迹摘要抽成单个纯文本
+    .txt 进 typetype-import-inkml
+    缓存；坏文件/没有笔迹回 []，
+    调用方按空包承接。只读本地文
+    件。行/字数封顶同 MathML。
+    """
+    if not document.name.lower().endswith(INKML_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-inkml")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "InkML", _inkml_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -51620,6 +51905,19 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_mathml(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(INKML_SUFFIXES):
+            # ADR-1016：InkML 数
+            # 字墨迹标注与笔迹摘要
+            # 抽成单个文本进文本组
+            # （占原文件在队列中的
+            # 位置）；不存在的无从
+            # 展开、不按后缀照收
+            # （同 MathML 数学公式）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_inkml(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
