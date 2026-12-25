@@ -1824,6 +1824,17 @@ XPROC_SUFFIXES = (".xpl",)
 # 可抽文字整份拒绝。只认
 # 专用扩展名 .xq/.xquery。
 XQUERY_SUFFIXES = (".xq", ".xquery")
+# SCXML 后缀（ADR-1009）：
+# .scxml 是 W3C SCXML
+# 状态图（state/parallel/
+# final、transition、
+# datamodel 与可执行内容）。
+# 判定一律 name.lower().
+# endswith；根不对、缺
+# version、没有状态、语法
+# 损坏整份拒绝。只认专用扩
+# 展名 .scxml。
+SCXML_SUFFIXES = (".scxml",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2794,6 +2805,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 出的正文占原文件位
                 # 置。
                 for member_kind, member_url in _expand_xquery(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(SCXML_SUFFIXES):
+                # ADR-1009：夹内 SCXML
+                # 同顶层口径展开，抽
+                # 出的正文占原文件位
+                # 置。
+                for member_kind, member_url in _expand_scxml(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -47119,6 +47138,429 @@ def _expand_xquery(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "XQuery", _xquery_lines(document))
 
 
+_MAX_SCXML_LINES = 100_000
+_MAX_SCXML_TEXT_CHARS = 16_000_000
+_SCXML_NS = "http://www.w3.org/2005/07/scxml"
+_SCXML_EXEC_WORDS = {
+    "assign": "赋值",
+    "cancel": "取消发送",
+    "foreach": "逐个",
+    "if": "条件",
+    "log": "日志",
+    "raise": "抛出事件",
+    "script": "脚本",
+    "send": "发送事件",
+}
+
+
+def _scxml_lines(document: Path) -> list[str]:
+    """一份 SCXML 状态图 → 状态与转换行（坏回空）。
+
+    .scxml 是 W3C SCXML 状态图（根 scxml，
+    state/parallel/final/history 是状态，
+    transition 是带 event/cond/target 的
+    转换，datamodel/data 是数据，onentry/
+    onexit/transition/invoke 里是可执行内
+    容）。抽取口径：根声明作首行，状态与转
+    换逐行，进入/退出/调用/定稿逐行展开，
+    数据与脚本文字逐行，赋值/发送/日志/抛
+    出/条件/逐个逐行；外部 src 只出文件名
+    不跟随，外来元素出文字。XML 走
+    _parse_outline_xml 有界单点（ENTITY
+    声明拒绝、GBK 编码声明回落）；文件封
+    顶 64MiB，行/字数封顶同 XQuery。根不
+    对、命名空间不对、缺 version、没有状
+    态、转换无事件无条件无目标、数据缺
+    id、参数缺 name、赋值缺 location、
+    发送/抛出缺事件、条件缺 cond、逐个缺
+    array/item、未知 SCXML 元素、没有可
+    抽文字整份拒绝，不运行状态机。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None:
+        return []
+
+    def uri_of(element: ElementTree.Element) -> str:
+        if element.tag.startswith("{"):
+            return element.tag[1:].split("}", 1)[0]
+        return ""
+
+    root_uri = uri_of(root)
+    if _local_tag(root.tag).lower() != "scxml":
+        return []
+    if root_uri not in ("", _SCXML_NS):
+        return []
+
+    class Bad(Exception):
+        pass
+
+    lines: list[str] = []
+    state = {"total": 0, "states": 0, "nodes": 0}
+
+    def add(line: str) -> None:
+        line = " ".join(line.split())
+        if not line:
+            return
+        if len(lines) >= _MAX_SCXML_LINES:
+            return
+        if state["total"] + len(line) > _MAX_SCXML_TEXT_CHARS:
+            return
+        state["total"] += len(line)
+        lines.append(line)
+
+    def add_text(text: str | None) -> None:
+        if text:
+            for raw in text.splitlines():
+                add(raw)
+
+    def tick(depth: int) -> None:
+        state["nodes"] += 1
+        if depth > 100 or state["nodes"] > 1_000_000:
+            raise Bad
+
+    def attr(element: ElementTree.Element, name: str) -> str:
+        return _xmi_attr(element, name).strip()
+
+    def is_sc(element: ElementTree.Element) -> bool:
+        uri = uri_of(element)
+        if uri == _SCXML_NS:
+            return True
+        return uri == "" and root_uri == ""
+
+    def required(element: ElementTree.Element, name: str) -> str:
+        value = attr(element, name)
+        if not value:
+            raise Bad
+        return value
+
+    def token(element: ElementTree.Element, name: str) -> str:
+        value = required(element, name)
+        if any(ch.isspace() for ch in value):
+            raise Bad
+        return value
+
+    def src_name(value: str) -> str:
+        name = value.replace("\\", "/").rsplit("/", 1)[-1]
+        name = name.split("?", 1)[0].split("#", 1)[0]
+        if not name:
+            raise Bad
+        return name
+
+    def foreign(element: ElementTree.Element) -> None:
+        for raw in "".join(element.itertext()).splitlines():
+            add(raw)
+
+    def attrs_line(
+        word: str, element: ElementTree.Element, keys: tuple[str, ...]
+    ) -> None:
+        parts = [word]
+        for key in keys:
+            if attr(element, key):
+                value = attr(element, key)
+                if key in ("src", "srcexpr"):
+                    value = src_name(value)
+                parts.append(value)
+        add(" ".join(parts))
+
+    def param(element: ElementTree.Element) -> None:
+        parts = ["参数", token(element, "name")]
+        for key in ("expr", "location"):
+            if attr(element, key):
+                parts.append(attr(element, key))
+        if len(parts) < 3:
+            raise Bad
+        add(" ".join(parts))
+
+    def content(element: ElementTree.Element) -> None:
+        parts = ["内容"]
+        if attr(element, "expr"):
+            parts.append(attr(element, "expr"))
+        add(" ".join(parts))
+        foreign(element)
+
+    def executable(element: ElementTree.Element, depth: int) -> None:
+        """可执行内容逐行（进入/退出/转换/定稿内）。"""
+        add_text(element.text)
+        for child in element:
+            tick(depth)
+            if not is_sc(child):
+                foreign(child)
+                add_text(child.tail)
+                continue
+            tag = _local_tag(child.tag).lower()
+            if tag == "assign":
+                parts = ["赋值", required(child, "location")]
+                if attr(child, "expr"):
+                    parts.append(attr(child, "expr"))
+                add(" ".join(parts))
+                foreign(child)
+            elif tag == "send":
+                event = attr(child, "event") or attr(child, "eventexpr")
+                if not event:
+                    raise Bad
+                parts = ["发送事件", event]
+                for key in ("target", "targetexpr", "type", "delay", "namelist"):
+                    if attr(child, key):
+                        parts.append(attr(child, key))
+                add(" ".join(parts))
+                for sub in child:
+                    tick(depth + 1)
+                    if not is_sc(sub):
+                        foreign(sub)
+                    elif _local_tag(sub.tag).lower() == "param":
+                        param(sub)
+                    elif _local_tag(sub.tag).lower() == "content":
+                        content(sub)
+                    else:
+                        raise Bad
+            elif tag == "cancel":
+                sendid = attr(child, "sendid") or attr(child, "sendidexpr")
+                if not sendid:
+                    raise Bad
+                add(" ".join(["取消发送", sendid]))
+            elif tag == "log":
+                if not attr(child, "label") and not attr(child, "expr"):
+                    raise Bad
+                attrs_line("日志", child, ("label", "expr"))
+            elif tag == "raise":
+                add(" ".join(["抛出事件", token(child, "event")]))
+            elif tag == "script":
+                script(child)
+            elif tag == "if":
+                add(" ".join(["条件", required(child, "cond")]))
+                executable(child, depth + 1)
+            elif tag == "elseif":
+                add(" ".join(["否则如果", required(child, "cond")]))
+            elif tag == "else":
+                add("否则")
+            elif tag == "foreach":
+                parts = [
+                    "逐个",
+                    required(child, "array"),
+                    token(child, "item"),
+                ]
+                if attr(child, "index"):
+                    parts.append(token(child, "index"))
+                add(" ".join(parts))
+                executable(child, depth + 1)
+            elif tag == "datamodel":
+                datamodel(child, depth + 1)
+            elif tag in _SCXML_EXEC_WORDS:
+                raise Bad
+            else:
+                raise Bad
+            add_text(child.tail)
+
+    def script(element: ElementTree.Element) -> None:
+        parts = ["脚本"]
+        if attr(element, "src"):
+            parts.append(src_name(attr(element, "src")))
+        text = "".join(element.itertext()).strip()
+        if len(parts) < 2 and not text:
+            raise Bad
+        add(" ".join(parts))
+        for raw in text.splitlines():
+            add(raw)
+
+    def datamodel(element: ElementTree.Element, depth: int) -> None:
+        add("数据模型")
+        add_text(element.text)
+        seen = 0
+        for child in element:
+            tick(depth)
+            if not is_sc(child):
+                foreign(child)
+                add_text(child.tail)
+                continue
+            if _local_tag(child.tag).lower() != "data":
+                raise Bad
+            seen += 1
+            parts = ["数据", token(child, "id")]
+            if attr(child, "expr"):
+                parts.append(attr(child, "expr"))
+            if attr(child, "src"):
+                parts.append(src_name(attr(child, "src")))
+            add(" ".join(parts))
+            foreign(child)
+            add_text(child.tail)
+        if not seen:
+            raise Bad
+
+    def transition(element: ElementTree.Element, depth: int) -> None:
+        event = attr(element, "event")
+        cond = attr(element, "cond")
+        target = attr(element, "target")
+        if not event and not cond and not target:
+            raise Bad
+        parts = ["转换"]
+        if event:
+            parts.append(event)
+        if cond:
+            parts.append(cond)
+        if target:
+            parts.extend(["到", target])
+        if attr(element, "type"):
+            parts.append(attr(element, "type"))
+        add(" ".join(parts))
+        executable(element, depth + 1)
+
+    def invoke(element: ElementTree.Element, depth: int) -> None:
+        if not (
+            attr(element, "type")
+            or attr(element, "typeexpr")
+            or attr(element, "src")
+            or attr(element, "srcexpr")
+        ):
+            raise Bad
+        attrs_line("调用", element, ("type", "typeexpr", "src", "srcexpr", "id"))
+        for child in element:
+            tick(depth)
+            if not is_sc(child):
+                foreign(child)
+                add_text(child.tail)
+                continue
+            tag = _local_tag(child.tag).lower()
+            if tag == "param":
+                param(child)
+            elif tag == "content":
+                content(child)
+            elif tag == "finalize":
+                add("定稿")
+                executable(child, depth + 1)
+            else:
+                raise Bad
+            add_text(child.tail)
+
+    def state_body(element: ElementTree.Element, depth: int) -> None:
+        parent = _local_tag(element.tag).lower()
+        add_text(element.text)
+        for child in element:
+            tick(depth)
+            if not is_sc(child):
+                foreign(child)
+                add_text(child.tail)
+                continue
+            tag = _local_tag(child.tag).lower()
+            if tag in ("state", "parallel", "final", "history"):
+                if parent in ("final", "history"):
+                    raise Bad
+                if tag == "history" and parent not in ("state", "parallel"):
+                    raise Bad
+                state_node(child, depth + 1)
+            elif tag == "transition":
+                if parent == "scxml":
+                    raise Bad
+                transition(child, depth + 1)
+            elif tag == "initial":
+                if parent not in ("state", "parallel"):
+                    raise Bad
+                add("初始")
+                seen = 0
+                for sub in child:
+                    tick(depth + 1)
+                    if not is_sc(sub) or (_local_tag(sub.tag).lower() != "transition"):
+                        raise Bad
+                    seen += 1
+                    transition(sub, depth + 2)
+                if not seen:
+                    raise Bad
+            elif tag in ("onentry", "onexit"):
+                if parent == "scxml" or parent == "history":
+                    raise Bad
+                add("进入" if tag == "onentry" else "退出")
+                executable(child, depth + 1)
+            elif tag == "invoke":
+                if parent not in ("state", "parallel"):
+                    raise Bad
+                invoke(child, depth + 1)
+            elif tag == "datamodel":
+                datamodel(child, depth + 1)
+            elif tag == "donedata":
+                if parent != "final":
+                    raise Bad
+                add("完成数据")
+                for sub in child:
+                    tick(depth + 1)
+                    if not is_sc(sub):
+                        foreign(sub)
+                    elif _local_tag(sub.tag).lower() == "param":
+                        param(sub)
+                    elif _local_tag(sub.tag).lower() == "content":
+                        content(sub)
+                    else:
+                        raise Bad
+            elif tag == "script":
+                script(child)
+            else:
+                raise Bad
+            add_text(child.tail)
+
+    def state_node(element: ElementTree.Element, depth: int) -> None:
+        tag = _local_tag(element.tag).lower()
+        state["states"] += 1
+        word = {
+            "state": "状态",
+            "parallel": "并行状态",
+            "final": "终态",
+            "history": "历史",
+        }[tag]
+        parts = [word]
+        if tag == "history":
+            parts.append(token(element, "id"))
+            if attr(element, "type"):
+                parts.append(attr(element, "type"))
+        elif attr(element, "id"):
+            parts.append(token(element, "id"))
+        if attr(element, "initial"):
+            parts.extend(["初始", attr(element, "initial")])
+        add(" ".join(parts))
+        state_body(element, depth + 1)
+
+    try:
+        version = token(root, "version")
+        parts = ["状态图"]
+        if attr(root, "name"):
+            parts.append(attr(root, "name"))
+        parts.extend(["版本", version])
+        if attr(root, "datamodel"):
+            parts.extend(["数据模型", attr(root, "datamodel")])
+        if attr(root, "initial"):
+            parts.extend(["初始", attr(root, "initial")])
+        if attr(root, "binding"):
+            parts.extend(["绑定", attr(root, "binding")])
+        add(" ".join(parts))
+        state_body(root, 1)
+    except Bad:
+        return []
+    if not state["states"] or len(lines) < 2:
+        return []
+    return lines
+
+
+def _expand_scxml(document: Path) -> list[tuple[str, str]]:
+    """展开 SCXML → [(text, URL)]。
+
+    与 XQuery 同缓存口径（ADR-1009）：状态
+    与转换抽成单个纯文本 .txt 进
+    typetype-import-scxml 缓存；坏文件/没
+    有可抽文字回 []，调用方按空包承接。只
+    读本地文件。行/字数封顶同 XQuery。
+    """
+    if not document.name.lower().endswith(SCXML_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-scxml")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "SCXML", _scxml_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -48515,6 +48957,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_xquery(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(SCXML_SUFFIXES):
+            # ADR-1009：SCXML 状态与
+            # 转换抽成单个文本进文
+            # 本组（占原文件在队列
+            # 中的位置）；不存在的
+            # 无从展开、不按后缀照
+            # 收（同 XQuery）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_scxml(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

@@ -1025,6 +1025,7 @@
 | 1006 | [XSLT .xsl/.xslt 导入](./1006-xslt-import.md) | 2026-12-25 | accepted |
 | 1007 | [XProc .xpl 导入](./1007-xproc-import.md) | 2026-12-25 | accepted |
 | 1008 | [XQuery .xq/.xquery 导入](./1008-xquery-import.md) | 2026-12-25 | accepted |
+| 1009 | [SCXML .scxml 导入](./1009-scxml-import.md) | 2026-12-25 | accepted |
 
 ---
 
