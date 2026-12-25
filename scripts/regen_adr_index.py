@@ -83,7 +83,10 @@ def parse_adr(path: Path):
 
 def collect():
     assert DECISIONS.is_dir(), f"decisions dir missing: {DECISIONS}"
-    files = sorted(DECISIONS.glob("[0-9]*.md"))
+    # ADR-1000：编号跨四位数后字典序把 1000 排到 100 后，按编号数值排序。
+    files = sorted(
+        DECISIONS.glob("[0-9]*.md"), key=lambda f: int(f.name.split("-", 1)[0])
+    )
     # ADR-730：零 ADR 不许绿灯（此前 rows[-1] 裸崩）。
     assert files, f"no ADR files in {DECISIONS}"
     rows = [parse_adr(f) for f in files]

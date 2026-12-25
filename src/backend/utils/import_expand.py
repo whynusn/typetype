@@ -1721,6 +1721,17 @@ XSD_SUFFIXES = (".xsd",)
 # .rng，紧凑形 .rnc 不在
 # 此列。
 RNG_SUFFIXES = (".rng",)
+# Schematron 后缀（ADR-1000）：
+# .sch 是 Schematron 的
+# XML 形校验模式（schema/
+# pattern/rule 与 assert/
+# report 提示消息）。判定
+# 一律 name.lower()
+# .endswith；XML 损坏、根
+# 不是 schema、没有规则、
+# 没有可抽文字整份拒绝。
+# 只认专用扩展名 .sch。
+SCH_SUFFIXES = (".sch",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2619,6 +2630,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 径展开，抽出的正文
                 # 占原文件位置。
                 for member_kind, member_url in _expand_rng(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(SCH_SUFFIXES):
+                # ADR-1000：夹内
+                # Schematron 同顶层
+                # 口径展开，抽出的正
+                # 文占原文件位置。
+                for member_kind, member_url in _expand_sch(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -42326,6 +42345,211 @@ def _expand_rng(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "RELAX NG", _rng_lines(document))
 
 
+_MAX_SCH_LINES = 100_000
+_MAX_SCH_TEXT_CHARS = 16_000_000
+
+
+def _sch_lines(document: Path) -> list[str]:
+    """一份 Schematron 模式 → 规则与断言行（坏文件回空）。
+
+    .sch 是 Schematron 的 XML 形校验模式（根
+    schema，title/p 是人写的说明，ns 声明命名
+    空间，pattern/rule 是校验规则，assert/
+    report 带 test 条件与人读的提示消息，
+    let/param 是变量，phase/active 选规则集，
+    diagnostics/diagnostic 是诊断说明）。抽取
+    口径：title/p 正文逐行出，命名空间逐行出，
+    模式/规则逐行出「模式 名」「规则 上下
+    文」，断言/报告逐行出「断言 条件 消息」
+    （消息里的 value-of/name 占位随行），变
+    量/参数、阶段与启用模式、诊断逐行出，包
+    含只出文件名不联网拉取。XML 走
+    _parse_outline_xml 有界单点（ENTITY 声明
+    拒绝、GBK 编码声明回落）；文件封顶
+    64MiB，行/字数封顶同 RELAX NG。XML 损
+    坏、根不是 schema、规则缺 context、断言
+    缺 test、没有规则、没有可抽文字整份拒绝。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None or _local_tag(root.tag).lower() != "schema":
+        return []
+
+    class Bad(Exception):
+        pass
+
+    lines: list[str] = []
+    state = {"total": 0, "rules": 0, "nodes": 0}
+
+    def add(line: str) -> None:
+        line = " ".join(line.split())
+        if not line:
+            return
+        if len(lines) >= _MAX_SCH_LINES:
+            return
+        if state["total"] + len(line) > _MAX_SCH_TEXT_CHARS:
+            return
+        state["total"] += len(line)
+        lines.append(line)
+
+    def tick(depth: int) -> None:
+        state["nodes"] += 1
+        if depth > 100 or state["nodes"] > 1_000_000:
+            raise Bad
+
+    def attr(element: ElementTree.Element, name: str) -> str:
+        return _xmi_attr(element, name).strip()
+
+    def inline(element: ElementTree.Element, depth: int) -> str:
+        """提示消息正文：value-of/name 占位随行，强调类内联展开。"""
+        tick(depth)
+        parts = [element.text or ""]
+        for child in element:
+            tag = _local_tag(child.tag).lower()
+            if tag == "value-of":
+                select = attr(child, "select")
+                if not select:
+                    raise Bad
+                parts.append("{" + select + "}")
+            elif tag == "name":
+                parts.append("{" + (attr(child, "path") or "name") + "}")
+            elif tag in ("emph", "span", "dir"):
+                parts.append(inline(child, depth + 1))
+            else:
+                raise Bad
+            parts.append(child.tail or "")
+        return "".join(parts)
+
+    def prose(element: ElementTree.Element, depth: int) -> None:
+        for raw in inline(element, depth).splitlines():
+            add(raw)
+
+    def children(element: ElementTree.Element, depth: int) -> None:
+        for child in element:
+            emit(child, depth)
+
+    def emit(element: ElementTree.Element, depth: int) -> None:
+        tick(depth)
+        tag = _local_tag(element.tag).lower()
+        if tag in ("title", "p"):
+            prose(element, depth + 1)
+        elif tag == "ns":
+            prefix, uri = attr(element, "prefix"), attr(element, "uri")
+            if not prefix or not uri:
+                raise Bad
+            add(" ".join(["命名空间", prefix, uri]))
+        elif tag == "pattern":
+            name = attr(element, "name") or attr(element, "id")
+            parts = ["模式", name] if name else ["模式"]
+            if attr(element, "abstract").lower() == "true":
+                parts.append("抽象")
+            if attr(element, "is-a"):
+                parts.extend(["实例化", attr(element, "is-a")])
+            add(" ".join(parts))
+            children(element, depth + 1)
+        elif tag == "rule":
+            context = attr(element, "context")
+            abstract = attr(element, "abstract").lower() == "true"
+            if not context and not abstract:
+                raise Bad
+            parts = ["规则"]
+            if attr(element, "id"):
+                parts.append(attr(element, "id"))
+            if abstract:
+                parts.append("抽象")
+            if context:
+                parts.append(context)
+            add(" ".join(parts))
+            state["rules"] += 1
+            children(element, depth + 1)
+        elif tag in ("assert", "report"):
+            test = attr(element, "test")
+            if not test:
+                raise Bad
+            word = "断言" if tag == "assert" else "报告"
+            parts = [word, test]
+            if attr(element, "diagnostics"):
+                parts.extend(["诊断", attr(element, "diagnostics")])
+            message = " ".join(inline(element, depth + 1).split())
+            if message:
+                parts.append(message)
+            add(" ".join(parts))
+        elif tag in ("let", "param"):
+            name = attr(element, "name")
+            if not name:
+                raise Bad
+            word = "变量" if tag == "let" else "参数"
+            parts = [word, name]
+            if attr(element, "value"):
+                parts.append(attr(element, "value"))
+            add(" ".join(parts))
+        elif tag == "extends":
+            rule = attr(element, "rule")
+            if not rule:
+                raise Bad
+            add(" ".join(["扩展", rule]))
+        elif tag == "include":
+            href = attr(element, "href")
+            if not href:
+                raise Bad
+            add(" ".join(["包含", Path(href).name or href]))
+        elif tag == "phase":
+            phase_id = attr(element, "id")
+            if not phase_id:
+                raise Bad
+            add(" ".join(["阶段", phase_id]))
+            children(element, depth + 1)
+        elif tag == "active":
+            pattern = attr(element, "pattern")
+            if not pattern:
+                raise Bad
+            add(" ".join(["启用", pattern]))
+        elif tag == "diagnostics":
+            children(element, depth + 1)
+        elif tag == "diagnostic":
+            diag_id = attr(element, "id")
+            if not diag_id:
+                raise Bad
+            message = " ".join(inline(element, depth + 1).split())
+            add(" ".join(["诊断", diag_id, message] if message else ["诊断", diag_id]))
+        else:
+            raise Bad
+
+    try:
+        children(root, 1)
+    except Bad:
+        return []
+    if not state["rules"] or not lines:
+        return []
+    return lines
+
+
+def _expand_sch(document: Path) -> list[tuple[str, str]]:
+    """展开 Schematron → [(text, URL)]。
+
+    与 RELAX NG 同缓存口径
+    （ADR-1000）：规则与断
+    言抽成单个纯文本 .txt 进
+    typetype-import-sch 缓
+    存；坏文件/没有可抽文字
+    回 []，调用方按空包承
+    接。只读本地文件。行/字
+    数封顶同 RELAX NG。
+    """
+    if not document.name.lower().endswith(SCH_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-sch")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Schematron", _sch_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -43611,6 +43835,19 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_rng(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(SCH_SUFFIXES):
+            # ADR-1000：Schematron
+            # 规则与断言抽成单个
+            # 文本进文本组（占原
+            # 文件在队列中的位
+            # 置）；不存在的无从
+            # 展开、不按后缀照收
+            # （同 RELAX NG）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_sch(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

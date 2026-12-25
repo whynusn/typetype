@@ -205,10 +205,13 @@ def test_generator_derives_repo_from_own_location(tmp_path):
         errors="replace",
     )
     assert result.returncode == 0, result.stdout
-    adr_files = sorted(DECISIONS.glob("[0-9]*.md"))
+    # ADR-1000：编号跨四位数，按数值排序、取完整编号（不再截三位）。
+    adr_files = sorted(
+        DECISIONS.glob("[0-9]*.md"), key=lambda f: int(f.name.split("-", 1)[0])
+    )
     assert (
-        f"ADRs parsed: {len(adr_files)} (001..{adr_files[-1].name[:3]})"
-        in result.stdout
+        f"ADRs parsed: {len(adr_files)} "
+        f"(001..{adr_files[-1].name.split('-', 1)[0]})" in result.stdout
     )
 
 
