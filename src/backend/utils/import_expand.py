@@ -1768,6 +1768,17 @@ RNC_SUFFIXES = (".rnc",)
 # 绝。只认专用扩展名
 # .yang。
 YANG_SUFFIXES = (".yang",)
+# ASN.1 后缀（ADR-1004）：
+# .asn/.asn1 是 ASN.1 抽
+# 象语法记法（X.680）模
+# 块（模块头/IMPORTS/
+# SEQUENCE 成员/枚举）。
+# 判定一律 name.lower()
+# .endswith；没有模块头、
+# 没有赋值、语法损坏整份
+# 拒绝。只认专用扩展名
+# .asn 与 .asn1。
+ASN1_SUFFIXES = (".asn", ".asn1")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2698,6 +2709,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 出的正文占原文件位
                 # 置。
                 for member_kind, member_url in _expand_yang(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(ASN1_SUFFIXES):
+                # ADR-1004：夹内 ASN.1
+                # 同顶层口径展开，抽
+                # 出的正文占原文件位
+                # 置。
+                for member_kind, member_url in _expand_asn1(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -43945,6 +43964,536 @@ def _expand_yang(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "YANG", _yang_lines(document))
 
 
+_MAX_ASN1_LINES = 100_000
+_MAX_ASN1_TEXT_CHARS = 16_000_000
+_ASN1_MEMBER_BLOCKS = {
+    "SEQUENCE": "成员",
+    "SET": "成员",
+    "CHOICE": "备选",
+    "ENUMERATED": "枚举",
+    "INTEGER": "命名值",
+    "OBJECT": "字段",
+}
+_ASN1_TYPE_WORDS = frozenset(
+    {
+        "ANY",
+        "BIT",
+        "BMPString",
+        "BOOLEAN",
+        "CHOICE",
+        "DATE",
+        "DATE-TIME",
+        "DURATION",
+        "EMBEDDED",
+        "ENUMERATED",
+        "EXTERNAL",
+        "GeneralString",
+        "GraphicString",
+        "IA5String",
+        "INTEGER",
+        "ISO646String",
+        "NULL",
+        "NumericString",
+        "OBJECT",
+        "OCTET",
+        "OID-IRI",
+        "PDV",
+        "PrintableString",
+        "REAL",
+        "RELATIVE-OID",
+        "SEQUENCE",
+        "SET",
+        "TIME",
+        "TIME-OF-DAY",
+        "TeletexString",
+        "UTF8String",
+        "UniversalString",
+        "VideotexString",
+        "VisibleString",
+    }
+)
+
+
+def _asn1_lines(document: Path) -> list[str]:
+    """一份 ASN.1 → 模块与定义行（坏文件回空）。
+
+    .asn/.asn1 是 ASN.1 抽象语法记法（ITU-T
+    X.680）模块：模块头与 OID、IMPORTS/
+    EXPORTS、类型/值/对象类赋值，SEQUENCE/
+    SET/CHOICE 成员、ENUMERATED 枚举与
+    -- 注释是人写的说明。抽取口径：模块、
+    导入导出、每条赋值一行，成员/备选/枚举
+    按文档序扁平逐行，注释逐行出，IMPORTS
+    只出名字不跟随。解码走 decode_local_text
+    （BOM → utf-8 → gb18030，中文旧文件常见
+    GBK）；文件封顶 64MiB，行/字数封顶同
+    YANG。没有模块头、没有赋值、语法损坏、
+    没有可抽文字整份拒绝。
+    """
+    try:
+        text = decode_local_text(read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES))
+    except (OSError, UnicodeDecodeError):
+        return []
+
+    class Bad(Exception):
+        pass
+
+    lines: list[str] = []
+    state = {"total": 0}
+
+    def add(line: str) -> None:
+        line = " ".join(line.split())
+        if not line:
+            return
+        if len(lines) >= _MAX_ASN1_LINES:
+            return
+        if state["total"] + len(line) > _MAX_ASN1_TEXT_CHARS:
+            return
+        state["total"] += len(line)
+        lines.append(line)
+
+    def tokenize(source: str) -> list[tuple[str, str]]:
+        tokens: list[tuple[str, str]] = []
+        i = 0
+        while i < len(source):
+            ch = source[i]
+            if ch.isspace():
+                i += 1
+                continue
+            if source.startswith("--", i):
+                rest = source[i + 2 :]
+                end = rest.find("--")
+                newline = rest.find("\n")
+                if end >= 0 and (newline < 0 or end < newline):
+                    note, i = rest[:end], i + 2 + end + 2
+                elif newline >= 0:
+                    note, i = rest[:newline], i + 2 + newline
+                else:
+                    note, i = rest, len(source)
+                note = note.strip()
+                if note:
+                    tokens.append(("comment", note))
+                continue
+            if ch == '"':
+                j = i + 1
+                buf: list[str] = []
+                while j < len(source):
+                    if source[j] == '"':
+                        if j + 1 < len(source) and source[j + 1] == '"':
+                            buf.append('"')
+                            j += 2
+                            continue
+                        break
+                    buf.append(source[j])
+                    j += 1
+                if j >= len(source):
+                    raise Bad
+                tokens.append(("string", "".join(buf)))
+                i = j + 1
+                continue
+            if ch == "'":
+                j = source.find("'", i + 1)
+                if j < 0:
+                    raise Bad
+                tokens.append(("string", source[i + 1 : j]))
+                i = j + 1
+                continue
+            if source.startswith("::=", i):
+                tokens.append(("symbol", "::="))
+                i += 3
+                continue
+            if source.startswith("...", i):
+                tokens.append(("symbol", "..."))
+                i += 3
+                continue
+            if source.startswith("..", i):
+                tokens.append(("symbol", ".."))
+                i += 2
+                continue
+            if ch in "{}()[],;|<>@.&":
+                tokens.append(("symbol", ch))
+                i += 1
+                continue
+            if ch.isdigit() or (
+                ch == "-" and i + 1 < len(source) and source[i + 1].isdigit()
+            ):
+                j = i + 1
+                while j < len(source) and (source[j].isdigit() or source[j] == "."):
+                    if source.startswith("..", j):
+                        break
+                    j += 1
+                tokens.append(("number", source[i:j].rstrip(".")))
+                i = j
+                continue
+            if ch.isalpha() or ch == "_":
+                j = i + 1
+                while j < len(source) and (source[j].isalnum() or source[j] in "_-"):
+                    if source.startswith("--", j):
+                        break
+                    j += 1
+                word = source[i:j].rstrip("-")
+                tokens.append(("word", word))
+                i = i + len(word)
+                continue
+            raise Bad
+        tokens.append(("eof", ""))
+        return tokens
+
+    try:
+        tokens = tokenize(text)
+    except Bad:
+        return []
+    pos = {"i": 0}
+
+    def peek() -> tuple[str, str]:
+        while tokens[pos["i"]][0] == "comment":
+            add(tokens[pos["i"]][1])
+            pos["i"] += 1
+        return tokens[pos["i"]]
+
+    def take() -> tuple[str, str]:
+        token = peek()
+        pos["i"] += 1
+        return token
+
+    def expect(value: str) -> None:
+        if take() != ("word", value):
+            raise Bad
+
+    def summary(span: list[tuple[str, str]]) -> str:
+        parts: list[str] = []
+        for kind, value in span:
+            if kind == "comment":
+                add(value)
+            elif kind == "string":
+                parts.append(value)
+            elif value == "OPTIONAL":
+                parts.append("可选")
+            elif value == "DEFAULT":
+                parts.append("默认")
+            elif value in ("{", "}", "(", ")", ",", ";"):
+                continue
+            else:
+                parts.append(value)
+        return " ".join(parts)
+
+    def split_items(
+        span: list[tuple[str, str]],
+    ) -> list[list[tuple[str, str]]]:
+        items: list[list[tuple[str, str]]] = []
+        current: list[tuple[str, str]] = []
+        depth = 0
+        for token in span:
+            if token in (("symbol", "{"), ("symbol", "("), ("symbol", "[")):
+                depth += 1
+            elif token in (("symbol", "}"), ("symbol", ")"), ("symbol", "]")):
+                depth -= 1
+                if depth < 0:
+                    raise Bad
+            if token == ("symbol", ",") and depth == 0:
+                items.append(current)
+                current = []
+            else:
+                current.append(token)
+        if depth != 0:
+            raise Bad
+        items.append(current)
+        return [item for item in items if any(k != "comment" for k, _ in item)]
+
+    def block_span(
+        span: list[tuple[str, str]], start: int
+    ) -> tuple[list[tuple[str, str]], int]:
+        depth = 0
+        for index in range(start, len(span)):
+            if span[index] == ("symbol", "{"):
+                depth += 1
+            elif span[index] == ("symbol", "}"):
+                depth -= 1
+                if depth == 0:
+                    return span[start + 1 : index], index + 1
+        raise Bad
+
+    def emit_block(label: str, inner: list[tuple[str, str]], depth: int) -> None:
+        if depth > 50:
+            raise Bad
+        for item in split_items(inner):
+            words = [value for kind, value in item if kind != "comment"]
+            if words == ["..."]:
+                add("扩展标记")
+                continue
+            if words[:2] == ["COMPONENTS", "OF"]:
+                add("包含组件 " + summary(item[2:]))
+                continue
+            head = summary(item[:1]) if item[:1] != [("symbol", "&")] else ""
+            rest = item[1:]
+            if item[:1] == [("symbol", "&")] and len(item) > 1:
+                head = "&" + item[1][1]
+                rest = item[2:]
+            nested_at = None
+            for index, (kind, value) in enumerate(rest):
+                if kind == "word" and value in _ASN1_MEMBER_BLOCKS:
+                    following = [v for _, v in rest[index + 1 : index + 4]]
+                    if "{" in following:
+                        nested_at = index
+                        break
+                if (kind, value) == ("symbol", "{"):
+                    nested_at = index
+                    break
+            if nested_at is None:
+                add(f"{label} {head} {summary(rest)}".strip())
+            else:
+                upto = nested_at + (1 if rest[nested_at][0] == "word" else 0)
+                add(f"{label} {head} {summary(rest[:upto])}".strip())
+                emit_span(rest[nested_at:], depth + 1)
+
+    def emit_span(span: list[tuple[str, str]], depth: int) -> None:
+        if depth > 50:
+            raise Bad
+        index = 0
+        while index < len(span):
+            kind, value = span[index]
+            if kind == "comment":
+                add(value)
+                index += 1
+                continue
+            if kind == "word" and value in _ASN1_MEMBER_BLOCKS:
+                brace = index + 1
+                while brace < len(span) and span[brace][0] == "comment":
+                    brace += 1
+                if value == "OBJECT":
+                    while brace < len(span) and span[brace] != ("symbol", "{"):
+                        brace += 1
+                if brace < len(span) and span[brace] == ("symbol", "{"):
+                    inner, index = block_span(span, brace)
+                    emit_block(_ASN1_MEMBER_BLOCKS[value], inner, depth + 1)
+                    continue
+            if (kind, value) == ("symbol", "{"):
+                inner, index = block_span(span, index)
+                emit_block("成员值", inner, depth + 1)
+                continue
+            index += 1
+
+    def assignment_ahead(start: int) -> int | None:
+        for index in range(start, min(start + 7, len(tokens))):
+            if tokens[index] == ("symbol", "::="):
+                return index
+            if tokens[index][0] in ("comment",):
+                continue
+            if tokens[index][0] not in ("word", "symbol"):
+                return None
+            if tokens[index] in (
+                ("symbol", "{"),
+                ("symbol", "}"),
+                ("symbol", ";"),
+                ("symbol", ","),
+            ):
+                return None
+        return None
+
+    try:
+        kind, module = take()
+        if kind != "word" or module in ("DEFINITIONS", "BEGIN", "END"):
+            return []
+        add(f"模块 {module}")
+        if peek() == ("symbol", "{"):
+            take()
+            oid: list[tuple[str, str]] = []
+            while peek() != ("symbol", "}"):
+                if peek()[0] == "eof":
+                    raise Bad
+                oid.append(take())
+            take()
+            if oid:
+                add("对象标识 " + summary(oid))
+        expect("DEFINITIONS")
+        if peek()[1] in ("EXPLICIT", "IMPLICIT", "AUTOMATIC"):
+            mode = take()[1]
+            expect("TAGS")
+            add(f"标签方式 {mode}")
+        if peek() == ("word", "EXTENSIBILITY"):
+            take()
+            expect("IMPLIED")
+            add("扩展性 隐含")
+        if take() != ("symbol", "::="):
+            raise Bad
+        expect("BEGIN")
+
+        assignments = 0
+        while True:
+            kind, value = peek()
+            if (kind, value) == ("word", "END"):
+                take()
+                break
+            if kind == "eof":
+                raise Bad
+            if value in ("EXPORTS", "IMPORTS"):
+                take()
+                span: list[tuple[str, str]] = []
+                while peek() != ("symbol", ";"):
+                    if peek()[0] == "eof":
+                        raise Bad
+                    span.append(take())
+                take()
+                if value == "EXPORTS":
+                    names = [v for k, v in span if k == "word"]
+                    add("导出 " + ("全部" if names == ["ALL"] else " ".join(names)))
+                else:
+                    pending: list[str] = []
+                    index = 0
+                    while index < len(span):
+                        token_kind, token_value = span[index]
+                        if token_value == "FROM":
+                            source = span[index + 1][1] if index + 1 < len(span) else ""
+                            for name in pending:
+                                add(f"导入 {name}（来自 {source}）")
+                            pending = []
+                            index += 2
+                            if index < len(span) and span[index] == ("symbol", "{"):
+                                _, index = block_span(span, index)
+                            continue
+                        if token_kind == "word":
+                            pending.append(token_value)
+                        index += 1
+                    if pending:
+                        raise Bad
+                continue
+            assign_at = assignment_ahead(pos["i"])
+            if assign_at is None or kind != "word":
+                raise Bad
+            lhs = tokens[pos["i"] : assign_at]
+            pos["i"] = assign_at + 1
+            rhs: list[tuple[str, str]] = []
+            depth = 0
+            while True:
+                kind, value = peek()
+                if kind == "eof":
+                    raise Bad
+                if depth == 0 and (kind, value) == ("word", "END"):
+                    break
+                if depth == 0 and rhs and kind == "word":
+                    if value in ("EXPORTS", "IMPORTS"):
+                        break
+                    prev = rhs[-1]
+                    expects_operand = prev[1] in (
+                        "|",
+                        ".",
+                        "..",
+                        "@",
+                        "&",
+                        "<",
+                        ">",
+                        "{",
+                        "(",
+                        "[",
+                        ",",
+                    ) or prev[1] in (
+                        "OF",
+                        "DEFAULT",
+                        "COMPONENTS",
+                        "FROM",
+                        "IMPLICIT",
+                        "EXPLICIT",
+                        "SIZE",
+                        "INCLUDES",
+                        "WITH",
+                        "COMPONENT",
+                    )
+                    if (
+                        not expects_operand
+                        and value
+                        not in (
+                            "OF",
+                            "OPTIONAL",
+                            "DEFAULT",
+                            "COMPONENTS",
+                            "SIZE",
+                            "INCLUDES",
+                            "WITH",
+                            "PRESENT",
+                            "ABSENT",
+                            "TRUE",
+                            "FALSE",
+                        )
+                        and assignment_ahead(pos["i"]) is not None
+                    ):
+                        break
+                token = take()
+                if token in (("symbol", "{"), ("symbol", "("), ("symbol", "[")):
+                    depth += 1
+                    if depth > 50:
+                        raise Bad
+                elif token in (("symbol", "}"), ("symbol", ")"), ("symbol", "]")):
+                    depth -= 1
+                    if depth < 0:
+                        raise Bad
+                rhs.append(token)
+            if not rhs or depth != 0:
+                raise Bad
+            lhs_words = [v for k, v in lhs if k == "word"]
+            if len(lhs_words) > 1 and lhs_words[1:] not in (
+                ["OBJECT", "IDENTIFIER"],
+                ["OBJECT", "CLASS"],
+            ):
+                if not lhs_words[0][:1].islower():
+                    raise Bad
+            assignments += 1
+            type_words: list[str] = []
+            for token_kind, token_value in rhs:
+                if token_kind == "comment":
+                    continue
+                if token_value in ("{", "(", "["):
+                    break
+                type_words.append(token_value)
+                if len(type_words) >= 3:
+                    break
+            if lhs_words[1:] == ["OBJECT", "IDENTIFIER"]:
+                add(f"对象标识 {lhs_words[0]} {summary(rhs)}".strip())
+            elif lhs_words[1:] == ["OBJECT", "CLASS"]:
+                add(f"对象类 {lhs_words[0]}")
+                if rhs[:1] == [("symbol", "{")]:
+                    inner, _ = block_span(rhs, 0)
+                    emit_block("字段", inner, 1)
+                else:
+                    emit_span(rhs, 0)
+            elif len(lhs_words) == 1:
+                add(f"类型定义 {lhs_words[0]} {' '.join(type_words)}".strip())
+                emit_span(rhs, 0)
+            else:
+                scalar = summary(rhs) if len(rhs) <= 3 else ""
+                add(f"值 {lhs_words[0]} {' '.join(lhs_words[1:])} {scalar}".strip())
+                emit_span(rhs, 0)
+        if peek()[0] != "eof":
+            return []
+    except Bad:
+        return []
+    if assignments == 0 or not lines:
+        return []
+    return lines
+
+
+def _expand_asn1(document: Path) -> list[tuple[str, str]]:
+    """展开 ASN.1 → [(text, URL)]。
+
+    与 YANG 同缓存口径
+    （ADR-1004）：模块与定
+    义抽成单个纯文本 .txt
+    进 typetype-import-asn1
+    缓存；坏文件/没有可抽
+    文字回 []，调用方按空
+    包承接。只读本地文件。
+    行/字数封顶同 YANG。
+    """
+    if not document.name.lower().endswith(ASN1_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-asn1")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "ASN1", _asn1_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -45280,6 +45829,19 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_yang(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(ASN1_SUFFIXES):
+            # ADR-1004：ASN.1 模块与
+            # 定义抽成单个文本进
+            # 文本组（占原文件在
+            # 队列中的位置）；不
+            # 存在的无从展开、不
+            # 按后缀照收（同
+            # YANG）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_asn1(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
