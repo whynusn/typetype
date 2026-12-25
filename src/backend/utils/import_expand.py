@@ -1779,6 +1779,18 @@ YANG_SUFFIXES = (".yang",)
 # 拒绝。只认专用扩展名
 # .asn 与 .asn1。
 ASN1_SUFFIXES = (".asn", ".asn1")
+# WSDL 后缀（ADR-1005）：
+# .wsdl 是 Web 服务描述
+# 语言文档（definitions/
+# description、message/
+# portType/interface、
+# binding/service）。判定
+# 一律 name.lower()
+# .endswith；根不对、没
+# 有命名定义、语法损坏整
+# 份拒绝。只认专用扩展名
+# .wsdl。
+WSDL_SUFFIXES = (".wsdl",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2717,6 +2729,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 出的正文占原文件位
                 # 置。
                 for member_kind, member_url in _expand_asn1(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(WSDL_SUFFIXES):
+                # ADR-1005：夹内 WSDL
+                # 同顶层口径展开，抽
+                # 出的正文占原文件位
+                # 置。
+                for member_kind, member_url in _expand_wsdl(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -44494,6 +44514,442 @@ def _expand_asn1(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "ASN1", _asn1_lines(document))
 
 
+_MAX_WSDL_LINES = 100_000
+_MAX_WSDL_TEXT_CHARS = 16_000_000
+_WSDL_NS = frozenset(
+    {
+        "",
+        "http://schemas.xmlsoap.org/wsdl/",
+        "http://www.w3.org/ns/wsdl",
+    }
+)
+_WSDL_EXT_LABELS = {
+    "body": "正文",
+    "header": "头部",
+    "headerfault": "头部故障",
+    "fault": "故障",
+    "address": "地址",
+    "content": "内容",
+    "mimexml": "XML 内容",
+    "urlencoded": "表单编码",
+    "urlreplacement": "地址替换",
+}
+
+
+def _wsdl_lines(document: Path) -> list[str]:
+    """一份 WSDL 服务描述 → 消息与操作行（坏文件回空）。
+
+    .wsdl 是 Web 服务描述语言文档（1.1 根
+    definitions：types/message/portType/
+    binding/service；2.0 根 description：
+    types/interface/binding/service，
+    documentation 是人写的说明）。抽取口径：
+    documentation 正文逐行出，服务描述名与
+    目标命名空间作首行，导入/包含只出命名
+    空间与文件名不联网拉取，types 内嵌
+    schema 的命名元素/类型逐行出，消息与
+    部分、端口类型/接口与操作（输入/输出/
+    故障）、绑定与扩展（SOAP 动作/正文/头
+    部、HTTP 方法与路径）、服务与端口/端
+    点及地址按文档序逐行。XML 走
+    _parse_outline_xml 有界单点（ENTITY 声
+    明拒绝、GBK 编码声明回落）；文件封顶
+    64MiB，行/字数封顶同 ASN.1。XML 损坏、
+    根不是 definitions/description、命名
+    定义缺名、引用缺失、没有命名定义、没
+    有可抽文字整份拒绝。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None:
+        return []
+    root_tag = _local_tag(root.tag).lower()
+    if root_tag not in ("definitions", "description"):
+        return []
+
+    def uri_of(element: ElementTree.Element) -> str:
+        if element.tag.startswith("{"):
+            return element.tag[1:].split("}", 1)[0]
+        return ""
+
+    if uri_of(root) not in _WSDL_NS:
+        return []
+
+    class Bad(Exception):
+        pass
+
+    lines: list[str] = []
+    state = {"total": 0, "definitions": 0, "nodes": 0}
+
+    def add(line: str) -> None:
+        line = " ".join(line.split())
+        if not line:
+            return
+        if len(lines) >= _MAX_WSDL_LINES:
+            return
+        if state["total"] + len(line) > _MAX_WSDL_TEXT_CHARS:
+            return
+        state["total"] += len(line)
+        lines.append(line)
+
+    def tick(depth: int) -> None:
+        state["nodes"] += 1
+        if depth > 100 or state["nodes"] > 1_000_000:
+            raise Bad
+
+    def attr(element: ElementTree.Element, name: str) -> str:
+        return _xmi_attr(element, name).strip()
+
+    def qname(value: str) -> str:
+        value = value.strip()
+        if not value or any(ch.isspace() for ch in value):
+            raise Bad
+        return value.rsplit(":", 1)[-1]
+
+    def name_of(element: ElementTree.Element) -> str:
+        value = attr(element, "name")
+        if not value or any(ch.isspace() for ch in value):
+            raise Bad
+        return value
+
+    def is_wsdl(element: ElementTree.Element) -> bool:
+        return uri_of(element) in _WSDL_NS
+
+    def docs(element: ElementTree.Element) -> None:
+        for child in element:
+            if _local_tag(child.tag).lower() == "documentation":
+                for raw in "".join(child.itertext()).splitlines():
+                    add(raw)
+
+    def ext(element: ElementTree.Element, depth: int) -> None:
+        tick(depth)
+        tag = _local_tag(element.tag).lower()
+        docs(element)
+        if tag == "binding":
+            parts = ["绑定方式"]
+            if attr(element, "style"):
+                parts.append(attr(element, "style"))
+            if attr(element, "verb"):
+                parts.append(attr(element, "verb"))
+            if attr(element, "transport"):
+                parts.append(attr(element, "transport"))
+            add(" ".join(parts))
+        elif tag == "operation":
+            parts = ["动作"]
+            if attr(element, "soapAction"):
+                parts.append(attr(element, "soapAction"))
+            if attr(element, "location"):
+                parts.append(attr(element, "location"))
+            if attr(element, "style"):
+                parts.append(attr(element, "style"))
+            if len(parts) > 1:
+                add(" ".join(parts))
+        elif tag in _WSDL_EXT_LABELS:
+            parts = [_WSDL_EXT_LABELS[tag]]
+            for key in ("name", "message", "part", "type", "use", "location"):
+                value = attr(element, key)
+                if value:
+                    parts.append(qname(value) if key in ("message", "type") else value)
+            add(" ".join(parts))
+            for child in element:
+                if _local_tag(child.tag).lower() != "documentation":
+                    ext(child, depth + 1)
+        else:
+            # 未知扩展元素（策略/厂商）不进正文，
+            # 其 documentation 已在上面出。
+            for child in element:
+                if _local_tag(child.tag).lower() == "documentation":
+                    continue
+                if not is_wsdl(child):
+                    ext(child, depth + 1)
+
+    def schema_walk(element: ElementTree.Element, depth: int) -> None:
+        tick(depth)
+        tag = _local_tag(element.tag).lower()
+        if tag == "documentation":
+            for raw in "".join(element.itertext()).splitlines():
+                add(raw)
+            return
+        if tag in ("element", "attribute", "complextype", "simpletype"):
+            named = attr(element, "name")
+            ref = attr(element, "ref")
+            if not named and not ref and tag in ("element", "attribute"):
+                raise Bad
+            word = {
+                "element": "类型元素",
+                "attribute": "类型属性",
+                "complextype": "复杂类型",
+                "simpletype": "简单类型",
+            }[tag]
+            parts = [word, named or qname(ref)]
+            if attr(element, "type"):
+                parts.append(qname(attr(element, "type")))
+            add(" ".join(parts))
+            if named:
+                state["definitions"] += 1
+        elif tag == "enumeration":
+            if attr(element, "value"):
+                add(" ".join(["枚举值", attr(element, "value")]))
+        elif tag in ("import", "include"):
+            target = (
+                attr(element, "namespace") or Path(attr(element, "schemaLocation")).name
+            )
+            if target:
+                add(" ".join(["导入" if tag == "import" else "包含", target]))
+        for child in element:
+            schema_walk(child, depth + 1)
+
+    def operation_io(element: ElementTree.Element, depth: int) -> None:
+        tick(depth)
+        tag = _local_tag(element.tag).lower()
+        docs(element)
+        word = {
+            "input": "输入",
+            "output": "输出",
+            "fault": "故障",
+            "infault": "输入故障",
+            "outfault": "输出故障",
+        }[tag]
+        ref = (
+            attr(element, "message") or attr(element, "element") or attr(element, "ref")
+        )
+        if not ref:
+            raise Bad
+        parts = [word, qname(ref)]
+        if attr(element, "name") and tag == "fault":
+            parts.insert(1, name_of(element))
+        add(" ".join(parts))
+        for child in element:
+            if _local_tag(child.tag).lower() == "documentation":
+                continue
+            if is_wsdl(child):
+                raise Bad
+            ext(child, depth + 1)
+
+    def emit(element: ElementTree.Element, depth: int) -> None:
+        tick(depth)
+        tag = _local_tag(element.tag).lower()
+        if not is_wsdl(element):
+            ext(element, depth)
+            return
+        docs(element)
+        if tag == "documentation":
+            return
+        if tag in ("import", "include"):
+            namespace = attr(element, "namespace")
+            location = Path(attr(element, "location")).name
+            if tag == "include" and not location:
+                raise Bad
+            if not namespace and not location:
+                raise Bad
+            parts = ["导入" if tag == "import" else "包含"]
+            if namespace:
+                parts.append(namespace)
+            if location:
+                parts.append(location)
+            add(" ".join(parts))
+            return
+        if tag == "types":
+            for child in element:
+                if _local_tag(child.tag).lower() == "documentation":
+                    continue
+                if _local_tag(child.tag).lower() == "schema":
+                    for sub in child:
+                        schema_walk(sub, depth + 1)
+                else:
+                    schema_walk(child, depth + 1)
+            return
+        if tag == "message":
+            add(" ".join(["消息", name_of(element)]))
+            state["definitions"] += 1
+            for child in element:
+                ctag = _local_tag(child.tag).lower()
+                if ctag == "documentation":
+                    continue
+                if ctag != "part" or not is_wsdl(child):
+                    raise Bad
+                tick(depth + 1)
+                docs(child)
+                ref = attr(child, "element") or attr(child, "type")
+                if not ref:
+                    raise Bad
+                add(" ".join(["部分", name_of(child), qname(ref)]))
+            return
+        if tag in ("porttype", "interface"):
+            parts = ["端口类型" if tag == "porttype" else "接口", name_of(element)]
+            extends = attr(element, "extends")
+            if extends:
+                parts.extend(["扩展", qname(extends)])
+            add(" ".join(parts))
+            state["definitions"] += 1
+            for child in element:
+                ctag = _local_tag(child.tag).lower()
+                if ctag == "documentation":
+                    continue
+                if not is_wsdl(child):
+                    ext(child, depth + 1)
+                elif ctag == "operation":
+                    tick(depth + 1)
+                    docs(child)
+                    add(" ".join(["操作", name_of(child)]))
+                    state["definitions"] += 1
+                    for sub in child:
+                        stag = _local_tag(sub.tag).lower()
+                        if stag == "documentation":
+                            continue
+                        if stag in ("input", "output", "fault", "infault", "outfault"):
+                            operation_io(sub, depth + 2)
+                        elif not is_wsdl(sub):
+                            ext(sub, depth + 2)
+                        else:
+                            raise Bad
+                elif ctag == "fault":
+                    tick(depth + 1)
+                    docs(child)
+                    parts = ["故障", name_of(child)]
+                    if attr(child, "element"):
+                        parts.append(qname(attr(child, "element")))
+                    add(" ".join(parts))
+                    state["definitions"] += 1
+                else:
+                    raise Bad
+            return
+        if tag == "binding":
+            ref = attr(element, "type") or attr(element, "interface")
+            if not ref:
+                raise Bad
+            add(" ".join(["绑定", name_of(element), qname(ref)]))
+            state["definitions"] += 1
+            for child in element:
+                ctag = _local_tag(child.tag).lower()
+                if ctag == "documentation":
+                    continue
+                if not is_wsdl(child):
+                    ext(child, depth + 1)
+                elif ctag == "operation":
+                    tick(depth + 1)
+                    docs(child)
+                    add(" ".join(["操作", name_of(child)]))
+                    for sub in child:
+                        stag = _local_tag(sub.tag).lower()
+                        if stag == "documentation":
+                            continue
+                        if stag in ("input", "output", "fault", "infault", "outfault"):
+                            tick(depth + 2)
+                            docs(sub)
+                            word = {
+                                "input": "输入",
+                                "output": "输出",
+                                "fault": "故障",
+                                "infault": "输入故障",
+                                "outfault": "输出故障",
+                            }[stag]
+                            parts = [word]
+                            if attr(sub, "name"):
+                                parts.append(name_of(sub))
+                            add(" ".join(parts))
+                            for leaf in sub:
+                                if _local_tag(leaf.tag).lower() == "documentation":
+                                    continue
+                                if is_wsdl(leaf):
+                                    raise Bad
+                                ext(leaf, depth + 3)
+                        elif not is_wsdl(sub):
+                            ext(sub, depth + 2)
+                        else:
+                            raise Bad
+                elif ctag == "fault":
+                    tick(depth + 1)
+                    docs(child)
+                    add(" ".join(["故障", name_of(child)]))
+                    for sub in child:
+                        if _local_tag(sub.tag).lower() == "documentation":
+                            continue
+                        if is_wsdl(sub):
+                            raise Bad
+                        ext(sub, depth + 2)
+                else:
+                    raise Bad
+            return
+        if tag == "service":
+            parts = ["服务", name_of(element)]
+            if attr(element, "interface"):
+                parts.append(qname(attr(element, "interface")))
+            add(" ".join(parts))
+            state["definitions"] += 1
+            for child in element:
+                ctag = _local_tag(child.tag).lower()
+                if ctag == "documentation":
+                    continue
+                if not is_wsdl(child):
+                    ext(child, depth + 1)
+                elif ctag in ("port", "endpoint"):
+                    tick(depth + 1)
+                    docs(child)
+                    binding = attr(child, "binding")
+                    if not binding:
+                        raise Bad
+                    word = "端口" if ctag == "port" else "端点"
+                    add(" ".join([word, name_of(child), qname(binding)]))
+                    if attr(child, "address"):
+                        add(" ".join(["地址", attr(child, "address")]))
+                    for sub in child:
+                        if _local_tag(sub.tag).lower() == "documentation":
+                            continue
+                        if is_wsdl(sub):
+                            raise Bad
+                        ext(sub, depth + 2)
+                else:
+                    raise Bad
+            return
+        raise Bad
+
+    try:
+        docs(root)
+        parts = ["服务描述"]
+        if attr(root, "name"):
+            parts.append(name_of(root))
+        if attr(root, "targetNamespace"):
+            parts.append(attr(root, "targetNamespace"))
+        if len(parts) > 1:
+            add(" ".join(parts))
+        for child in root:
+            if _local_tag(child.tag).lower() == "documentation":
+                continue
+            emit(child, 1)
+    except Bad:
+        return []
+    if not state["definitions"] or not lines:
+        return []
+    return lines
+
+
+def _expand_wsdl(document: Path) -> list[tuple[str, str]]:
+    """展开 WSDL → [(text, URL)]。
+
+    与 ASN.1 同缓存口径
+    （ADR-1005）：消息与操
+    作抽成单个纯文本 .txt 进
+    typetype-import-wsdl 缓
+    存；坏文件/没有可抽文字
+    回 []，调用方按空包承
+    接。只读本地文件。行/字
+    数封顶同 ASN.1。
+    """
+    if not document.name.lower().endswith(WSDL_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-wsdl")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "WSDL", _wsdl_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -45842,6 +46298,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_asn1(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(WSDL_SUFFIXES):
+            # ADR-1005：WSDL 消息与
+            # 操作抽成单个文本进文
+            # 本组（占原文件在队列
+            # 中的位置）；不存在的
+            # 无从展开、不按后缀照
+            # 收（同 ASN.1）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_wsdl(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
