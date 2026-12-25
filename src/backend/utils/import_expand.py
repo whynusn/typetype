@@ -1813,6 +1813,17 @@ XSLT_SUFFIXES = (".xsl", ".xslt")
 # 步骤、语法损坏整份拒绝。
 # 只认专用扩展名 .xpl。
 XPROC_SUFFIXES = (".xpl",)
+# XQuery 后缀（ADR-1008）：
+# .xq/.xquery 是 XQuery
+# 查询/库模块（版本/模块
+# 声明、变量/函数声明与
+# FLWOR 主表达式）。判定
+# 一律 name.lower().
+# endswith；纯乱文本、未
+# 闭合注释/字符串、没有
+# 可抽文字整份拒绝。只认
+# 专用扩展名 .xq/.xquery。
+XQUERY_SUFFIXES = (".xq", ".xquery")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2775,6 +2786,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 出的正文占原文件位
                 # 置。
                 for member_kind, member_url in _expand_xproc(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(XQUERY_SUFFIXES):
+                # ADR-1008：夹内 XQuery
+                # 同顶层口径展开，抽
+                # 出的正文占原文件位
+                # 置。
+                for member_kind, member_url in _expand_xquery(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -46068,6 +46087,1038 @@ def _expand_xproc(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "XProc", _xproc_lines(document))
 
 
+_MAX_XQUERY_LINES = 100_000
+_MAX_XQUERY_TEXT_CHARS = 16_000_000
+_XQUERY_SUMMARY_CHARS = 300
+_XQUERY_DECLARE_KINDS = frozenset(
+    {
+        "base-uri",
+        "boundary-space",
+        "construction",
+        "context",
+        "copy-namespaces",
+        "decimal-format",
+        "default",
+        "function",
+        "inherit-namespaces",
+        "namespace",
+        "option",
+        "ordering",
+        "revalidation",
+        "updating",
+        "variable",
+    }
+)
+
+
+def _xquery_tokens(text: str) -> list[tuple[str, str]]:
+    """XQuery 有界词法扫描（坏形抛 ValueError）。
+
+    注释 (: :) 可嵌套、字符串单双引号以双写
+    引号转义，两者内部的关键字不误判；直接
+    元素构造器 <名>…</名> 的文本段整段成文
+    本词元（撇号不误开字符串），{…} 内嵌表
+    达式照常分词。未闭合注释/字符串/构造器
+    抛 ValueError，调用方整份拒绝。
+    """
+    tokens: list[tuple[str, str]] = []
+    braces: list[str] = []
+    content_depth = 0
+    mode = "normal"
+    pos = 0
+    size = len(text)
+
+    def name_start(ch: str) -> bool:
+        return ch.isalpha() or ch == "_"
+
+    def read_name(at: int) -> tuple[str, int]:
+        end = at
+        while end < size:
+            ch = text[end]
+            if ch.isalnum() or ch in "_-":
+                end += 1
+            elif (
+                ch == "."
+                and end + 1 < size
+                and (text[end + 1].isalnum() or text[end + 1] == "_")
+            ):
+                end += 1
+            else:
+                break
+        return text[at:end], end
+
+    def read_qname(at: int) -> tuple[str, int]:
+        name, end = read_name(at)
+        if end < size and text[end] == ":" and end + 1 < size:
+            nxt = text[end + 1]
+            if name_start(nxt):
+                local, after = read_name(end + 1)
+                return f"{name}:{local}", after
+            if nxt == "*":
+                return f"{name}:*", end + 2
+        return name, end
+
+    def read_string(at: int) -> tuple[str, int]:
+        quote = text[at]
+        end = at + 1
+        pieces: list[str] = []
+        while end < size:
+            ch = text[end]
+            if ch == quote:
+                if end + 1 < size and text[end + 1] == quote:
+                    pieces.append(quote)
+                    end += 2
+                    continue
+                return "".join(pieces), end + 1
+            pieces.append(ch)
+            end += 1
+        raise ValueError("unterminated string")
+
+    def read_comment(at: int) -> tuple[str, int]:
+        depth = 1
+        end = at + 2
+        while end < size:
+            if text.startswith("(:", end):
+                depth += 1
+                end += 2
+            elif text.startswith(":)", end):
+                depth -= 1
+                end += 2
+                if depth == 0:
+                    return text[at + 2 : end - 2], end
+            else:
+                end += 1
+        raise ValueError("unterminated comment")
+
+    def last_significant() -> tuple[str, str] | None:
+        for token in reversed(tokens):
+            if token[0] != "comment":
+                return token
+        return None
+
+    def constructor_here(at: int) -> bool:
+        if at + 1 >= size or not name_start(text[at + 1]):
+            return False
+        prev = last_significant()
+        if prev is None:
+            return True
+        kind, value = prev
+        if kind == "word":
+            return value.lower() in {
+                "and",
+                "as",
+                "at",
+                "by",
+                "case",
+                "default",
+                "div",
+                "else",
+                "in",
+                "is",
+                "mod",
+                "or",
+                "return",
+                "satisfies",
+                "then",
+                "to",
+                "where",
+            }
+        if kind in ("var", "string", "number", "text"):
+            return False
+        return value not in (")", "]", "}", "?", "++", "--")
+
+    def read_tag(at: int) -> int:
+        """读 <名 属性…> 或 <名 …/>，回新位置。"""
+        nonlocal content_depth, mode
+        name, end = read_qname(at + 1)
+        tokens.append(("punct", "<"))
+        tokens.append(("word", name))
+        while True:
+            while end < size and text[end].isspace():
+                end += 1
+            if end >= size:
+                raise ValueError("unterminated constructor")
+            if text.startswith("/>", end):
+                tokens.append(("punct", "/>"))
+                return end + 2
+            if text[end] == ">":
+                tokens.append(("punct", ">"))
+                content_depth += 1
+                mode = "content"
+                return end + 1
+            if name_start(text[end]):
+                attr, end = read_qname(end)
+                tokens.append(("word", attr))
+                while end < size and text[end].isspace():
+                    end += 1
+                if end < size and text[end] == "=":
+                    tokens.append(("op", "="))
+                    end += 1
+                    while end < size and text[end].isspace():
+                        end += 1
+                    if end < size and text[end] in "\"'":
+                        value, end = read_string(end)
+                        tokens.append(("string", value))
+                        continue
+                continue
+            raise ValueError("bad constructor tag")
+
+    while pos < size:
+        if mode == "content":
+            if text.startswith("<!--", pos):
+                close = text.find("-->", pos + 4)
+                if close < 0:
+                    raise ValueError("unterminated xml comment")
+                tokens.append(("comment", text[pos + 4 : close]))
+                pos = close + 3
+                continue
+            if text.startswith("<![CDATA[", pos):
+                close = text.find("]]>", pos + 9)
+                if close < 0:
+                    raise ValueError("unterminated cdata")
+                tokens.append(("text", text[pos + 9 : close]))
+                pos = close + 3
+                continue
+            if text.startswith("<?", pos):
+                close = text.find("?>", pos + 2)
+                if close < 0:
+                    raise ValueError("unterminated pi")
+                pos = close + 2
+                continue
+            if text.startswith("</", pos):
+                if pos + 2 < size and name_start(text[pos + 2]):
+                    name, end = read_qname(pos + 2)
+                    while end < size and text[end].isspace():
+                        end += 1
+                    if end >= size or text[end] != ">":
+                        raise ValueError("bad closing tag")
+                    tokens.append(("punct", "</"))
+                    tokens.append(("word", name))
+                    tokens.append(("punct", ">"))
+                    content_depth -= 1
+                    if content_depth <= 0:
+                        content_depth = 0
+                        mode = "normal"
+                    pos = end + 1
+                    continue
+                raise ValueError("bad closing tag")
+            if text[pos] == "<" and pos + 1 < size and name_start(text[pos + 1]):
+                pos = read_tag(pos)
+                continue
+            if text[pos] == "{":
+                if text.startswith("{{", pos):
+                    tokens.append(("text", "{"))
+                    pos += 2
+                    continue
+                tokens.append(("punct", "{"))
+                braces.append("enclosed")
+                mode = "normal"
+                pos += 1
+                continue
+            if text.startswith("}}", pos):
+                tokens.append(("text", "}"))
+                pos += 2
+                continue
+            end = pos
+            while end < size and text[end] not in "<{":
+                if text.startswith("}}", end):
+                    break
+                end += 1
+            chunk = text[pos:end]
+            for entity, plain in (
+                ("&lt;", "<"),
+                ("&gt;", ">"),
+                ("&quot;", '"'),
+                ("&apos;", "'"),
+                ("&amp;", "&"),
+            ):
+                chunk = chunk.replace(entity, plain)
+            if chunk.strip():
+                tokens.append(("text", chunk))
+            pos = end
+            continue
+
+        ch = text[pos]
+        if ch.isspace():
+            pos += 1
+            continue
+        if text.startswith("(:", pos):
+            value, pos = read_comment(pos)
+            tokens.append(("comment", value))
+            continue
+        if ch in "\"'":
+            value, pos = read_string(pos)
+            tokens.append(("string", value))
+            continue
+        if ch == "$" and pos + 1 < size and name_start(text[pos + 1]):
+            name, pos = read_qname(pos + 1)
+            tokens.append(("var", f"${name}"))
+            continue
+        if ch == "%" and pos + 1 < size and name_start(text[pos + 1]):
+            name, pos = read_qname(pos + 1)
+            tokens.append(("annot", f"%{name}"))
+            continue
+        if (
+            ch == "*"
+            and text.startswith("*:", pos)
+            and pos + 2 < size
+            and (name_start(text[pos + 2]))
+        ):
+            local, pos = read_name(pos + 2)
+            tokens.append(("word", f"*:{local}"))
+            continue
+        if name_start(ch):
+            name, pos = read_qname(pos)
+            tokens.append(("word", name))
+            continue
+        if ch.isdigit() or (ch == "." and pos + 1 < size and text[pos + 1].isdigit()):
+            end = pos
+            while end < size and (text[end].isdigit() or text[end] == "."):
+                if text[end] == "." and end + 1 < size and text[end + 1] == ".":
+                    break
+                end += 1
+            if end < size and text[end] in "eE":
+                exp = end + 1
+                if exp < size and text[exp] in "+-":
+                    exp += 1
+                if exp < size and text[exp].isdigit():
+                    while exp < size and text[exp].isdigit():
+                        exp += 1
+                    end = exp
+            tokens.append(("number", text[pos:end].rstrip(".")))
+            pos = end
+            continue
+        if ch == "<" and constructor_here(pos):
+            pos = read_tag(pos)
+            continue
+        two = text[pos : pos + 2]
+        if two in (":=", "=>", "!=", "<=", ">=", "<<", ">>", "//", "..", "||", "::"):
+            tokens.append(("op", two))
+            pos += 2
+            continue
+        if ch == "{":
+            tokens.append(("punct", ch))
+            braces.append("normal")
+            pos += 1
+            continue
+        if ch == "}":
+            tokens.append(("punct", ch))
+            kind = braces.pop() if braces else "normal"
+            if kind == "enclosed" and content_depth > 0:
+                mode = "content"
+            pos += 1
+            continue
+        if ch in "()[],;":
+            tokens.append(("punct", ch))
+            pos += 1
+            continue
+        tokens.append(("op", ch))
+        pos += 1
+    if mode == "content" or content_depth > 0:
+        raise ValueError("unterminated constructor")
+    return tokens
+
+
+def _xquery_lines(document: Path) -> list[str]:
+    """一份 XQuery 查询/模块 → 声明与子句行（坏文件回空）。
+
+    .xq/.xquery 是 W3C XQuery：版本/模块声
+    明、命名空间与导入、变量/选项/函数声明
+    在前，主表达式多为 FLWOR（for/let/where/
+    group by/order by/count/window … return）
+    与 if/typeswitch/switch/try。有界文本扫描
+    （注释嵌套、字符串不误判关键字、元素构
+    造器文本整段），不执行查询、不跟随导入；
+    编码走 decode_local_text 本地文本单点，
+    文件封顶 64MiB，行/字数封顶同 XProc，单
+    行摘要封顶。空文件、既无版本/模块声明又
+    无可抽结构（纯乱文本）、未闭合注释/字符
+    串、函数缺名或缺括号、导入缺 URI、括号
+    不配平、没有可抽文字整份拒绝。
+    """
+    try:
+        text = decode_local_text(read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return []
+    try:
+        tokens = _xquery_tokens(text)
+    except ValueError:
+        return []
+    if not tokens:
+        return []
+    depth = 0
+    for kind, value in tokens:
+        if kind != "punct":
+            continue
+        if value in ("(", "[", "{"):
+            depth += 1
+        elif value in (")", "]", "}"):
+            depth -= 1
+            if depth < 0:
+                return []
+    if depth != 0:
+        return []
+
+    class Bad(Exception):
+        pass
+
+    lines: list[str] = []
+    pending: list[str] = []
+    state = {"total": 0, "content": 0}
+
+    def add(line: str) -> None:
+        line = " ".join(line.split())
+        if not line:
+            return
+        if len(lines) >= _MAX_XQUERY_LINES:
+            return
+        if state["total"] + len(line) > _MAX_XQUERY_TEXT_CHARS:
+            return
+        state["total"] += len(line)
+        lines.append(line)
+
+    def flush_pending() -> None:
+        for line in pending:
+            add(line)
+        pending.clear()
+
+    def queue_comment(value: str) -> None:
+        body = value[1:] if value.startswith("~") else value
+        for raw in body.splitlines():
+            cleaned = raw.strip().strip("*").strip()
+            if cleaned:
+                pending.append(f"说明 {cleaned}")
+
+    def emit(line: str, content: bool = False) -> None:
+        flush_pending()
+        add(line)
+        if content:
+            state["content"] += 1
+
+    def render(span: list[tuple[str, str]]) -> str:
+        pieces: list[str] = []
+        prev: tuple[str, str] | None = None
+        in_tag = False
+        tag_closed = False
+        for kind, value in span:
+            if kind == "comment":
+                continue
+            if kind == "string":
+                piece = value if value else '""'
+            elif kind == "word" and value == "external":
+                piece = "外部"
+            else:
+                piece = value
+            if prev is not None:
+                no_space = (
+                    tag_closed
+                    or (in_tag and value in (">", "/>", "="))
+                    or (in_tag and prev[1] == "=")
+                    or (value in ("<", "</") and prev[0] in ("text",))
+                    or (value in ("<", "</") and prev[1] in (">", "}"))
+                    or value
+                    in (
+                        ",",
+                        ")",
+                        "]",
+                        "}",
+                        ";",
+                        ":",
+                        "/",
+                        "//",
+                        ".",
+                        "..",
+                        "?",
+                        "#",
+                        "::",
+                    )
+                    or prev[1]
+                    in (
+                        "(",
+                        "[",
+                        "{",
+                        "<",
+                        "</",
+                        "@",
+                        "/",
+                        "//",
+                        ".",
+                        "..",
+                        "?",
+                        "#",
+                        "::",
+                    )
+                    or (
+                        value == "("
+                        and prev[0] == "word"
+                        and prev[1].lower()
+                        not in {
+                            "and",
+                            "as",
+                            "at",
+                            "by",
+                            "case",
+                            "catch",
+                            "default",
+                            "div",
+                            "else",
+                            "for",
+                            "if",
+                            "in",
+                            "instance",
+                            "is",
+                            "let",
+                            "mod",
+                            "of",
+                            "or",
+                            "return",
+                            "satisfies",
+                            "switch",
+                            "then",
+                            "to",
+                            "treat",
+                            "try",
+                            "typeswitch",
+                            "validate",
+                            "where",
+                        }
+                    )
+                    or (value == "*" and prev[1] in (")", "]"))
+                    or (value == "*" and prev[0] == "word" and ":" in prev[1])
+                    or (prev[1] == "*" and value in (",", ")", "]", "}"))
+                )
+                if not no_space:
+                    pieces.append(" ")
+            pieces.append(piece)
+            if value in ("<", "</"):
+                in_tag = True
+                tag_closed = False
+            elif in_tag and value in (">", "/>"):
+                in_tag = False
+                tag_closed = True
+            else:
+                tag_closed = False
+            prev = (kind, value)
+        summary = " ".join("".join(pieces).split())
+        if len(summary) > _XQUERY_SUMMARY_CHARS:
+            summary = summary[:_XQUERY_SUMMARY_CHARS].rstrip() + "…"
+        return summary
+
+    def uri_tail(uri: str) -> str:
+        cleaned = uri.strip().replace("\\", "/")
+        if "://" in cleaned:
+            cleaned = cleaned.split("://", 1)[1]
+        parts = [part for part in cleaned.split("/") if part]
+        if not parts:
+            raise Bad
+        tail = "/".join(parts[-2:])
+        return tail.split("?", 1)[0].split("#", 1)[0] or tail
+
+    def file_name(uri: str) -> str:
+        name = uri.strip().replace("\\", "/").rsplit("/", 1)[-1]
+        name = name.split("?", 1)[0].split("#", 1)[0]
+        if not name:
+            raise Bad
+        return name
+
+    def significant(span: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        return [token for token in span if token[0] != "comment"]
+
+    def is_word(token: tuple[str, str] | None, *words: str) -> bool:
+        return token is not None and token[0] == "word" and token[1].lower() in words
+
+    def clause_at(span: list[tuple[str, str]], at: int) -> tuple[str, int] | None:
+        """at 处 FLWOR 子句 → (中文名, 摘要起始下标)。"""
+        token = span[at]
+        if token[0] != "word":
+            return None
+        word = token[1].lower()
+        prev = span[at - 1] if at > 0 else None
+        if prev is not None and prev[1] in ("<", "</", ":", ".", "@", "::"):
+            return None
+        nxt = span[at + 1] if at + 1 < len(span) else None
+        after = span[at + 2] if at + 2 < len(span) else None
+        if word == "for" and nxt is not None and nxt[0] == "var":
+            return "遍历", at + 1
+        if word == "let" and nxt is not None and nxt[0] == "var":
+            return "绑定", at + 1
+        if word == "where" and nxt is not None and nxt[1] != "(":
+            return "过滤", at + 1
+        if word == "where" and nxt is not None and nxt[1] == "(":
+            return "过滤", at + 1
+        if word in ("group", "order") and is_word(nxt, "by"):
+            return ("分组" if word == "group" else "排序"), at + 2
+        if word == "stable" and is_word(nxt, "order") and is_word(after, "by"):
+            return "稳定排序", at + 3
+        if word == "count" and nxt is not None and nxt[0] == "var":
+            return "计数", at + 1
+        if word == "window" and nxt is not None and nxt[0] == "var":
+            return "窗口", at + 1
+        if word in ("sliding", "tumbling") and is_word(nxt, "window"):
+            label = "滑动窗口" if word == "sliding" else "翻滚窗口"
+            return label, at + 2
+        if word == "return" and nxt is not None:
+            return "返回", at + 1
+        return None
+
+    def scan_expr(span: list[tuple[str, str]]) -> bool:
+        """扫表达式区间逐行出子句；回是否有结构。"""
+        found = False
+        depths: list[int] = []
+        level = 0
+        for kind, value in span:
+            if kind == "punct" and value in (")", "]", "}"):
+                level -= 1
+            depths.append(level)
+            if kind == "punct" and value in ("(", "[", "{"):
+                level += 1
+        at = 0
+        while at < len(span):
+            kind, value = span[at]
+            if kind == "comment":
+                queue_comment(value)
+                at += 1
+                continue
+            word = value.lower() if kind == "word" else ""
+            prev = span[at - 1] if at > 0 else None
+            guarded = prev is not None and prev[1] in ("<", "</", ":", ".", "@", "::")
+            nxt = span[at + 1] if at + 1 < len(span) else None
+
+            if (
+                not guarded
+                and word in ("if", "typeswitch", "switch")
+                and (nxt is not None and nxt[1] == "(")
+            ):
+                close = at + 1
+                inner = 0
+                while close < len(span):
+                    if span[close][1] == "(":
+                        inner += 1
+                    elif span[close][1] == ")":
+                        inner -= 1
+                        if inner == 0:
+                            break
+                    close += 1
+                if close >= len(span):
+                    raise Bad
+                label = {"if": "条件", "typeswitch": "类型选择", "switch": "选择"}[word]
+                emit(f"{label} {render(span[at + 2 : close])}".strip(), content=True)
+                found = True
+                at = close + 1
+                continue
+            if not guarded and word == "else":
+                emit("否则", content=True)
+                found = True
+                at += 1
+                continue
+            if not guarded and word == "try" and nxt is not None and nxt[1] == "{":
+                emit("尝试", content=True)
+                found = True
+                at += 2
+                continue
+            if (
+                not guarded
+                and word == "catch"
+                and nxt is not None
+                and (nxt[1] == "*" or nxt[0] == "word")
+            ):
+                end = at + 1
+                while end < len(span) and span[end][1] != "{":
+                    end += 1
+                emit(f"捕获 {render(span[at + 1 : end])}".strip(), content=True)
+                found = True
+                at = end + 1 if end < len(span) else end
+                continue
+            if not guarded and word in ("case", "default"):
+                end = at + 1
+                while end < len(span):
+                    if depths[end] == depths[at] and (
+                        is_word(span[end], "return", "case", "default")
+                        or span[end][1] == ";"
+                    ):
+                        break
+                    end += 1
+                label = "情形" if word == "case" else "默认"
+                summary = render(span[at + 1 : end])
+                emit(f"{label} {summary}".strip(), content=True)
+                found = True
+                at = end
+                continue
+
+            clause = clause_at(span, at)
+            if clause is not None:
+                label, start = clause
+                first = start
+                while first < len(span) and span[first][0] == "comment":
+                    first += 1
+                if (
+                    label == "返回"
+                    and first < len(span)
+                    and is_word(span[first], "if", "typeswitch", "switch", "try")
+                ):
+                    emit("返回", content=True)
+                    found = True
+                    at = first
+                    continue
+                end = start
+                while end < len(span):
+                    if depths[end] < depths[at]:
+                        break
+                    if depths[end] == depths[at]:
+                        if span[end][1] == ";":
+                            break
+                        if is_word(span[end], "else", "case", "default", "catch"):
+                            break
+                        if clause_at(span, end) is not None:
+                            break
+                        if span[end][1] == ",":
+                            following = span[end + 1] if end + 1 < len(span) else None
+                            after = span[end + 2] if end + 2 < len(span) else None
+                            binding = (
+                                label in ("遍历", "绑定")
+                                and following is not None
+                                and following[0] == "var"
+                                and (
+                                    is_word(after, "in", "at")
+                                    or (after is not None and after[1] == ":=")
+                                )
+                            )
+                            if (
+                                label not in ("分组", "排序", "稳定排序")
+                                and not binding
+                            ):
+                                break
+                    end += 1
+                summary = render(span[start:end])
+                if not summary:
+                    raise Bad
+                emit(f"{label} {summary}", content=True)
+                found = True
+                at = end
+                continue
+            at += 1
+        return found
+
+    def bare_expr_ok(span: list[tuple[str, str]]) -> bool:
+        body = significant(span)
+        if not body:
+            return False
+        kind, value = body[0]
+        if kind in ("string", "number", "var", "text"):
+            return True
+        if value in ("(", "[", "{", "<", "/", "//", "@", ".", "..", "-", "+"):
+            return True
+        if kind == "word":
+            if len(body) > 1 and body[1][1] in ("(", "/", "//", "[", "::"):
+                return True
+            if value.lower() in {
+                "attribute",
+                "comment",
+                "document",
+                "element",
+                "namespace",
+                "processing-instruction",
+                "text",
+                "validate",
+            }:
+                return True
+        return False
+
+    def expr_lines(span: list[tuple[str, str]]) -> None:
+        if not significant(span):
+            raise Bad
+        if scan_expr(span):
+            return
+        if not bare_expr_ok(span):
+            raise Bad
+        emit(f"返回 {render(span)}", content=True)
+
+    def chunk_end(start: int) -> tuple[int, int]:
+        """prolog 声明块 → (块尾下标, 下一块起始)。"""
+        words = [
+            value.lower() for kind, value in tokens[start : start + 8] if kind == "word"
+        ]
+        is_function = bool(words) and words[0] == "declare" and "function" in words
+        level = 0
+        at = start
+        while at < len(tokens):
+            kind, value = tokens[at]
+            if kind == "punct" and value in ("(", "[", "{"):
+                level += 1
+            elif kind == "punct" and value in (")", "]", "}"):
+                level -= 1
+                if level == 0 and value == "}" and is_function:
+                    following = at + 1
+                    if following < len(tokens) and tokens[following][1] == ";":
+                        following += 1
+                    return at + 1, following
+                if level < 0:
+                    raise Bad
+            elif value == ";" and level == 0:
+                return at, at + 1
+            at += 1
+        raise Bad
+
+    def strip_annotations(span: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        at = 0
+        while at < len(span) and span[at][0] == "annot":
+            at += 1
+            if at < len(span) and span[at][1] == "(":
+                level = 0
+                while at < len(span):
+                    if span[at][1] == "(":
+                        level += 1
+                    elif span[at][1] == ")":
+                        level -= 1
+                        if level == 0:
+                            at += 1
+                            break
+                    at += 1
+        return span[at:]
+
+    def declare_line(span: list[tuple[str, str]]) -> None:
+        body = strip_annotations(significant(span)[1:])
+        if not body or body[0][0] != "word":
+            raise Bad
+        kind_word = body[0][1].lower()
+        if kind_word not in _XQUERY_DECLARE_KINDS:
+            raise Bad
+        if kind_word == "namespace":
+            if (
+                len(body) != 4
+                or body[1][0] != "word"
+                or body[2][1] != "="
+                or body[3][0] != "string"
+            ):
+                raise Bad
+            emit(f"命名空间 {body[1][1]} {body[3][1]}")
+            return
+        if kind_word == "variable":
+            rest = strip_annotations(body[1:])
+            if not rest or rest[0][0] != "var":
+                raise Bad
+            emit(f"变量 {render(rest)}", content=True)
+            return
+        if kind_word == "option":
+            if len(body) < 3 or body[1][0] != "word" or body[2][0] != "string":
+                raise Bad
+            emit(f"选项 {body[1][1]} {body[2][1]}".strip(), content=True)
+            return
+        if kind_word == "context":
+            if len(body) < 2 or not is_word(body[1], "item"):
+                raise Bad
+            emit(f"上下文项 {render(body[2:])}".strip(), content=True)
+            return
+        if kind_word in ("function", "updating"):
+            rest = body[1:] if kind_word == "updating" else body
+            rest = strip_annotations(rest)
+            if kind_word == "updating":
+                if not rest or not is_word(rest[0], "function"):
+                    raise Bad
+                rest = rest[1:]
+            else:
+                rest = rest[1:]
+            rest = strip_annotations(rest)
+            if not rest or rest[0][0] != "word":
+                raise Bad
+            name = rest[0][1]
+            if len(rest) < 2 or rest[1][1] != "(":
+                raise Bad
+            close = 1
+            level = 0
+            while close < len(rest):
+                if rest[close][1] == "(":
+                    level += 1
+                elif rest[close][1] == ")":
+                    level -= 1
+                    if level == 0:
+                        break
+                close += 1
+            if close >= len(rest):
+                raise Bad
+            params: list[str] = []
+            group: list[tuple[str, str]] = []
+            level = 0
+            for token in rest[2:close] + [("punct", ",")]:
+                if token[1] in ("(", "[", "{"):
+                    level += 1
+                elif token[1] in (")", "]", "}"):
+                    level -= 1
+                if token[1] == "," and level == 0:
+                    if group:
+                        if group[0][0] != "var":
+                            raise Bad
+                        params.append(render(group))
+                    group = []
+                else:
+                    group.append(token)
+            tail = rest[close + 1 :]
+            body_span: list[tuple[str, str]] | None = None
+            if tail and tail[-1][1] == "}":
+                brace = None
+                level = 0
+                for index, token in enumerate(tail):
+                    if token[1] == "{":
+                        if level == 0:
+                            brace = index
+                        level += 1
+                    elif token[1] == "}":
+                        level -= 1
+                if brace is None:
+                    raise Bad
+                body_span = tail[brace + 1 : -1]
+                tail = tail[:brace]
+            returned = ""
+            if tail:
+                if is_word(tail[0], "as"):
+                    returned = render(tail[1:])
+                    if not returned:
+                        raise Bad
+                elif is_word(tail[0], "external") and len(tail) == 1:
+                    returned = "外部"
+                else:
+                    raise Bad
+            parts = ["函数", name]
+            if params:
+                parts.append(", ".join(params))
+            if returned:
+                parts.extend(["返回", returned])
+            emit(" ".join(parts), content=True)
+            if body_span is not None:
+                expr_lines(body_span)
+            return
+        emit(f"声明 {render(body)}".strip())
+
+    def import_line(span: list[tuple[str, str]]) -> None:
+        body = significant(span)
+        if len(body) < 2 or not is_word(body[1], "module", "schema"):
+            raise Bad
+        label = "导入模块" if body[1][1].lower() == "module" else "导入模式"
+        rest = body[2:]
+        prefix = ""
+        if rest and is_word(rest[0], "namespace"):
+            if len(rest) < 4 or rest[1][0] != "word" or rest[2][1] != "=":
+                raise Bad
+            prefix = rest[1][1]
+            rest = rest[3:]
+        elif rest and is_word(rest[0], "default"):
+            if (
+                len(rest) < 4
+                or not is_word(rest[1], "element")
+                or not is_word(rest[2], "namespace")
+            ):
+                raise Bad
+            rest = rest[3:]
+        if not rest or rest[0][0] != "string":
+            raise Bad
+        parts = [label]
+        if prefix:
+            parts.append(prefix)
+        parts.append(uri_tail(rest[0][1]))
+        rest = rest[1:]
+        if rest:
+            if not is_word(rest[0], "at"):
+                raise Bad
+            locations = [token for token in rest[1:] if token[0] == "string"]
+            if not locations or len(locations) * 2 - 1 != len(rest) - 1:
+                raise Bad
+            parts.extend(file_name(token[1]) for token in locations)
+        emit(" ".join(parts), content=True)
+
+    try:
+        at = 0
+        seen_version = False
+        seen_module = False
+        seen_prolog = False
+        while at < len(tokens):
+            token = tokens[at]
+            if token[0] == "comment":
+                queue_comment(token[1])
+                at += 1
+                continue
+            if token[0] != "word" or token[1].lower() not in (
+                "xquery",
+                "module",
+                "import",
+                "declare",
+            ):
+                break
+            word = token[1].lower()
+            end, following = chunk_end(at)
+            span = tokens[at:end]
+            body = significant(span)
+            if word == "xquery":
+                if seen_version or seen_module or seen_prolog:
+                    raise Bad
+                if len(body) < 3 or not is_word(body[1], "version"):
+                    raise Bad
+                if body[2][0] != "string" or not body[2][1][:1].isdigit():
+                    raise Bad
+                parts = ["XQuery", "版本", body[2][1]]
+                rest = body[3:]
+                if rest:
+                    if (
+                        len(rest) != 2
+                        or not is_word(rest[0], "encoding")
+                        or rest[1][0] != "string"
+                    ):
+                        raise Bad
+                    parts.extend(["编码", rest[1][1]])
+                add(" ".join(parts))
+                flush_pending()
+                seen_version = True
+            elif word == "module":
+                if seen_module or seen_prolog:
+                    raise Bad
+                if (
+                    len(body) != 5
+                    or not is_word(body[1], "namespace")
+                    or body[2][0] != "word"
+                    or body[3][1] != "="
+                    or body[4][0] != "string"
+                ):
+                    raise Bad
+                add(f"模块 {body[2][1]} {body[4][1]}")
+                flush_pending()
+                seen_module = True
+            elif word == "import":
+                seen_prolog = True
+                import_line(span)
+            else:
+                seen_prolog = True
+                declare_line(span)
+            at = following
+        rest = tokens[at:]
+        if significant(rest):
+            expr_lines(rest)
+        flush_pending()
+    except Bad:
+        return []
+    if state["content"] < 1 or not lines:
+        return []
+    return lines
+
+
+def _expand_xquery(document: Path) -> list[tuple[str, str]]:
+    """展开 XQuery → [(text, URL)]。
+
+    与 XProc 同缓存口径（ADR-1008）：声明与
+    子句抽成单个纯文本 .txt 进
+    typetype-import-xquery 缓存；坏文件/没有
+    可抽文字回 []，调用方按空包承接。只读本
+    地文件。行/字数封顶同 XProc。
+    """
+    if not document.name.lower().endswith(XQUERY_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-xquery")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "XQuery", _xquery_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -47452,6 +48503,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_xproc(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(XQUERY_SUFFIXES):
+            # ADR-1008：XQuery 声明与
+            # 子句抽成单个文本进文
+            # 本组（占原文件在队列
+            # 中的位置）；不存在的
+            # 无从展开、不按后缀照
+            # 收（同 XProc）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_xquery(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

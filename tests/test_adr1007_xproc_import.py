@@ -326,7 +326,7 @@ def test_text_dialog_xproc_expands_and_filter_lists_it(tmp_path):
 
     bridge.openTextFileDialog()
 
-    assert "*.xsl *.xslt *.xpl *.txt.gz" in (_FakeFileDialog.filters[0])
+    assert "*.xsl *.xslt *.xpl *.xq *.xquery *.txt.gz" in (_FakeFileDialog.filters[0])
     assert [Path(file_url_to_path(u) or u).name for u in previews] == ["catalog.txt"]
     assert Bridge._dialog_import_paths([str(path)], "font") == []
 
