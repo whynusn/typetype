@@ -1857,6 +1857,17 @@ VXML_SUFFIXES = (".vxml",)
 # 损坏整份拒绝。只认专用扩
 # 展名 .grxml。
 GRXML_SUFFIXES = (".grxml",)
+# SSML 语音合成后缀（ADR-1012）：
+# .ssml 是 W3C SSML 语音
+# 合成标记（speak 根、
+# p/s/voice/prosody/
+# say-as/phoneme）。
+# 判定一律 name.lower().
+# endswith；根不对、缺
+# version、没有朗读文字、
+# 语法损坏整份拒绝。只认专
+# 用扩展名 .ssml。
+SSML_SUFFIXES = (".ssml",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2851,6 +2862,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 抽出的正文占原文件位
                 # 置。
                 for member_kind, member_url in _expand_grxml(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(SSML_SUFFIXES):
+                # ADR-1012：夹内 SSML
+                # 语音合成同顶层口径展
+                # 开，抽出的正文占原文
+                # 件位置。
+                for member_kind, member_url in _expand_ssml(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -48802,6 +48821,290 @@ def _expand_grxml(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "GRXML", _grxml_lines(document))
 
 
+_MAX_SSML_LINES = 100_000
+_MAX_SSML_TEXT_CHARS = 16_000_000
+_SSML_NS = "http://www.w3.org/2001/10/synthesis"
+_SSML_EMPHASIS = ("strong", "moderate", "none", "reduced")
+_SSML_BREAKS = ("none", "x-weak", "weak", "medium", "strong", "x-strong")
+_SSML_GENDERS = ("male", "female", "neutral")
+
+
+def _ssml_lines(document: Path) -> list[str]:
+    """一份 SSML → 朗读文字与标注行（坏回空）。
+
+    .ssml 是 W3C SSML 语音合成标记（根
+    speak，p/s 是段落/句子，voice 是声
+    音，prosody 是韵律，emphasis 是强
+    调，say-as 是读法，phoneme 是发音，
+    sub 是替代读法，break 是停顿，audio
+    是音频，mark 是标记，lexicon 是发音
+    词典）。抽取口径：根声明作首行，段
+    落/句子/声音/韵律/强调/读法/发音/
+    替代/停顿/音频/标记/词典/元信息逐
+    行，朗读文字逐行；外部 src/uri 只出
+    文件名不跟随，外来元素出文字。XML
+    走 _parse_outline_xml 有界单点
+    （ENTITY 声明拒绝、GBK 编码声明回
+    落）；文件封顶 64MiB，行/字数封顶同
+    SRGS 语法。根不对、命名空间不对、
+    缺 version、emphasis level 不对、
+    break strength 不对、voice gender
+    不对、say-as 缺 interpret-as、
+    phoneme 缺 ph、sub 缺 alias、audio
+    缺 src、mark 缺 name、lexicon 缺
+    uri、lang 缺语言、lookup 缺 ref、元
+    信息缺 name/content、容器为空、文
+    字元素为空或混入子元素、未知 SSML
+    元素、没有朗读文字整份拒绝，不运行
+    语音合成引擎。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None:
+        return []
+
+    def uri_of(element: ElementTree.Element) -> str:
+        if element.tag.startswith("{"):
+            return element.tag[1:].split("}", 1)[0]
+        return ""
+
+    root_uri = uri_of(root)
+    if _local_tag(root.tag).lower() != "speak":
+        return []
+    if root_uri not in ("", _SSML_NS):
+        return []
+
+    class Bad(Exception):
+        pass
+
+    lines: list[str] = []
+    state = {"total": 0, "spoken": 0, "nodes": 0}
+
+    def add(line: str) -> None:
+        line = " ".join(line.split())
+        if not line:
+            return
+        if len(lines) >= _MAX_SSML_LINES:
+            return
+        if state["total"] + len(line) > _MAX_SSML_TEXT_CHARS:
+            return
+        state["total"] += len(line)
+        lines.append(line)
+
+    def add_text(text: str | None, spoken: bool = False) -> int:
+        count = 0
+        if text:
+            for raw in text.splitlines():
+                if raw.split():
+                    count += 1
+                    if spoken:
+                        state["spoken"] += 1
+                    add(raw)
+        return count
+
+    def tick(depth: int) -> None:
+        state["nodes"] += 1
+        if depth > 100 or state["nodes"] > 1_000_000:
+            raise Bad
+
+    def attr(element: ElementTree.Element, name: str) -> str:
+        return _xmi_attr(element, name).strip()
+
+    def is_ss(element: ElementTree.Element) -> bool:
+        uri = uri_of(element)
+        if uri == _SSML_NS:
+            return True
+        return uri == "" and root_uri == ""
+
+    def required(element: ElementTree.Element, name: str) -> str:
+        value = attr(element, name)
+        if not value:
+            raise Bad
+        return value
+
+    def token(element: ElementTree.Element, name: str) -> str:
+        value = required(element, name)
+        if any(ch.isspace() for ch in value):
+            raise Bad
+        return value
+
+    def src_name(value: str) -> str:
+        name = value.replace("\\", "/").rsplit("/", 1)[-1]
+        name = name.split("?", 1)[0].split("#", 1)[0]
+        if not name:
+            raise Bad
+        return name
+
+    def foreign(element: ElementTree.Element) -> None:
+        for raw in "".join(element.itertext()).splitlines():
+            add(raw)
+
+    def empty(element: ElementTree.Element) -> None:
+        if len(element) or (element.text or "").split():
+            raise Bad
+
+    def text_of(element: ElementTree.Element) -> str:
+        for child in element:
+            if is_ss(child):
+                raise Bad
+        text = " ".join("".join(element.itertext()).split())
+        if not text:
+            raise Bad
+        return text
+
+    def spoken_text(element: ElementTree.Element) -> None:
+        state["spoken"] += 1
+        add(text_of(element))
+
+    def meta(element: ElementTree.Element) -> None:
+        empty(element)
+        name = attr(element, "name") or attr(element, "http-equiv")
+        if not name:
+            raise Bad
+        add(" ".join(["元信息", name, required(element, "content")]))
+
+    def container(element: ElementTree.Element, depth: int, parts: list[str]) -> None:
+        add(" ".join(parts))
+        if not flow(element, depth + 1):
+            raise Bad
+
+    def flow(element: ElementTree.Element, depth: int) -> int:
+        """容器内朗读流逐行，回内容件数。"""
+        count = add_text(element.text, spoken=True)
+        for child in element:
+            tick(depth)
+            if not is_ss(child):
+                foreign(child)
+                count += add_text(child.tail, spoken=True)
+                continue
+            count += 1
+            tag = _local_tag(child.tag).lower()
+            if tag == "p":
+                container(child, depth, ["段落"])
+            elif tag == "s":
+                container(child, depth, ["句子"])
+            elif tag == "voice":
+                parts = ["声音"]
+                for name in ("name", "gender", "age", "variant"):
+                    if attr(child, name):
+                        if name == "gender" and attr(child, name) not in _SSML_GENDERS:
+                            raise Bad
+                        parts.append(attr(child, name))
+                container(child, depth, parts)
+            elif tag == "prosody":
+                parts = ["韵律"]
+                for name, label in (
+                    ("rate", "语速"),
+                    ("pitch", "音高"),
+                    ("range", "音域"),
+                    ("volume", "音量"),
+                    ("contour", "轮廓"),
+                    ("duration", "时长"),
+                ):
+                    if attr(child, name):
+                        parts.extend([label, attr(child, name)])
+                container(child, depth, parts)
+            elif tag == "emphasis":
+                level = attr(child, "level") or "moderate"
+                if level not in _SSML_EMPHASIS:
+                    raise Bad
+                container(child, depth, ["强调", level])
+            elif tag == "lang":
+                container(child, depth, ["语言切换", token(child, "lang")])
+            elif tag == "lookup":
+                container(child, depth, ["查词", required(child, "ref")])
+            elif tag == "say-as":
+                parts = ["读法", token(child, "interpret-as")]
+                if attr(child, "format"):
+                    parts.append(attr(child, "format"))
+                if attr(child, "detail"):
+                    parts.append(attr(child, "detail"))
+                add(" ".join(parts))
+                spoken_text(child)
+            elif tag == "phoneme":
+                parts = ["发音", required(child, "ph")]
+                if attr(child, "alphabet"):
+                    parts.append(attr(child, "alphabet"))
+                add(" ".join(parts))
+                spoken_text(child)
+            elif tag == "sub":
+                add(" ".join(["替代", required(child, "alias")]))
+                spoken_text(child)
+            elif tag in ("token", "w"):
+                add(" ".join(["词", text_of(child)]))
+                state["spoken"] += 1
+            elif tag == "desc":
+                add(" ".join(["说明", text_of(child)]))
+            elif tag == "break":
+                empty(child)
+                parts = ["停顿"]
+                if attr(child, "time"):
+                    parts.append(attr(child, "time"))
+                if attr(child, "strength"):
+                    if attr(child, "strength") not in _SSML_BREAKS:
+                        raise Bad
+                    parts.append(attr(child, "strength"))
+                add(" ".join(parts))
+            elif tag == "mark":
+                empty(child)
+                add(" ".join(["标记", token(child, "name")]))
+            elif tag == "audio":
+                add(" ".join(["音频", src_name(required(child, "src"))]))
+                flow(child, depth + 1)
+            elif tag == "lexicon":
+                empty(child)
+                parts = ["词典", src_name(required(child, "uri"))]
+                if attr(child, "type"):
+                    parts.append(attr(child, "type"))
+                add(" ".join(parts))
+            elif tag == "meta":
+                meta(child)
+            elif tag == "metadata":
+                foreign(child)
+            else:
+                raise Bad
+            count += add_text(child.tail, spoken=True)
+        return count
+
+    try:
+        parts = ["语音合成", "版本", token(root, "version")]
+        if attr(root, "lang"):
+            parts.extend(["语言", attr(root, "lang")])
+        if attr(root, "base"):
+            parts.extend(["基址", src_name(attr(root, "base"))])
+        add(" ".join(parts))
+        flow(root, 1)
+    except Bad:
+        return []
+    if not state["spoken"] or len(lines) < 2:
+        return []
+    return lines
+
+
+def _expand_ssml(document: Path) -> list[tuple[str, str]]:
+    """展开 SSML → [(text, URL)]。
+
+    与 SRGS 语法同缓存口径（ADR-1012）：
+    朗读文字与标注抽成单个纯文本 .txt
+    进 typetype-import-ssml 缓存；坏文
+    件/没有朗读文字回 []，调用方按空包
+    承接。只读本地文件。行/字数封顶同
+    SRGS 语法。
+    """
+    if not document.name.lower().endswith(SSML_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-ssml")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "SSML", _ssml_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -50234,6 +50537,19 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_grxml(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(SSML_SUFFIXES):
+            # ADR-1012：SSML 语音
+            # 合成朗读文字与标注抽
+            # 成单个文本进文本组
+            # （占原文件在队列中的
+            # 位置）；不存在的无从
+            # 展开、不按后缀照收
+            # （同 SRGS 语法）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_ssml(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
