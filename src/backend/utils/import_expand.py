@@ -1846,6 +1846,17 @@ SCXML_SUFFIXES = (".scxml",)
 # 损坏整份拒绝。只认专用扩
 # 展名 .vxml。
 VXML_SUFFIXES = (".vxml",)
+# SRGS 语法后缀（ADR-1011）：
+# .grxml 是 W3C SRGS XML
+# 形语音识别语法（grammar
+# 根、rule/one-of/item/
+# ruleref/token/tag）。
+# 判定一律 name.lower().
+# endswith；根不对、缺
+# version、没有规则、语法
+# 损坏整份拒绝。只认专用扩
+# 展名 .grxml。
+GRXML_SUFFIXES = (".grxml",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2832,6 +2843,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 展开，抽出的正文占原
                 # 文件位置。
                 for member_kind, member_url in _expand_vxml(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(GRXML_SUFFIXES):
+                # ADR-1011：夹内 SRGS
+                # 语法同顶层口径展开，
+                # 抽出的正文占原文件位
+                # 置。
+                for member_kind, member_url in _expand_grxml(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -48439,6 +48458,350 @@ def _expand_vxml(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "VoiceXML", _vxml_lines(document))
 
 
+_MAX_GRXML_LINES = 100_000
+_MAX_GRXML_TEXT_CHARS = 16_000_000
+_GRXML_NS = "http://www.w3.org/2001/06/grammar"
+_GRXML_SPECIALS = ("NULL", "VOID", "GARBAGE")
+
+
+def _grxml_lines(document: Path) -> list[str]:
+    """一份 SRGS 语法 → 规则与择一行（坏回空）。
+
+    .grxml 是 W3C SRGS XML 形语音识别语
+    法（根 grammar，rule 是规则，one-of/
+    item 是择一与项，ruleref 是规则引用，
+    token 是词，tag 是语义标签，example
+    是例句，lexicon 是发音词典）。抽取口
+    径：根声明作首行，规则/择一/项/引用/
+    词/标签/例/词典/元信息逐行；外部 uri
+    只出文件名不跟随，片段引用原样保留，
+    外来元素出文字。XML 走
+    _parse_outline_xml 有界单点（ENTITY
+    声明拒绝、GBK 编码声明回落）；文件封
+    顶 64MiB，行/字数封顶同 VoiceXML。
+    根不对、命名空间不对、缺 version、
+    mode 不是 voice/dtmf、没有规则、规
+    则缺 id 或 id 重复、根规则指向不存在
+    的规则、scope 不是 public/private、
+    规则没有展开内容、one-of 没有 item、
+    item 空、repeat 形不对、ruleref 无
+    uri 无 special 或 special 不是
+    NULL/VOID/GARBAGE、词/标签/例为空、
+    词典缺 uri、元信息缺 name/content、
+    未知 SRGS 元素、没有可抽文字整份拒
+    绝，不运行语音识别引擎。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None:
+        return []
+
+    def uri_of(element: ElementTree.Element) -> str:
+        if element.tag.startswith("{"):
+            return element.tag[1:].split("}", 1)[0]
+        return ""
+
+    root_uri = uri_of(root)
+    if _local_tag(root.tag).lower() != "grammar":
+        return []
+    if root_uri not in ("", _GRXML_NS):
+        return []
+
+    class Bad(Exception):
+        pass
+
+    lines: list[str] = []
+    state = {"total": 0, "rules": 0, "nodes": 0}
+    rule_ids: set[str] = set()
+
+    def add(line: str) -> None:
+        line = " ".join(line.split())
+        if not line:
+            return
+        if len(lines) >= _MAX_GRXML_LINES:
+            return
+        if state["total"] + len(line) > _MAX_GRXML_TEXT_CHARS:
+            return
+        state["total"] += len(line)
+        lines.append(line)
+
+    def add_text(text: str | None) -> None:
+        if text:
+            for raw in text.splitlines():
+                add(raw)
+
+    def tick(depth: int) -> None:
+        state["nodes"] += 1
+        if depth > 100 or state["nodes"] > 1_000_000:
+            raise Bad
+
+    def attr(element: ElementTree.Element, name: str) -> str:
+        return _xmi_attr(element, name).strip()
+
+    def is_gr(element: ElementTree.Element) -> bool:
+        uri = uri_of(element)
+        if uri == _GRXML_NS:
+            return True
+        return uri == "" and root_uri == ""
+
+    def required(element: ElementTree.Element, name: str) -> str:
+        value = attr(element, name)
+        if not value:
+            raise Bad
+        return value
+
+    def token(element: ElementTree.Element, name: str) -> str:
+        value = required(element, name)
+        if any(ch.isspace() for ch in value):
+            raise Bad
+        return value
+
+    def src_name(value: str) -> str:
+        name = value.replace("\\", "/").rsplit("/", 1)[-1]
+        name = name.split("?", 1)[0]
+        if name.startswith("#"):
+            if len(name) < 2:
+                raise Bad
+            return name
+        name = name.split("#", 1)[0]
+        if not name:
+            raise Bad
+        return name
+
+    def foreign(element: ElementTree.Element) -> None:
+        for raw in "".join(element.itertext()).splitlines():
+            add(raw)
+
+    def tag_line(element: ElementTree.Element) -> None:
+        text = " ".join("".join(element.itertext()).split())
+        if not text:
+            raise Bad
+        add(" ".join(["标签", text]))
+
+    def meta(element: ElementTree.Element) -> None:
+        name = attr(element, "name") or attr(element, "http-equiv")
+        if not name:
+            raise Bad
+        add(" ".join(["元信息", name, required(element, "content")]))
+
+    def expansion(
+        element: ElementTree.Element, depth: int, allow_example: bool = False
+    ) -> int:
+        """规则/项内展开逐行，回展开件数。
+
+        文字、item、one-of、ruleref、token
+        算展开；tag/example 只出文字不算，
+        只有标签或例句的规则/项整份拒绝。
+        """
+        count = 0
+        text = " ".join((element.text or "").split())
+        if text:
+            count += 1
+            add(text)
+        for child in element:
+            tick(depth)
+            if not is_gr(child):
+                foreign(child)
+                add_text(child.tail)
+                continue
+            tag = _local_tag(child.tag).lower()
+            if tag == "item":
+                count += 1
+                item(child, depth + 1)
+            elif tag == "one-of":
+                count += 1
+                one_of(child, depth + 1)
+            elif tag == "ruleref":
+                count += 1
+                ruleref(child)
+            elif tag == "token":
+                count += 1
+                word(child)
+            elif tag == "tag":
+                tag_line(child)
+            elif tag == "example" and allow_example:
+                example(child)
+            else:
+                raise Bad
+            tail = " ".join((child.tail or "").split())
+            if tail:
+                count += 1
+                add(tail)
+        return count
+
+    def word(element: ElementTree.Element) -> None:
+        text = " ".join("".join(element.itertext()).split())
+        if not text:
+            raise Bad
+        parts = ["词", text]
+        if attr(element, "lang"):
+            parts.append(attr(element, "lang"))
+        add(" ".join(parts))
+
+    def example(element: ElementTree.Element) -> None:
+        text = " ".join("".join(element.itertext()).split())
+        if not text:
+            raise Bad
+        add(" ".join(["例", text]))
+
+    def ruleref(element: ElementTree.Element) -> None:
+        if len(element):
+            raise Bad
+        if attr(element, "uri"):
+            parts = ["引用规则", src_name(attr(element, "uri"))]
+        elif attr(element, "special"):
+            special = attr(element, "special")
+            if special not in _GRXML_SPECIALS:
+                raise Bad
+            parts = ["引用规则", special]
+        else:
+            raise Bad
+        if attr(element, "type"):
+            parts.append(attr(element, "type"))
+        add(" ".join(parts))
+
+    def repeat_of(element: ElementTree.Element) -> str:
+        value = attr(element, "repeat")
+        if not value:
+            return ""
+        pieces = value.split("-")
+        if len(pieces) > 2 or not any(pieces):
+            raise Bad
+        if any(piece and not piece.isdigit() for piece in pieces):
+            raise Bad
+        return value
+
+    def probability(element: ElementTree.Element, name: str) -> str:
+        value = attr(element, name)
+        if not value:
+            return ""
+        try:
+            float(value)
+        except ValueError:
+            raise Bad from None
+        return value
+
+    def item(element: ElementTree.Element, depth: int) -> None:
+        parts = ["项"]
+        if repeat_of(element):
+            parts.extend(["重复", repeat_of(element)])
+        if probability(element, "repeat-prob"):
+            parts.extend(["重复概率", probability(element, "repeat-prob")])
+        if probability(element, "weight"):
+            parts.extend(["权重", probability(element, "weight")])
+        add(" ".join(parts))
+        if not expansion(element, depth + 1):
+            raise Bad
+
+    def one_of(element: ElementTree.Element, depth: int) -> None:
+        add("择一")
+        if " ".join((element.text or "").split()):
+            raise Bad
+        seen = 0
+        for child in element:
+            tick(depth)
+            if not is_gr(child):
+                foreign(child)
+                add_text(child.tail)
+                continue
+            if _local_tag(child.tag).lower() != "item":
+                raise Bad
+            seen += 1
+            item(child, depth + 1)
+            add_text(child.tail)
+        if not seen:
+            raise Bad
+
+    def rule(element: ElementTree.Element, depth: int) -> None:
+        state["rules"] += 1
+        rule_id = token(element, "id")
+        if rule_id in rule_ids:
+            raise Bad
+        rule_ids.add(rule_id)
+        parts = ["规则", rule_id]
+        if attr(element, "scope"):
+            if attr(element, "scope") not in ("public", "private"):
+                raise Bad
+            parts.append(attr(element, "scope"))
+        add(" ".join(parts))
+        if not expansion(element, depth + 1, allow_example=True):
+            raise Bad
+
+    try:
+        version = token(root, "version")
+        parts = ["语音语法", "版本", version]
+        if attr(root, "mode"):
+            if attr(root, "mode") not in ("voice", "dtmf"):
+                raise Bad
+            parts.extend(["模式", attr(root, "mode")])
+        root_rule = attr(root, "root")
+        if root_rule:
+            if any(ch.isspace() for ch in root_rule):
+                raise Bad
+            parts.extend(["根规则", root_rule])
+        if attr(root, "lang"):
+            parts.extend(["语言", attr(root, "lang")])
+        if attr(root, "tag-format"):
+            parts.extend(["标签格式", attr(root, "tag-format")])
+        if attr(root, "base"):
+            parts.extend(["基址", src_name(attr(root, "base"))])
+        add(" ".join(parts))
+        add_text(root.text)
+        for child in root:
+            tick(1)
+            if not is_gr(child):
+                foreign(child)
+                add_text(child.tail)
+                continue
+            tag = _local_tag(child.tag).lower()
+            if tag == "rule":
+                rule(child, 2)
+            elif tag == "lexicon":
+                lexicon = ["词典", src_name(required(child, "uri"))]
+                if attr(child, "type"):
+                    lexicon.append(attr(child, "type"))
+                add(" ".join(lexicon))
+            elif tag == "meta":
+                meta(child)
+            elif tag == "metadata":
+                foreign(child)
+            elif tag == "tag":
+                tag_line(child)
+            else:
+                raise Bad
+            add_text(child.tail)
+        if root_rule and root_rule not in rule_ids:
+            raise Bad
+    except Bad:
+        return []
+    if not state["rules"] or len(lines) < 2:
+        return []
+    return lines
+
+
+def _expand_grxml(document: Path) -> list[tuple[str, str]]:
+    """展开 SRGS 语法 → [(text, URL)]。
+
+    与 VoiceXML 同缓存口径（ADR-1011）：
+    规则与择一抽成单个纯文本 .txt 进
+    typetype-import-grxml 缓存；坏文件/没
+    有可抽文字回 []，调用方按空包承接。只
+    读本地文件。行/字数封顶同 VoiceXML。
+    """
+    if not document.name.lower().endswith(GRXML_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-grxml")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "GRXML", _grxml_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -49859,6 +50222,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_vxml(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(GRXML_SUFFIXES):
+            # ADR-1011：SRGS 语法
+            # 规则与择一抽成单个文
+            # 本进文本组（占原文件
+            # 在队列中的位置）；不
+            # 存在的无从展开、不按
+            # 后缀照收（同 VoiceXML）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_grxml(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
