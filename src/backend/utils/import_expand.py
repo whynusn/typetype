@@ -1708,6 +1708,19 @@ AVRO_SUFFIXES = (".avsc", ".avpr")
 # 扩展名 .xsd，.xml 仍是
 # 通用 XML 口径不在此列。
 XSD_SUFFIXES = (".xsd",)
+# RELAX NG 后缀（ADR-999）：
+# .rng 是 RELAX NG 的 XML
+# 形模式（grammar/start/
+# define/element 与
+# a:documentation 说明）。
+# 判定一律 name.lower()
+# .endswith；XML 损坏、根
+# 不是 grammar、没有命名
+# 定义、没有可抽文字整份
+# 拒绝。只认专用扩展名
+# .rng，紧凑形 .rnc 不在
+# 此列。
+RNG_SUFFIXES = (".rng",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2598,6 +2611,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 展开，抽出的正文占
                 # 原文件位置。
                 for member_kind, member_url in _expand_xsd(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(RNG_SUFFIXES):
+                # ADR-999：夹内
+                # RELAX NG 同顶层口
+                # 径展开，抽出的正文
+                # 占原文件位置。
+                for member_kind, member_url in _expand_rng(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -42060,6 +42081,251 @@ def _expand_xsd(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "XML Schema", _xsd_lines(document))
 
 
+_MAX_RNG_LINES = 100_000
+_MAX_RNG_TEXT_CHARS = 16_000_000
+_RNG_COMBINERS = {
+    "group": "组",
+    "interleave": "交错",
+    "choice": "选择",
+    "optional": "可选",
+    "zeroormore": "零或多",
+    "oneormore": "一或多",
+    "mixed": "混合",
+    "list": "列表",
+}
+_RNG_LEAVES = {"text": "文本", "empty": "空", "notallowed": "不允许"}
+
+
+def _rng_lines(document: Path) -> list[str]:
+    """一份 RELAX NG 模式 → 定义与元素行（坏文件回空）。
+
+    .rng 是 RELAX NG 的 XML 形模式（根 grammar，
+    start/define 命名定义，element/attribute 名
+    类，group/interleave/choice 等组合器，
+    a:documentation 是人写的说明）。抽取口径：
+    documentation 正文逐行出，默认命名空间作段
+    头，定义/开始逐行出，元素/属性逐行出「元素
+    名」（任意名/命名空间名类与除外随行，属性默
+    认值附注），组合器与文本/空/不允许逐行出，
+    数据类型与参数、固定值、引用/父引用/外部引
+    用逐行出，包含只出文件名不联网拉取、覆盖定
+    义随其后展开。XML 走 _parse_outline_xml 有
+    界单点（ENTITY 声明拒绝、GBK 编码声明回
+    落）；文件封顶 64MiB，行/字数封顶同 XML
+    Schema。XML 损坏、根不是 grammar、定义缺
+    名、没有命名定义、没有可抽文字整份拒绝。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None or _local_tag(root.tag).lower() != "grammar":
+        return []
+
+    class Bad(Exception):
+        pass
+
+    lines: list[str] = []
+    state = {"total": 0, "definitions": 0, "nodes": 0}
+
+    def add(line: str) -> None:
+        line = " ".join(line.split())
+        if not line:
+            return
+        if len(lines) >= _MAX_RNG_LINES:
+            return
+        if state["total"] + len(line) > _MAX_RNG_TEXT_CHARS:
+            return
+        state["total"] += len(line)
+        lines.append(line)
+
+    def tick(depth: int) -> None:
+        state["nodes"] += 1
+        if depth > 100 or state["nodes"] > 1_000_000:
+            raise Bad
+
+    def attr(element: ElementTree.Element, name: str) -> str:
+        return _xmi_attr(element, name).strip()
+
+    def name_of(element: ElementTree.Element) -> str:
+        value = attr(element, "name")
+        if not value or any(ch.isspace() for ch in value):
+            raise Bad
+        return value.rsplit(":", 1)[-1]
+
+    def docs(element: ElementTree.Element) -> None:
+        for child in element:
+            if _local_tag(child.tag).lower() == "documentation":
+                for raw in "".join(child.itertext()).splitlines():
+                    add(raw)
+
+    def combine_note(element: ElementTree.Element) -> list[str]:
+        combine = attr(element, "combine")
+        if not combine:
+            return []
+        if combine not in ("choice", "interleave"):
+            raise Bad
+        return ["合并", "选择" if combine == "choice" else "交错"]
+
+    def name_class(element: ElementTree.Element, depth: int) -> str:
+        """element/attribute 的名类 → 行内说法；除外随行展开。"""
+        named = attr(element, "name")
+        classes = [
+            child
+            for child in element
+            if _local_tag(child.tag).lower() in ("name", "nsname", "anyname")
+        ]
+        if named:
+            if classes or any(ch.isspace() for ch in named):
+                raise Bad
+            return named.rsplit(":", 1)[-1]
+        if len(classes) != 1:
+            raise Bad
+        return emit_name_class(classes[0], depth)
+
+    def emit_name_class(element: ElementTree.Element, depth: int) -> str:
+        tick(depth)
+        tag = _local_tag(element.tag).lower()
+        if tag == "name":
+            text = "".join(element.itertext()).strip()
+            if not text or any(ch.isspace() for ch in text):
+                raise Bad
+            return text.rsplit(":", 1)[-1]
+        word = "任意名" if tag == "anyname" else "命名空间名"
+        parts = [word]
+        if tag == "nsname" and attr(element, "ns"):
+            parts.append(attr(element, "ns"))
+        for child in element:
+            if _local_tag(child.tag).lower() != "except":
+                raise Bad
+            parts.append("除外")
+            for sub in child:
+                parts.append(emit_name_class(sub, depth + 1))
+        return " ".join(parts)
+
+    def children(element: ElementTree.Element, depth: int) -> None:
+        for child in element:
+            tag = _local_tag(child.tag).lower()
+            if tag in ("documentation", "name", "nsname", "anyname"):
+                continue
+            emit(child, depth)
+
+    def emit(element: ElementTree.Element, depth: int) -> None:
+        tick(depth)
+        tag = _local_tag(element.tag).lower()
+        docs(element)
+        if tag == "start":
+            add(" ".join(["开始", *combine_note(element)]))
+            state["definitions"] += 1
+            children(element, depth + 1)
+        elif tag == "define":
+            add(" ".join(["定义", name_of(element), *combine_note(element)]))
+            state["definitions"] += 1
+            children(element, depth + 1)
+        elif tag == "div":
+            children(element, depth + 1)
+        elif tag == "include":
+            href = attr(element, "href")
+            if not href:
+                raise Bad
+            add(" ".join(["包含", Path(href).name or href]))
+            children(element, depth + 1)
+        elif tag in ("element", "attribute"):
+            word = "元素" if tag == "element" else "属性"
+            parts = [word, name_class(element, depth + 1)]
+            if attr(element, "ns"):
+                parts.extend(["命名空间", attr(element, "ns")])
+            if attr(element, "defaultValue"):
+                parts.extend(["默认", attr(element, "defaultValue")])
+            add(" ".join(parts))
+            state["definitions"] += 1
+            children(element, depth + 1)
+        elif tag in _RNG_COMBINERS:
+            add(_RNG_COMBINERS[tag])
+            children(element, depth + 1)
+        elif tag in _RNG_LEAVES:
+            add(_RNG_LEAVES[tag])
+        elif tag == "data":
+            type_name = attr(element, "type")
+            if not type_name or any(ch.isspace() for ch in type_name):
+                raise Bad
+            add(" ".join(["数据", type_name.rsplit(":", 1)[-1]]))
+            for child in element:
+                child_tag = _local_tag(child.tag).lower()
+                if child_tag == "documentation":
+                    continue
+                if child_tag == "param":
+                    value = "".join(child.itertext()).strip()
+                    if not value:
+                        raise Bad
+                    add(" ".join(["参数", name_of(child), value]))
+                elif child_tag == "except":
+                    add("除外")
+                    children(child, depth + 1)
+                else:
+                    raise Bad
+        elif tag == "value":
+            value = "".join(element.itertext()).strip()
+            if not value:
+                raise Bad
+            parts = ["值", value]
+            if attr(element, "type"):
+                parts.append(attr(element, "type").rsplit(":", 1)[-1])
+            add(" ".join(parts))
+        elif tag == "ref":
+            add(" ".join(["引用", name_of(element)]))
+        elif tag == "parentref":
+            add(" ".join(["父引用", name_of(element)]))
+        elif tag == "externalref":
+            href = attr(element, "href")
+            if not href:
+                raise Bad
+            add(" ".join(["外部引用", Path(href).name or href]))
+        elif tag == "documentation":
+            pass
+        else:
+            raise Bad
+
+    try:
+        docs(root)
+        namespace = attr(root, "ns")
+        if namespace:
+            add(" ".join(["命名空间", namespace]))
+        for child in root:
+            if _local_tag(child.tag).lower() == "documentation":
+                continue
+            emit(child, 1)
+    except Bad:
+        return []
+    if not state["definitions"] or not lines:
+        return []
+    return lines
+
+
+def _expand_rng(document: Path) -> list[tuple[str, str]]:
+    """展开 RELAX NG → [(text, URL)]。
+
+    与 XML Schema 同缓存口
+    径（ADR-999）：定义与元
+    素抽成单个纯文本 .txt 进
+    typetype-import-rng 缓
+    存；坏文件/没有可抽文字
+    回 []，调用方按空包承
+    接。只读本地文件。行/字
+    数封顶同 XML Schema。
+    """
+    if not document.name.lower().endswith(RNG_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-rng")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "RELAX NG", _rng_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -43332,6 +43598,19 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_xsd(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(RNG_SUFFIXES):
+            # ADR-999：RELAX NG
+            # 定义与元素抽成单个
+            # 文本进文本组（占原
+            # 文件在队列中的位
+            # 置）；不存在的无从
+            # 展开、不按后缀照收
+            # （同 XML Schema）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_rng(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
