@@ -1014,6 +1014,7 @@
 | 995 | [FlatBuffers .fbs 导入](./995-fbs-import.md) | 2026-12-25 | accepted |
 | 996 | [Avro .avsc/.avpr 导入](./996-avro-import.md) | 2026-12-25 | accepted |
 | 997 | [隔离修剪永不删最新一份](./997-quarantine-prune-keeps-newest.md) | 2026-12-25 | accepted |
+| 998 | [XML Schema .xsd 导入](./998-xsd-import.md) | 2026-12-25 | accepted |
 
 ---
 

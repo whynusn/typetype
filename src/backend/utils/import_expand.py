@@ -1695,6 +1695,19 @@ FBS_SUFFIXES = (".fbs",)
 # .avsc/.avpr，.json 仍是快
 # 照口径不在此列。
 AVRO_SUFFIXES = (".avsc", ".avpr")
+# XML Schema 后缀（ADR-998）：
+# .xsd 是 W3C XML Schema
+# 模式定义形（element/
+# complexType/simpleType/
+# attribute 与 annotation
+# 文档）。判定一律
+# name.lower().endswith；
+# XML 损坏、根不是 schema、
+# 没有命名定义、没有可抽
+# 文字整份拒绝。只认专用
+# 扩展名 .xsd，.xml 仍是
+# 通用 XML 口径不在此列。
+XSD_SUFFIXES = (".xsd",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2577,6 +2590,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 出的正文占原文件位
                 # 置。
                 for member_kind, member_url in _expand_avro(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(XSD_SUFFIXES):
+                # ADR-998：夹内 XML
+                # Schema 同顶层口径
+                # 展开，抽出的正文占
+                # 原文件位置。
+                for member_kind, member_url in _expand_xsd(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -41706,6 +41727,339 @@ def _expand_avro(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Avro", _avro_lines(document))
 
 
+_MAX_XSD_LINES = 100_000
+_MAX_XSD_TEXT_CHARS = 16_000_000
+_XSD_FACETS = {
+    "enumeration": "枚举值",
+    "pattern": "模式",
+    "length": "长度",
+    "minlength": "最短",
+    "maxlength": "最长",
+    "mininclusive": "最小",
+    "maxinclusive": "最大",
+    "minexclusive": "大于",
+    "maxexclusive": "小于",
+    "totaldigits": "总位数",
+    "fractiondigits": "小数位",
+    "whitespace": "空白",
+    "explicittimezone": "时区",
+}
+_XSD_COMPOSITORS = {"sequence": "序列", "choice": "选择", "all": "全部"}
+
+
+def _xsd_lines(document: Path) -> list[str]:
+    """一份 XML Schema 文档 → 元素与类型行（坏文件回空）。
+
+    .xsd 是 W3C XML Schema 模式定义形（根 schema，
+    element/complexType/simpleType/attribute/
+    group/attributeGroup 命名定义，annotation/
+    documentation 是人写的说明）。抽取口径：
+    documentation 正文逐行出，目标命名空间作段头，
+    元素/属性逐行出「元素 名 类型」（引用/默认/
+    固定/出现次数/可空/抽象/必填附注，匿名嵌套类
+    型随其后展开），复杂/简单类型作段头（抽象/混
+    合附注），序列/选择/全部组合器逐行出，限制的
+    基类型与约束面（枚举值/模式/长度/范围）逐行
+    出，导入/包含只出命名空间与文件名不联网拉取，
+    键/唯一/键引用出选择器与字段路径。XML 走
+    _parse_outline_xml 有界单点（ENTITY 声明拒绝、
+    GBK 编码声明回落）；文件封顶 64MiB，行/字数封
+    顶同 Avro。XML 损坏、根不是 schema、定义缺
+    名、没有命名定义、没有可抽文字整份拒绝。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None or _local_tag(root.tag).lower() != "schema":
+        return []
+
+    class Bad(Exception):
+        pass
+
+    lines: list[str] = []
+    state = {"total": 0, "definitions": 0, "nodes": 0}
+
+    def add(line: str) -> None:
+        line = " ".join(line.split())
+        if not line:
+            return
+        if len(lines) >= _MAX_XSD_LINES:
+            return
+        if state["total"] + len(line) > _MAX_XSD_TEXT_CHARS:
+            return
+        state["total"] += len(line)
+        lines.append(line)
+
+    def tick(depth: int) -> None:
+        state["nodes"] += 1
+        if depth > 100 or state["nodes"] > 1_000_000:
+            raise Bad
+
+    def attr(element: ElementTree.Element, name: str) -> str:
+        return _xmi_attr(element, name).strip()
+
+    def qname(value: str) -> str:
+        value = value.strip()
+        if not value or any(ch.isspace() for ch in value):
+            raise Bad
+        return value.rsplit(":", 1)[-1]
+
+    def name_of(element: ElementTree.Element) -> str:
+        value = attr(element, "name")
+        if not value or any(ch.isspace() for ch in value):
+            raise Bad
+        return value
+
+    def docs(element: ElementTree.Element) -> None:
+        for child in element:
+            if _local_tag(child.tag).lower() != "annotation":
+                continue
+            for sub in child:
+                if _local_tag(sub.tag).lower() == "documentation":
+                    for raw in "".join(sub.itertext()).splitlines():
+                        add(raw)
+
+    def occurs_notes(element: ElementTree.Element) -> list[str]:
+        low = attr(element, "minOccurs") or "1"
+        high = attr(element, "maxOccurs") or "1"
+        if low == "1" and high == "1":
+            return []
+        return [f"出现 {low}..{high}"]
+
+    def value_notes(element: ElementTree.Element) -> list[str]:
+        notes = []
+        if attr(element, "default"):
+            notes.append("默认 " + attr(element, "default"))
+        if attr(element, "fixed"):
+            notes.append("固定 " + attr(element, "fixed"))
+        return notes
+
+    def children(element: ElementTree.Element, depth: int) -> None:
+        for child in element:
+            if _local_tag(child.tag).lower() == "annotation":
+                continue
+            emit(child, depth)
+
+    def emit(element: ElementTree.Element, depth: int) -> None:
+        tick(depth)
+        tag = _local_tag(element.tag).lower()
+        docs(element)
+        if tag == "element":
+            ref = attr(element, "ref")
+            if ref:
+                parts = ["元素", qname(ref), "引用"]
+            else:
+                parts = ["元素", name_of(element)]
+                if attr(element, "type"):
+                    parts.append(qname(attr(element, "type")))
+                if attr(element, "substitutionGroup"):
+                    parts.extend(["替代组", qname(attr(element, "substitutionGroup"))])
+            if attr(element, "nillable") in ("true", "1"):
+                parts.append("可空")
+            if attr(element, "abstract") in ("true", "1"):
+                parts.append("抽象")
+            parts.extend(value_notes(element))
+            parts.extend(occurs_notes(element))
+            add(" ".join(parts))
+            state["definitions"] += 1
+            children(element, depth + 1)
+        elif tag == "attribute":
+            ref = attr(element, "ref")
+            if ref:
+                parts = ["属性", qname(ref), "引用"]
+            else:
+                parts = ["属性", name_of(element)]
+                if attr(element, "type"):
+                    parts.append(qname(attr(element, "type")))
+            use = attr(element, "use")
+            if use == "required":
+                parts.append("必填")
+            elif use == "prohibited":
+                parts.append("禁用")
+            elif use and use != "optional":
+                raise Bad
+            parts.extend(value_notes(element))
+            add(" ".join(parts))
+            state["definitions"] += 1
+            children(element, depth + 1)
+        elif tag == "complextype":
+            named = attr(element, "name")
+            if depth <= 1 and not named:
+                raise Bad
+            parts = ["复杂类型", name_of(element) if named else "匿名"]
+            if attr(element, "abstract") in ("true", "1"):
+                parts.append("抽象")
+            if attr(element, "mixed") in ("true", "1"):
+                parts.append("混合")
+            if attr(element, "final"):
+                parts.extend(["终结", attr(element, "final")])
+            add(" ".join(parts))
+            state["definitions"] += 1
+            children(element, depth + 1)
+        elif tag == "simpletype":
+            named = attr(element, "name")
+            if depth <= 1 and not named:
+                raise Bad
+            add(" ".join(["简单类型", name_of(element) if named else "匿名"]))
+            state["definitions"] += 1
+            children(element, depth + 1)
+        elif tag in _XSD_COMPOSITORS:
+            parts = [_XSD_COMPOSITORS[tag]]
+            parts.extend(occurs_notes(element))
+            add(" ".join(parts))
+            children(element, depth + 1)
+        elif tag == "group":
+            ref = attr(element, "ref")
+            if ref:
+                parts = ["模型组", qname(ref), "引用"]
+                parts.extend(occurs_notes(element))
+                add(" ".join(parts))
+            else:
+                add(" ".join(["模型组", name_of(element)]))
+                state["definitions"] += 1
+                children(element, depth + 1)
+        elif tag == "attributegroup":
+            ref = attr(element, "ref")
+            if ref:
+                add(" ".join(["属性组", qname(ref), "引用"]))
+            else:
+                add(" ".join(["属性组", name_of(element)]))
+                state["definitions"] += 1
+                children(element, depth + 1)
+        elif tag == "any":
+            parts = ["任意元素"]
+            if attr(element, "namespace"):
+                parts.append(attr(element, "namespace"))
+            parts.extend(occurs_notes(element))
+            add(" ".join(parts))
+        elif tag == "anyattribute":
+            parts = ["任意属性"]
+            if attr(element, "namespace"):
+                parts.append(attr(element, "namespace"))
+            add(" ".join(parts))
+        elif tag in ("complexcontent", "simplecontent", "opencontent"):
+            children(element, depth + 1)
+        elif tag == "extension":
+            parts = ["扩展"]
+            if attr(element, "base"):
+                parts.append(qname(attr(element, "base")))
+            add(" ".join(parts))
+            children(element, depth + 1)
+        elif tag == "restriction":
+            parts = ["限制"]
+            if attr(element, "base"):
+                parts.append(qname(attr(element, "base")))
+            add(" ".join(parts))
+            children(element, depth + 1)
+        elif tag == "list":
+            parts = ["列表"]
+            if attr(element, "itemType"):
+                parts.append(qname(attr(element, "itemType")))
+            add(" ".join(parts))
+            children(element, depth + 1)
+        elif tag == "union":
+            parts = ["联合"]
+            members = attr(element, "memberTypes")
+            if members:
+                parts.extend(qname(item) for item in members.split())
+            add(" ".join(parts))
+            children(element, depth + 1)
+        elif tag in _XSD_FACETS:
+            value = attr(element, "value")
+            if not value:
+                raise Bad
+            parts = [_XSD_FACETS[tag], value]
+            if attr(element, "fixed") in ("true", "1"):
+                parts.append("固定")
+            add(" ".join(parts))
+        elif tag == "import":
+            target = (
+                attr(element, "namespace") or Path(attr(element, "schemaLocation")).name
+            )
+            if target:
+                add(" ".join(["导入", target]))
+        elif tag in ("include", "redefine", "override"):
+            word = {"include": "包含", "redefine": "重定义", "override": "覆盖"}[tag]
+            location = Path(attr(element, "schemaLocation")).name
+            add(" ".join([word, location]) if location else word)
+            children(element, depth + 1)
+        elif tag == "notation":
+            parts = ["记号", name_of(element)]
+            if attr(element, "public"):
+                parts.append(attr(element, "public"))
+            add(" ".join(parts))
+            state["definitions"] += 1
+        elif tag in ("key", "unique", "keyref"):
+            word = {"key": "键", "unique": "唯一", "keyref": "键引用"}[tag]
+            parts = [word, name_of(element)]
+            if attr(element, "refer"):
+                parts.extend(["引用", qname(attr(element, "refer"))])
+            add(" ".join(parts))
+            state["definitions"] += 1
+            children(element, depth + 1)
+        elif tag == "selector":
+            if attr(element, "xpath"):
+                add(" ".join(["选择器", attr(element, "xpath")]))
+        elif tag == "field":
+            if attr(element, "xpath"):
+                add(" ".join(["字段", attr(element, "xpath")]))
+        elif tag == "assert":
+            if attr(element, "test"):
+                add(" ".join(["断言", attr(element, "test")]))
+        elif tag == "alternative":
+            parts = ["备选"]
+            if attr(element, "type"):
+                parts.append(qname(attr(element, "type")))
+            if attr(element, "test"):
+                parts.append(attr(element, "test"))
+            add(" ".join(parts))
+            children(element, depth + 1)
+        elif tag == "annotation":
+            pass
+        else:
+            raise Bad
+
+    try:
+        docs(root)
+        namespace = attr(root, "targetNamespace")
+        if namespace:
+            add(" ".join(["模式", namespace]))
+        for child in root:
+            if _local_tag(child.tag).lower() == "annotation":
+                continue
+            emit(child, 1)
+    except Bad:
+        return []
+    if not state["definitions"] or not lines:
+        return []
+    return lines
+
+
+def _expand_xsd(document: Path) -> list[tuple[str, str]]:
+    """展开 XML Schema → [(text, URL)]。
+
+    与 Avro 同缓存口径
+    （ADR-998）：元素与类型
+    抽成单个纯文本 .txt 进
+    typetype-import-xsd 缓
+    存；坏文件/没有可抽文字
+    回 []，调用方按空包承
+    接。只读本地文件。行/字
+    数封顶同 Avro。
+    """
+    if not document.name.lower().endswith(XSD_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-xsd")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "XML Schema", _xsd_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -42965,6 +43319,19 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_avro(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(XSD_SUFFIXES):
+            # ADR-998：XML Schema
+            # 元素与类型抽成单个
+            # 文本进文本组（占原
+            # 文件在队列中的位
+            # 置）；不存在的无从
+            # 展开、不按后缀照收
+            # （同 Avro）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_xsd(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
