@@ -4,6 +4,7 @@
 销毁整份可修复的历史/配置/进度；SQLite 损坏则启动即崩。
 """
 
+import os
 import sqlite3
 from pathlib import Path
 
@@ -59,6 +60,30 @@ def test_quarantine_prunes_to_kept_limit(tmp_path):
         p.read_text(encoding="utf-8") == f"corrupt-{MAX_QUARANTINE_KEPT + 1}"
         for p in kept
     )
+
+
+def test_quarantine_prune_keeps_newest_when_mtimes_tie(tmp_path, monkeypatch):
+    # ADR-997：Windows 时钟粒度粗，快速连续隔离的多份 mtime
+    # 相同、修剪只能按文件名决胜；被修剪腾出的无后缀名被最新
+    # 一份复用后，最新一份顶着排序最靠前的名字被先删，返回
+    # 路径随即不存在（PR #55 Windows CI 实测）。把每份 mtime
+    # 钉成同一时刻确定性复现：最新一份必须在位。
+    real_utime = os.utime
+    fixed_ns = 1_700_000_000_000_000_000
+    monkeypatch.setattr(
+        "src.backend.utils.quarantine.os.utime",
+        lambda p, *a, **k: real_utime(p, ns=(fixed_ns, fixed_ns)),
+    )
+    target = tmp_path / "data.json"
+    dest = None
+    for i in range(MAX_QUARANTINE_KEPT + 2):
+        target.write_text(f"corrupt-{i}", encoding="utf-8")
+        dest = quarantine_corrupt_file(target)
+        assert dest is not None and dest.exists()
+    kept = _quarantined(tmp_path, "data.json")
+    assert len(kept) == MAX_QUARANTINE_KEPT
+    assert dest is not None
+    assert dest.read_text(encoding="utf-8") == f"corrupt-{MAX_QUARANTINE_KEPT + 1}"
 
 
 def test_history_corrupt_quarantined_before_overwrite(tmp_path):

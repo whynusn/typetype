@@ -66,9 +66,10 @@ def quarantine_corrupt_file(path: str | Path) -> Path | None:
     except OSError:
         return None
     try:
-        # 隔离时刻即 mtime：修剪按 mtime 判新旧。不能按文件名——
-        # 同秒重名序号在旧副本被修剪后会被复用，最新一份反而
-        # 顶着最旧的名字被先删（探针实测）。
+        # 隔离时刻即 mtime：其余副本修剪按 mtime 判新旧。不能
+        # 按文件名——同秒重名序号在旧副本被修剪后会被复用，
+        # 最新一份反而顶着最旧的名字被先删（探针实测）；mtime
+        # 同刻时同理，最新一份由修剪的 keep 参数保底（ADR-997）。
         os.utime(dest)
     except OSError:
         pass
@@ -79,18 +80,27 @@ def quarantine_corrupt_file(path: str | Path) -> Path | None:
             os.chmod(dest, 0o600)
         except OSError:
             pass
-    _prune_old_quarantines(target)
+    _prune_old_quarantines(target, keep=dest)
     return dest
 
 
-def _prune_old_quarantines(target: Path) -> None:
-    """同名隔离副本只留最新 MAX_QUARANTINE_KEPT 份。"""
+def _prune_old_quarantines(target: Path, keep: Path) -> None:
+    """同名隔离副本只留最新 MAX_QUARANTINE_KEPT 份。
+
+    ADR-997：刚隔离的 ``keep`` 按构造即最新一份，永不参与
+    修剪候选——只按 mtime 判新旧在 Windows 上会翻车：时钟
+    粒度粗，快速连续隔离的多份 mtime 相同、只能按文件名
+    决胜，而被修剪腾出的无后缀名会被最新一份复用，最新
+    一份顶着排序最靠前的名字被先删（PR #55 Windows CI
+    实测，返回路径随即不存在）。其余副本按 mtime 留
+    MAX_QUARANTINE_KEPT - 1 份。
+    """
     prefix = f"{target.name}.corrupt-"
     try:
         siblings = [
             p
             for p in target.parent.iterdir()
-            if p.name.startswith(prefix) and p.is_file()
+            if p.name.startswith(prefix) and p.is_file() and p != keep
         ]
     except OSError:
         return
@@ -102,7 +112,8 @@ def _prune_old_quarantines(target: Path) -> None:
             return (0, p.name)
 
     siblings.sort(key=_age)
-    for stale in siblings[:-MAX_QUARANTINE_KEPT]:
+    excess = len(siblings) - (MAX_QUARANTINE_KEPT - 1)
+    for stale in siblings[:excess] if excess > 0 else []:
         try:
             stale.unlink()
         except OSError:

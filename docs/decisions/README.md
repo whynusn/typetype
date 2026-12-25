@@ -1,4 +1,4 @@
-<!-- 状态: active | 最后验证: 2026-12-24 -->
+<!-- 状态: active | 最后验证: 2026-12-25 -->
 # 架构决策记录
 
 > 记录重要的架构决策及其上下文。每个 ADR 包含：背景、选项、决策、影响。
@@ -1013,6 +1013,7 @@
 | 994 | [Cap'n Proto .capnp 导入](./994-capnp-import.md) | 2026-12-25 | accepted |
 | 995 | [FlatBuffers .fbs 导入](./995-fbs-import.md) | 2026-12-25 | accepted |
 | 996 | [Avro .avsc/.avpr 导入](./996-avro-import.md) | 2026-12-25 | accepted |
+| 997 | [隔离修剪永不删最新一份](./997-quarantine-prune-keeps-newest.md) | 2026-12-25 | accepted |
 
 ---
 
