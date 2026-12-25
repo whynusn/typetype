@@ -1017,6 +1017,7 @@
 | 998 | [XML Schema .xsd 导入](./998-xsd-import.md) | 2026-12-25 | accepted |
 | 999 | [RELAX NG .rng 导入](./999-rng-import.md) | 2026-12-25 | accepted |
 | 1000 | [Schematron .sch 导入](./1000-sch-import.md) | 2026-12-25 | accepted |
+| 1001 | [DTD .dtd 导入](./1001-dtd-import.md) | 2026-12-25 | accepted |
 
 ---
 

@@ -1732,6 +1732,17 @@ RNG_SUFFIXES = (".rng",)
 # 没有可抽文字整份拒绝。
 # 只认专用扩展名 .sch。
 SCH_SUFFIXES = (".sch",)
+# DTD 后缀（ADR-1001）：
+# .dtd 是 XML 文档类型定
+# 义外部子集（ELEMENT/
+# ATTLIST/ENTITY/
+# NOTATION 声明）。判定
+# 一律 name.lower()
+# .endswith；声明损坏、
+# 未知声明、没有声明、没
+# 有可抽文字整份拒绝。只
+# 认专用扩展名 .dtd。
+DTD_SUFFIXES = (".dtd",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2638,6 +2649,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 口径展开，抽出的正
                 # 文占原文件位置。
                 for member_kind, member_url in _expand_sch(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(DTD_SUFFIXES):
+                # ADR-1001：夹内 DTD
+                # 同顶层口径展开，抽
+                # 出的正文占原文件位
+                # 置。
+                for member_kind, member_url in _expand_dtd(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -42550,6 +42569,406 @@ def _expand_sch(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Schematron", _sch_lines(document))
 
 
+_MAX_DTD_LINES = 100_000
+_MAX_DTD_TEXT_CHARS = 16_000_000
+_DTD_NAME_START_EXTRA = "_:"
+_DTD_NAME_EXTRA = "_-.:"
+_DTD_ATTR_TYPES = (
+    "CDATA",
+    "ID",
+    "IDREF",
+    "IDREFS",
+    "ENTITY",
+    "ENTITIES",
+    "NMTOKEN",
+    "NMTOKENS",
+)
+
+
+def _dtd_lines(document: Path) -> list[str]:
+    """一份 DTD → 元素与属性行（坏文件回空）。
+
+    .dtd 是 XML 的文档类型定义（外部子集形：
+    ELEMENT 元素内容模型、ATTLIST 属性类型与
+    默认值、ENTITY 实体、NOTATION 记法，
+    注释是人写的说明，条件段 INCLUDE/IGNORE
+    选声明集）。抽取口径：注释正文逐行出，
+    元素逐行出「元素 名 内容模型」，属性逐行
+    出「属性 元素.属性 类型 默认值」，实体/
+    参数实体逐行出值，外部实体与记法只出公
+    共标识与文件名不联网拉取，参数实体引用
+    逐行出，INCLUDE 段内声明照抽、IGNORE 段
+    整段跳过，处理指令跳过。解码走
+    decode_local_text（BOM → utf-8 →
+    gb18030，中文旧文件常见 GBK）；文件封顶
+    64MiB，行/字数封顶同 Schematron。声明
+    损坏、未知声明、裸文本、没有声明、没有
+    可抽文字整份拒绝。
+    """
+    try:
+        text = decode_local_text(read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES))
+    except (OSError, UnicodeDecodeError):
+        return []
+
+    class Bad(Exception):
+        pass
+
+    lines: list[str] = []
+    state = {"total": 0, "decls": 0}
+
+    def add(line: str) -> None:
+        line = " ".join(line.split())
+        if not line:
+            return
+        if len(lines) >= _MAX_DTD_LINES:
+            return
+        if state["total"] + len(line) > _MAX_DTD_TEXT_CHARS:
+            return
+        state["total"] += len(line)
+        lines.append(line)
+
+    def is_name(value: str) -> bool:
+        if not value:
+            return False
+        first = value[0]
+        if not (first.isalpha() or first in _DTD_NAME_START_EXTRA):
+            return False
+        return all(ch.isalnum() or ch in _DTD_NAME_EXTRA for ch in value[1:])
+
+    def tokens(body: str) -> list[str]:
+        """声明体切词：引号串保原样（含引号），括号/竖线单列。"""
+        out: list[str] = []
+        i = 0
+        while i < len(body):
+            ch = body[i]
+            if ch.isspace():
+                i += 1
+            elif ch in "\"'":
+                end = body.find(ch, i + 1)
+                if end < 0:
+                    raise Bad
+                out.append(body[i : end + 1])
+                i = end + 1
+            elif ch in "()|,":
+                out.append(ch)
+                i += 1
+            else:
+                j = i
+                while (
+                    j < len(body) and not body[j].isspace() and body[j] not in "()|,\"'"
+                ):
+                    j += 1
+                out.append(body[i:j])
+                i = j
+        return out
+
+    def unquote(token: str) -> str:
+        if len(token) < 2 or token[0] not in "\"'" or token[-1] != token[0]:
+            raise Bad
+        return token[1:-1]
+
+    def is_quoted(token: str) -> bool:
+        return len(token) >= 2 and token[0] in "\"'" and token[-1] == token[0]
+
+    def base_name(literal: str) -> str:
+        return Path(literal.replace("\\", "/")).name or literal
+
+    def element_decl(body: str) -> None:
+        parts = body.split(None, 1)
+        if len(parts) != 2 or not is_name(parts[0]):
+            raise Bad
+        model = " ".join(parts[1].split())
+        if model in ("EMPTY", "ANY"):
+            add(" ".join(["元素", parts[0], model]))
+            return
+        if model.startswith("%") and model.endswith(";") and is_name(model[1:-1]):
+            add(" ".join(["元素", parts[0], model]))
+            return
+        if not (model.startswith("(") and model.rstrip("?*+").endswith(")")):
+            raise Bad
+        depth = 0
+        for ch in model:
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth < 0:
+                    raise Bad
+        if depth:
+            raise Bad
+        for token in tokens(model):
+            if token in ("(", ")", "|", ",", "?", "*", "+"):
+                continue
+            core = token.rstrip("?*+")
+            if core == "#PCDATA" or is_name(core):
+                continue
+            if core.startswith("%") and core.endswith(";") and is_name(core[1:-1]):
+                continue
+            raise Bad
+        add(" ".join(["元素", parts[0], model]))
+
+    def attlist_decl(body: str) -> None:
+        words = tokens(body)
+        if len(words) < 4 or not is_name(words[0]):
+            raise Bad
+        element = words[0]
+        i = 1
+        while i < len(words):
+            if not is_name(words[i]):
+                raise Bad
+            attr_name = words[i]
+            i += 1
+            if i >= len(words):
+                raise Bad
+            if words[i] == "(":
+                group = []
+                i += 1
+                while i < len(words) and words[i] != ")":
+                    group.append(words[i])
+                    i += 1
+                if i >= len(words) or not group:
+                    raise Bad
+                i += 1
+                values = [g for g in group if g != "|"]
+                if not values or not all(is_name(v) for v in values):
+                    raise Bad
+                if group.count("|") != len(values) - 1:
+                    raise Bad
+                attr_type = "(" + "|".join(values) + ")"
+            elif words[i] == "NOTATION":
+                i += 1
+                if i >= len(words) or words[i] != "(":
+                    raise Bad
+                group = []
+                i += 1
+                while i < len(words) and words[i] != ")":
+                    group.append(words[i])
+                    i += 1
+                if i >= len(words) or not group:
+                    raise Bad
+                i += 1
+                values = [g for g in group if g != "|"]
+                if not values or not all(is_name(v) for v in values):
+                    raise Bad
+                if group.count("|") != len(values) - 1:
+                    raise Bad
+                attr_type = "NOTATION (" + "|".join(values) + ")"
+            elif words[i] in _DTD_ATTR_TYPES:
+                attr_type = words[i]
+                i += 1
+            else:
+                raise Bad
+            if i >= len(words):
+                raise Bad
+            if words[i] in ("#REQUIRED", "#IMPLIED"):
+                default = words[i]
+                i += 1
+            elif words[i] == "#FIXED":
+                if i + 1 >= len(words) or not is_quoted(words[i + 1]):
+                    raise Bad
+                default = "#FIXED " + words[i + 1]
+                i += 2
+            elif is_quoted(words[i]):
+                default = words[i]
+                i += 1
+            else:
+                raise Bad
+            add(" ".join(["属性", f"{element}.{attr_name}", attr_type, default]))
+
+    def external_ref(words: list[str], i: int) -> tuple[list[str], int]:
+        """SYSTEM/PUBLIC 外部标识 → 展示词与新下标。"""
+        if i >= len(words):
+            raise Bad
+        if words[i] == "SYSTEM":
+            if i + 1 >= len(words) or not is_quoted(words[i + 1]):
+                raise Bad
+            shown = ["SYSTEM", base_name(unquote(words[i + 1]))]
+            return shown, i + 2
+        if words[i] == "PUBLIC":
+            if i + 1 >= len(words) or not is_quoted(words[i + 1]):
+                raise Bad
+            shown = ["PUBLIC", unquote(words[i + 1])]
+            i += 2
+            if i < len(words) and is_quoted(words[i]):
+                shown.append(base_name(unquote(words[i])))
+                i += 1
+            return shown, i
+        raise Bad
+
+    def entity_decl(body: str) -> None:
+        words = tokens(body)
+        i = 0
+        parameter = False
+        if words and words[0] == "%":
+            parameter = True
+            i = 1
+        if i >= len(words) or not is_name(words[i]):
+            raise Bad
+        name = words[i]
+        i += 1
+        if i < len(words) and is_quoted(words[i]):
+            if i + 1 != len(words):
+                raise Bad
+            word = "参数实体" if parameter else "实体"
+            value = " ".join(unquote(words[i]).split())
+            add(" ".join([word, name, value] if value else [word, name]))
+            return
+        if parameter:
+            # 参数实体外部形同外部实体口径，只出文件名。
+            shown, i = external_ref(words, i)
+            if i != len(words):
+                raise Bad
+            add(" ".join(["参数实体", name, *shown]))
+            return
+        shown, i = external_ref(words, i)
+        if i < len(words):
+            if words[i] != "NDATA" or i + 2 != len(words):
+                raise Bad
+            if not is_name(words[i + 1]):
+                raise Bad
+            shown.extend(["NDATA", words[i + 1]])
+        add(" ".join(["外部实体", name, *shown]))
+
+    def notation_decl(body: str) -> None:
+        words = tokens(body)
+        if not words or not is_name(words[0]):
+            raise Bad
+        # 记法的 SYSTEM 字面量是标识（如 MIME 类型）不是路径，逐字出；
+        # PUBLIC 的系统标识仍只出文件名。
+        if len(words) == 3 and words[1] == "SYSTEM" and is_quoted(words[2]):
+            shown = ["SYSTEM", " ".join(unquote(words[2]).split())]
+            add(" ".join(["记法", words[0], *shown]))
+            return
+        shown, i = external_ref(words, 1)
+        if i != len(words) or shown[0] != "PUBLIC":
+            raise Bad
+        add(" ".join(["记法", words[0], *shown]))
+
+    def declaration(chunk: str) -> None:
+        parts = chunk.split(None, 1)
+        if len(parts) != 2:
+            raise Bad
+        keyword, body = parts
+        if keyword == "ELEMENT":
+            element_decl(body)
+        elif keyword == "ATTLIST":
+            attlist_decl(body)
+        elif keyword == "ENTITY":
+            entity_decl(body)
+        elif keyword == "NOTATION":
+            notation_decl(body)
+        else:
+            raise Bad
+        state["decls"] += 1
+
+    def scan(source: str, depth: int) -> None:
+        if depth > 20:
+            raise Bad
+        i = 0
+        while i < len(source):
+            if source[i].isspace():
+                i += 1
+                continue
+            if source.startswith("<!--", i):
+                end = source.find("-->", i + 4)
+                if end < 0:
+                    raise Bad
+                for raw in source[i + 4 : end].splitlines():
+                    add(raw)
+                i = end + 3
+                continue
+            if source.startswith("<?", i):
+                end = source.find("?>", i + 2)
+                if end < 0:
+                    raise Bad
+                i = end + 2
+                continue
+            if source.startswith("<![", i):
+                bracket = source.find("[", i + 3)
+                if bracket < 0:
+                    raise Bad
+                keyword = source[i + 3 : bracket].strip()
+                if keyword not in ("INCLUDE", "IGNORE"):
+                    # 条件段关键字也可是参数实体引用，不展开不猜。
+                    raise Bad
+                level = 1
+                j = bracket + 1
+                start = j
+                while j < len(source) and level:
+                    if source.startswith("<![", j):
+                        level += 1
+                        j += 3
+                    elif source.startswith("]]>", j):
+                        level -= 1
+                        if level:
+                            j += 3
+                    else:
+                        j += 1
+                if level:
+                    raise Bad
+                if keyword == "INCLUDE":
+                    scan(source[start:j], depth + 1)
+                i = j + 3
+                continue
+            if source.startswith("<!", i):
+                j = i + 2
+                quote = ""
+                while j < len(source):
+                    ch = source[j]
+                    if quote:
+                        if ch == quote:
+                            quote = ""
+                    elif ch in "\"'":
+                        quote = ch
+                    elif ch == ">":
+                        break
+                    j += 1
+                if j >= len(source) or quote:
+                    raise Bad
+                declaration(source[i + 2 : j].strip())
+                i = j + 1
+                continue
+            if source[i] == "%":
+                end = source.find(";", i + 1)
+                if end < 0 or not is_name(source[i + 1 : end]):
+                    raise Bad
+                add(" ".join(["引用", source[i : end + 1]]))
+                i = end + 1
+                continue
+            raise Bad
+
+    try:
+        scan(text, 0)
+    except Bad:
+        return []
+    if not state["decls"] or not lines:
+        return []
+    return lines
+
+
+def _expand_dtd(document: Path) -> list[tuple[str, str]]:
+    """展开 DTD → [(text, URL)]。
+
+    与 Schematron 同缓存口径
+    （ADR-1001）：元素与属性
+    抽成单个纯文本 .txt 进
+    typetype-import-dtd 缓
+    存；坏文件/没有可抽文字
+    回 []，调用方按空包承
+    接。只读本地文件。行/字
+    数封顶同 Schematron。
+    """
+    if not document.name.lower().endswith(DTD_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-dtd")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "DTD", _dtd_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -43848,6 +44267,19 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_sch(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(DTD_SUFFIXES):
+            # ADR-1001：DTD 元素与
+            # 属性抽成单个文本进
+            # 文本组（占原文件在
+            # 队列中的位置）；不
+            # 存在的无从展开、不
+            # 按后缀照收（同
+            # Schematron）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_dtd(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

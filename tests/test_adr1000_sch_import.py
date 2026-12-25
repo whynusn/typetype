@@ -299,7 +299,7 @@ def test_text_dialog_sch_expands_and_filter_lists_it(tmp_path):
 
     bridge.openTextFileDialog()
 
-    assert "*.rng *.sch *.txt.gz" in (_FakeFileDialog.filters[0])
+    assert "*.rng *.sch *.dtd *.txt.gz" in (_FakeFileDialog.filters[0])
     assert [Path(file_url_to_path(u) or u).name for u in previews] == ["order.txt"]
     assert Bridge._dialog_import_paths([str(path)], "font") == []
 
@@ -327,4 +327,8 @@ def test_adr_index_handles_four_digit_numbers():
         timeout=120,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert "001..1000" in proc.stdout
+    # 上限随 ADR 续号增长，只断言已跨四位数（ADR-1001 起不再钉死）。
+    head = proc.stdout.splitlines()[0]
+    parsed = int(head.split(":", 1)[1].split("(", 1)[0])
+    assert parsed >= 1000
+    assert f"(001..{parsed})" in head
