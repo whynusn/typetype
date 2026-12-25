@@ -1835,6 +1835,17 @@ XQUERY_SUFFIXES = (".xq", ".xquery")
 # 损坏整份拒绝。只认专用扩
 # 展名 .scxml。
 SCXML_SUFFIXES = (".scxml",)
+# VoiceXML 后缀（ADR-1010）：
+# .vxml 是 W3C VoiceXML
+# 语音应用（form/menu 对
+# 话、field/prompt、
+# grammar 与可执行内容）。
+# 判定一律 name.lower().
+# endswith；根不对、缺
+# version、没有对话、语法
+# 损坏整份拒绝。只认专用扩
+# 展名 .vxml。
+VXML_SUFFIXES = (".vxml",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2813,6 +2824,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 出的正文占原文件位
                 # 置。
                 for member_kind, member_url in _expand_scxml(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(VXML_SUFFIXES):
+                # ADR-1010：夹内
+                # VoiceXML 同顶层口径
+                # 展开，抽出的正文占原
+                # 文件位置。
+                for member_kind, member_url in _expand_vxml(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -47561,6 +47580,865 @@ def _expand_scxml(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "SCXML", _scxml_lines(document))
 
 
+_MAX_VXML_LINES = 100_000
+_MAX_VXML_TEXT_CHARS = 16_000_000
+_VXML_NS = "http://www.w3.org/2001/vxml"
+_VXML_HANDLER_WORDS = {
+    "catch": "捕获",
+    "error": "错误处理",
+    "help": "帮助",
+    "noinput": "无输入",
+    "nomatch": "不匹配",
+}
+
+
+def _vxml_lines(document: Path) -> list[str]:
+    """一份 VoiceXML 语音应用 → 对话与提示行（坏回空）。
+
+    .vxml 是 W3C VoiceXML 语音应用（根
+    vxml，form/menu 是对话，field/block/
+    record/transfer/subdialog/object 是表
+    单项，prompt 是播报提示，grammar 是识
+    别语法，filled/catch 是填好与事件处
+    理，块内是赋值/跳转/提交等可执行内
+    容）。抽取口径：根声明作首行，对话与
+    表单项逐行，提示文字逐行（音频只出文
+    件名、取值出表达式），语法规则逐行，
+    选项/填好/事件处理逐行展开，可执行内
+    容逐行；外部 src/next 只出文件名不跟
+    随，外来元素出文字。XML 走
+    _parse_outline_xml 有界单点（ENTITY
+    声明拒绝、GBK 编码声明回落）；文件封
+    顶 64MiB，行/字数封顶同 SCXML。根不
+    对、命名空间不对、缺 version、没有对
+    话、表单没有表单项、菜单没有选项、字
+    段缺 name、选项无去向、跳转无目标、
+    提交无去向、抛出无事件、条件缺 cond、
+    逐个缺 array/item、语法无 src 无规
+    则、规则缺 id、属性缺 name/value、
+    参数缺 name、未知 VoiceXML 元素、没
+    有可抽文字整份拒绝，不运行语音平台。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None:
+        return []
+
+    def uri_of(element: ElementTree.Element) -> str:
+        if element.tag.startswith("{"):
+            return element.tag[1:].split("}", 1)[0]
+        return ""
+
+    root_uri = uri_of(root)
+    if _local_tag(root.tag).lower() != "vxml":
+        return []
+    if root_uri not in ("", _VXML_NS):
+        return []
+
+    class Bad(Exception):
+        pass
+
+    lines: list[str] = []
+    state = {"total": 0, "dialogs": 0, "nodes": 0}
+
+    def add(line: str) -> None:
+        line = " ".join(line.split())
+        if not line:
+            return
+        if len(lines) >= _MAX_VXML_LINES:
+            return
+        if state["total"] + len(line) > _MAX_VXML_TEXT_CHARS:
+            return
+        state["total"] += len(line)
+        lines.append(line)
+
+    def add_text(text: str | None) -> None:
+        if text:
+            for raw in text.splitlines():
+                add(raw)
+
+    def tick(depth: int) -> None:
+        state["nodes"] += 1
+        if depth > 100 or state["nodes"] > 1_000_000:
+            raise Bad
+
+    def attr(element: ElementTree.Element, name: str) -> str:
+        return _xmi_attr(element, name).strip()
+
+    def is_vx(element: ElementTree.Element) -> bool:
+        uri = uri_of(element)
+        if uri == _VXML_NS:
+            return True
+        return uri == "" and root_uri == ""
+
+    def required(element: ElementTree.Element, name: str) -> str:
+        value = attr(element, name)
+        if not value:
+            raise Bad
+        return value
+
+    def token(element: ElementTree.Element, name: str) -> str:
+        value = required(element, name)
+        if any(ch.isspace() for ch in value):
+            raise Bad
+        return value
+
+    def src_name(value: str) -> str:
+        name = value.replace("\\", "/").rsplit("/", 1)[-1]
+        name = name.split("?", 1)[0]
+        if name.startswith("#"):
+            if len(name) < 2:
+                raise Bad
+            return name
+        name = name.split("#", 1)[0]
+        if not name:
+            raise Bad
+        return name
+
+    def foreign(element: ElementTree.Element) -> None:
+        for raw in "".join(element.itertext()).splitlines():
+            add(raw)
+
+    def inline(element: ElementTree.Element, depth: int) -> str:
+        """提示类混合内容 → 一行文字（音频出文件名）。"""
+        parts = [element.text or ""]
+        for child in element:
+            tick(depth)
+            if not is_vx(child):
+                parts.append("".join(child.itertext()))
+                parts.append(child.tail or "")
+                continue
+            tag = _local_tag(child.tag).lower()
+            if tag == "audio":
+                if attr(child, "src"):
+                    parts.append(f"[音频 {src_name(attr(child, 'src'))}]")
+                elif attr(child, "expr"):
+                    parts.append(f"[音频 {attr(child, 'expr')}]")
+                fallback = inline(child, depth + 1)
+                if fallback:
+                    parts.append(fallback)
+                if not attr(child, "src") and not attr(child, "expr"):
+                    if not fallback:
+                        raise Bad
+            elif tag == "value":
+                parts.append("{" + required(child, "expr") + "}")
+            elif tag == "break":
+                parts.append("（停顿）")
+            elif tag == "sub":
+                parts.append(required(child, "alias"))
+            elif tag == "mark":
+                parts.append(f"[标记 {token(child, 'name')}]")
+            elif tag == "say-as":
+                required(child, "interpret-as")
+                parts.append(inline(child, depth + 1))
+            elif tag in (
+                "emphasis",
+                "prosody",
+                "phoneme",
+                "p",
+                "s",
+                "voice",
+                "lang",
+            ):
+                parts.append(inline(child, depth + 1))
+            else:
+                raise Bad
+            parts.append(child.tail or "")
+        return " ".join("".join(parts).split())
+
+    def prompt(element: ElementTree.Element, depth: int) -> None:
+        parts = ["提示"]
+        if attr(element, "cond"):
+            parts.append(attr(element, "cond"))
+        if attr(element, "count"):
+            parts.extend(["第", attr(element, "count"), "次"])
+        text = inline(element, depth + 1)
+        if not text:
+            raise Bad
+        parts.append(text)
+        add(" ".join(parts))
+
+    def script(element: ElementTree.Element) -> None:
+        parts = ["脚本"]
+        if attr(element, "src"):
+            parts.append(src_name(attr(element, "src")))
+        text = "".join(element.itertext()).strip()
+        if len(parts) < 2 and not text:
+            raise Bad
+        add(" ".join(parts))
+        for raw in text.splitlines():
+            add(raw)
+
+    def param(element: ElementTree.Element) -> None:
+        parts = ["参数", token(element, "name")]
+        for key in ("expr", "value", "valuetype", "type"):
+            if attr(element, key):
+                parts.append(attr(element, key))
+        if len(parts) < 3:
+            raise Bad
+        add(" ".join(parts))
+
+    def property_line(element: ElementTree.Element) -> None:
+        add(" ".join(["属性", token(element, "name"), required(element, "value")]))
+
+    def var_line(element: ElementTree.Element) -> None:
+        parts = ["变量", token(element, "name")]
+        if attr(element, "expr"):
+            parts.append(attr(element, "expr"))
+        add(" ".join(parts))
+
+    def data_line(element: ElementTree.Element) -> None:
+        parts = ["数据", token(element, "name")]
+        if attr(element, "src"):
+            parts.append(src_name(attr(element, "src")))
+        elif attr(element, "srcexpr"):
+            parts.append(attr(element, "srcexpr"))
+        else:
+            raise Bad
+        if attr(element, "namelist"):
+            parts.append(attr(element, "namelist"))
+        add(" ".join(parts))
+
+    def grammar(element: ElementTree.Element, depth: int) -> None:
+        parts = ["语法"]
+        if attr(element, "src"):
+            parts.append(src_name(attr(element, "src")))
+        for key in ("mode", "type", "root", "version"):
+            if attr(element, key):
+                parts.append(attr(element, key))
+        add(" ".join(parts))
+        add_text(element.text)
+        rules = 0
+        for child in element:
+            tick(depth)
+            if not is_vx(child):
+                foreign(child)
+                add_text(child.tail)
+                continue
+            tag = _local_tag(child.tag).lower()
+            if tag == "rule":
+                rules += 1
+                rule(child, depth + 1)
+            elif tag == "lexicon":
+                add(" ".join(["词典", src_name(required(child, "uri"))]))
+            elif tag == "meta":
+                meta(child)
+            elif tag == "metadata":
+                foreign(child)
+            elif tag == "tag":
+                tag_line(child)
+            else:
+                raise Bad
+            add_text(child.tail)
+        if not attr(element, "src") and not rules:
+            raise Bad
+
+    def tag_line(element: ElementTree.Element) -> None:
+        text = " ".join("".join(element.itertext()).split())
+        if not text:
+            raise Bad
+        add(" ".join(["标签", text]))
+
+    def meta(element: ElementTree.Element) -> None:
+        name = attr(element, "name") or attr(element, "http-equiv")
+        if not name:
+            raise Bad
+        add(" ".join(["元信息", name, required(element, "content")]))
+
+    def rule(element: ElementTree.Element, depth: int) -> None:
+        parts = ["规则", token(element, "id")]
+        if attr(element, "scope"):
+            parts.append(attr(element, "scope"))
+        add(" ".join(parts))
+        add_text(element.text)
+        for child in element:
+            tick(depth)
+            if not is_vx(child):
+                foreign(child)
+                add_text(child.tail)
+                continue
+            grammar_item(child, depth + 1)
+            add_text(child.tail)
+
+    def grammar_item(element: ElementTree.Element, depth: int) -> None:
+        tag = _local_tag(element.tag).lower()
+        if tag == "one-of":
+            add("择一")
+            seen = 0
+            for child in element:
+                tick(depth)
+                if not is_vx(child):
+                    foreign(child)
+                    continue
+                if _local_tag(child.tag).lower() != "item":
+                    raise Bad
+                seen += 1
+                grammar_item(child, depth + 1)
+            if not seen:
+                raise Bad
+        elif tag == "item":
+            parts = ["项"]
+            if attr(element, "repeat"):
+                parts.append(attr(element, "repeat"))
+            text = " ".join((element.text or "").split())
+            if text:
+                parts.append(text)
+            add(" ".join(parts))
+            for child in element:
+                tick(depth)
+                if not is_vx(child):
+                    foreign(child)
+                    add_text(child.tail)
+                    continue
+                grammar_item(child, depth + 1)
+                add_text(child.tail)
+        elif tag == "ruleref":
+            if attr(element, "uri"):
+                add(" ".join(["引用规则", src_name(attr(element, "uri"))]))
+            elif attr(element, "special"):
+                add(" ".join(["引用规则", attr(element, "special")]))
+            else:
+                raise Bad
+        elif tag == "tag":
+            tag_line(element)
+        elif tag == "token":
+            text = " ".join("".join(element.itertext()).split())
+            if not text:
+                raise Bad
+            add(" ".join(["词", text]))
+        elif tag == "example":
+            text = " ".join("".join(element.itertext()).split())
+            if not text:
+                raise Bad
+            add(" ".join(["例", text]))
+        else:
+            raise Bad
+
+    def executable(element: ElementTree.Element, depth: int) -> None:
+        """可执行内容逐行（块/填好/事件处理内）。"""
+        add_text(element.text)
+        for child in element:
+            tick(depth)
+            if not is_vx(child):
+                foreign(child)
+                add_text(child.tail)
+                continue
+            tag = _local_tag(child.tag).lower()
+            if tag == "prompt":
+                prompt(child, depth + 1)
+            elif tag == "audio":
+                parts = ["音频"]
+                if attr(child, "src"):
+                    parts.append(src_name(attr(child, "src")))
+                elif attr(child, "expr"):
+                    parts.append(attr(child, "expr"))
+                text = inline(child, depth + 1)
+                if text:
+                    parts.append(text)
+                if len(parts) < 2:
+                    raise Bad
+                add(" ".join(parts))
+            elif tag == "assign":
+                add(
+                    " ".join(
+                        [
+                            "赋值",
+                            token(child, "name"),
+                            required(child, "expr"),
+                        ]
+                    )
+                )
+            elif tag == "var":
+                var_line(child)
+            elif tag == "clear":
+                parts = ["清除"]
+                if attr(child, "namelist"):
+                    parts.append(attr(child, "namelist"))
+                add(" ".join(parts))
+            elif tag == "if":
+                add(" ".join(["条件", required(child, "cond")]))
+                executable(child, depth + 1)
+            elif tag == "elseif":
+                add(" ".join(["否则如果", required(child, "cond")]))
+            elif tag == "else":
+                add("否则")
+            elif tag == "foreach":
+                add(
+                    " ".join(
+                        [
+                            "逐个",
+                            required(child, "array"),
+                            token(child, "item"),
+                        ]
+                    )
+                )
+                executable(child, depth + 1)
+            elif tag == "goto":
+                target = (
+                    attr(child, "next")
+                    or attr(child, "expr")
+                    or attr(child, "nextitem")
+                    or attr(child, "expritem")
+                )
+                if not target:
+                    raise Bad
+                if attr(child, "next"):
+                    target = src_name(target)
+                add(" ".join(["跳转", target]))
+            elif tag == "submit":
+                parts = ["提交"]
+                if attr(child, "next"):
+                    parts.append(src_name(attr(child, "next")))
+                elif attr(child, "expr"):
+                    parts.append(attr(child, "expr"))
+                else:
+                    raise Bad
+                for key in ("namelist", "method", "enctype"):
+                    if attr(child, key):
+                        parts.append(attr(child, key))
+                add(" ".join(parts))
+            elif tag == "exit":
+                parts = ["退出"]
+                for key in ("namelist", "expr"):
+                    if attr(child, key):
+                        parts.append(attr(child, key))
+                add(" ".join(parts))
+            elif tag == "return":
+                parts = ["返回"]
+                for key in ("namelist", "event", "eventexpr", "message"):
+                    if attr(child, key):
+                        parts.append(attr(child, key))
+                add(" ".join(parts))
+            elif tag == "disconnect":
+                parts = ["挂断"]
+                if attr(child, "namelist"):
+                    parts.append(attr(child, "namelist"))
+                add(" ".join(parts))
+            elif tag == "log":
+                parts = ["日志"]
+                if attr(child, "label"):
+                    parts.append(attr(child, "label"))
+                if attr(child, "expr"):
+                    parts.append(attr(child, "expr"))
+                text = inline(child, depth + 1)
+                if text:
+                    parts.append(text)
+                if len(parts) < 2:
+                    raise Bad
+                add(" ".join(parts))
+            elif tag == "throw":
+                event = attr(child, "event") or attr(child, "eventexpr")
+                if not event:
+                    raise Bad
+                parts = ["抛出事件", event]
+                if attr(child, "message"):
+                    parts.append(attr(child, "message"))
+                add(" ".join(parts))
+            elif tag == "script":
+                script(child)
+            elif tag == "data":
+                data_line(child)
+            elif tag == "reprompt":
+                add("重播提示")
+            elif tag == "enumerate":
+                text = inline(child, depth + 1)
+                if not text:
+                    raise Bad
+                add(" ".join(["枚举", text]))
+            else:
+                raise Bad
+            add_text(child.tail)
+
+    def filled(element: ElementTree.Element, depth: int) -> None:
+        parts = ["填好"]
+        if attr(element, "namelist"):
+            parts.append(attr(element, "namelist"))
+        if attr(element, "mode"):
+            parts.append(attr(element, "mode"))
+        add(" ".join(parts))
+        if not len(element):
+            raise Bad
+        executable(element, depth + 1)
+
+    def handler(element: ElementTree.Element, depth: int) -> None:
+        tag = _local_tag(element.tag).lower()
+        parts = [_VXML_HANDLER_WORDS[tag]]
+        if attr(element, "event"):
+            parts.append(attr(element, "event"))
+        if attr(element, "count"):
+            parts.extend(["第", attr(element, "count"), "次"])
+        if attr(element, "cond"):
+            parts.append(attr(element, "cond"))
+        add(" ".join(parts))
+        if not len(element):
+            raise Bad
+        executable(element, depth + 1)
+
+    def link(element: ElementTree.Element, depth: int) -> None:
+        parts = ["链接"]
+        if attr(element, "dtmf"):
+            parts.extend(["按键", attr(element, "dtmf")])
+        if attr(element, "next"):
+            parts.extend(["到", src_name(attr(element, "next"))])
+        elif attr(element, "expr"):
+            parts.extend(["到", attr(element, "expr")])
+        elif attr(element, "event"):
+            parts.extend(["事件", attr(element, "event")])
+        else:
+            raise Bad
+        if attr(element, "message"):
+            parts.append(attr(element, "message"))
+        add(" ".join(parts))
+        for child in element:
+            tick(depth)
+            if not is_vx(child):
+                foreign(child)
+                add_text(child.tail)
+                continue
+            tag = _local_tag(child.tag).lower()
+            if tag == "grammar":
+                grammar(child, depth + 1)
+            elif tag in _VXML_HANDLER_WORDS:
+                handler(child, depth + 1)
+            else:
+                raise Bad
+            add_text(child.tail)
+
+    def item_body(
+        element: ElementTree.Element,
+        depth: int,
+        allowed: tuple[str, ...],
+    ) -> None:
+        """表单项子元素逐行（提示/语法/填好/处理等）。"""
+        add_text(element.text)
+        for child in element:
+            tick(depth)
+            if not is_vx(child):
+                foreign(child)
+                add_text(child.tail)
+                continue
+            tag = _local_tag(child.tag).lower()
+            if tag not in allowed:
+                raise Bad
+            if tag == "prompt":
+                prompt(child, depth + 1)
+            elif tag == "grammar":
+                grammar(child, depth + 1)
+            elif tag == "option":
+                text = inline(child, depth + 1)
+                parts = ["选项"]
+                if attr(child, "dtmf"):
+                    parts.extend(["按键", attr(child, "dtmf")])
+                if text:
+                    parts.append(text)
+                if attr(child, "value"):
+                    parts.extend(["=", attr(child, "value")])
+                if not text and not attr(child, "value"):
+                    raise Bad
+                add(" ".join(parts))
+            elif tag == "filled":
+                filled(child, depth + 1)
+            elif tag in _VXML_HANDLER_WORDS:
+                handler(child, depth + 1)
+            elif tag == "property":
+                property_line(child)
+            elif tag == "param":
+                param(child)
+            elif tag == "link":
+                link(child, depth + 1)
+            else:
+                raise Bad
+            add_text(child.tail)
+
+    def form_item(element: ElementTree.Element, depth: int) -> None:
+        tag = _local_tag(element.tag).lower()
+        if tag == "block":
+            parts = ["块"]
+            if attr(element, "name"):
+                parts.append(token(element, "name"))
+            if attr(element, "cond"):
+                parts.append(attr(element, "cond"))
+            add(" ".join(parts))
+            if not len(element):
+                raise Bad
+            executable(element, depth + 1)
+        elif tag == "field":
+            parts = ["字段", token(element, "name")]
+            for key in ("type", "slot", "expr", "cond"):
+                if attr(element, key):
+                    parts.append(attr(element, key))
+            add(" ".join(parts))
+            item_body(
+                element,
+                depth + 1,
+                (
+                    "prompt",
+                    "grammar",
+                    "option",
+                    "filled",
+                    "property",
+                    *_VXML_HANDLER_WORDS,
+                ),
+            )
+        elif tag == "record":
+            parts = ["录音", token(element, "name")]
+            for key in ("type", "maxtime", "finalsilence", "cond"):
+                if attr(element, key):
+                    parts.append(attr(element, key))
+            add(" ".join(parts))
+            item_body(
+                element,
+                depth + 1,
+                (
+                    "prompt",
+                    "grammar",
+                    "filled",
+                    "property",
+                    *_VXML_HANDLER_WORDS,
+                ),
+            )
+        elif tag == "transfer":
+            parts = ["转接", token(element, "name")]
+            if attr(element, "dest"):
+                parts.extend(["到", attr(element, "dest")])
+            elif attr(element, "destexpr"):
+                parts.extend(["到", attr(element, "destexpr")])
+            else:
+                raise Bad
+            for key in ("bridge", "connecttimeout", "maxtime"):
+                if attr(element, key):
+                    parts.append(attr(element, key))
+            add(" ".join(parts))
+            item_body(
+                element,
+                depth + 1,
+                ("prompt", "filled", "property", *_VXML_HANDLER_WORDS),
+            )
+        elif tag == "subdialog":
+            parts = ["子对话", token(element, "name")]
+            if attr(element, "src"):
+                parts.append(src_name(attr(element, "src")))
+            elif attr(element, "srcexpr"):
+                parts.append(attr(element, "srcexpr"))
+            else:
+                raise Bad
+            if attr(element, "namelist"):
+                parts.append(attr(element, "namelist"))
+            add(" ".join(parts))
+            item_body(
+                element,
+                depth + 1,
+                (
+                    "param",
+                    "filled",
+                    "property",
+                    "prompt",
+                    *_VXML_HANDLER_WORDS,
+                ),
+            )
+        elif tag == "object":
+            parts = ["对象", token(element, "name")]
+            if attr(element, "classid"):
+                parts.append(attr(element, "classid"))
+            elif attr(element, "data"):
+                parts.append(src_name(attr(element, "data")))
+            else:
+                raise Bad
+            if attr(element, "type"):
+                parts.append(attr(element, "type"))
+            add(" ".join(parts))
+            item_body(
+                element,
+                depth + 1,
+                ("param", "filled", "property", *_VXML_HANDLER_WORDS),
+            )
+        elif tag == "initial":
+            parts = ["初始"]
+            if attr(element, "name"):
+                parts.append(token(element, "name"))
+            if attr(element, "cond"):
+                parts.append(attr(element, "cond"))
+            add(" ".join(parts))
+            item_body(
+                element,
+                depth + 1,
+                ("prompt", "property", *_VXML_HANDLER_WORDS),
+            )
+        else:
+            raise Bad
+
+    def form(element: ElementTree.Element, depth: int) -> None:
+        state["dialogs"] += 1
+        parts = ["表单"]
+        if attr(element, "id"):
+            parts.append(token(element, "id"))
+        if attr(element, "scope"):
+            parts.append(attr(element, "scope"))
+        add(" ".join(parts))
+        add_text(element.text)
+        items = 0
+        for child in element:
+            tick(depth)
+            if not is_vx(child):
+                foreign(child)
+                add_text(child.tail)
+                continue
+            tag = _local_tag(child.tag).lower()
+            if tag in (
+                "block",
+                "field",
+                "record",
+                "transfer",
+                "subdialog",
+                "object",
+                "initial",
+            ):
+                items += 1
+                form_item(child, depth + 1)
+            elif tag == "filled":
+                filled(child, depth + 1)
+            elif tag in _VXML_HANDLER_WORDS:
+                handler(child, depth + 1)
+            elif tag == "grammar":
+                grammar(child, depth + 1)
+            elif tag == "link":
+                link(child, depth + 1)
+            elif tag == "property":
+                property_line(child)
+            elif tag == "var":
+                var_line(child)
+            elif tag == "script":
+                script(child)
+            else:
+                raise Bad
+            add_text(child.tail)
+        if not items:
+            raise Bad
+
+    def menu(element: ElementTree.Element, depth: int) -> None:
+        state["dialogs"] += 1
+        parts = ["菜单"]
+        if attr(element, "id"):
+            parts.append(token(element, "id"))
+        if attr(element, "scope"):
+            parts.append(attr(element, "scope"))
+        add(" ".join(parts))
+        add_text(element.text)
+        choices = 0
+        for child in element:
+            tick(depth)
+            if not is_vx(child):
+                foreign(child)
+                add_text(child.tail)
+                continue
+            tag = _local_tag(child.tag).lower()
+            if tag == "prompt":
+                prompt(child, depth + 1)
+            elif tag == "choice":
+                choices += 1
+                text = inline(child, depth + 1)
+                parts = ["选项"]
+                if attr(child, "dtmf"):
+                    parts.extend(["按键", attr(child, "dtmf")])
+                if text:
+                    parts.append(text)
+                if attr(child, "next"):
+                    parts.extend(["到", src_name(attr(child, "next"))])
+                elif attr(child, "expr"):
+                    parts.extend(["到", attr(child, "expr")])
+                elif attr(child, "event"):
+                    parts.extend(["事件", attr(child, "event")])
+                else:
+                    raise Bad
+                if not text and not attr(child, "dtmf"):
+                    raise Bad
+                if attr(child, "message"):
+                    parts.append(attr(child, "message"))
+                add(" ".join(parts))
+            elif tag == "enumerate":
+                text = inline(child, depth + 1)
+                if not text:
+                    raise Bad
+                add(" ".join(["枚举", text]))
+            elif tag in _VXML_HANDLER_WORDS:
+                handler(child, depth + 1)
+            elif tag == "property":
+                property_line(child)
+            else:
+                raise Bad
+            add_text(child.tail)
+        if not choices:
+            raise Bad
+
+    try:
+        version = token(root, "version")
+        parts = ["语音应用", "版本", version]
+        if attr(root, "application"):
+            parts.extend(["根文档", src_name(attr(root, "application"))])
+        if attr(root, "base"):
+            parts.extend(["基址", src_name(attr(root, "base"))])
+        add(" ".join(parts))
+        add_text(root.text)
+        for child in root:
+            tick(1)
+            if not is_vx(child):
+                foreign(child)
+                add_text(child.tail)
+                continue
+            tag = _local_tag(child.tag).lower()
+            if tag == "form":
+                form(child, 2)
+            elif tag == "menu":
+                menu(child, 2)
+            elif tag == "link":
+                link(child, 2)
+            elif tag in _VXML_HANDLER_WORDS:
+                handler(child, 2)
+            elif tag == "property":
+                property_line(child)
+            elif tag == "var":
+                var_line(child)
+            elif tag == "script":
+                script(child)
+            elif tag == "data":
+                data_line(child)
+            elif tag == "meta":
+                meta(child)
+            elif tag == "metadata":
+                foreign(child)
+            else:
+                raise Bad
+            add_text(child.tail)
+    except Bad:
+        return []
+    if not state["dialogs"] or len(lines) < 2:
+        return []
+    return lines
+
+
+def _expand_vxml(document: Path) -> list[tuple[str, str]]:
+    """展开 VoiceXML → [(text, URL)]。
+
+    与 SCXML 同缓存口径（ADR-1010）：对话
+    与提示抽成单个纯文本 .txt 进
+    typetype-import-vxml 缓存；坏文件/没
+    有可抽文字回 []，调用方按空包承接。只
+    读本地文件。行/字数封顶同 SCXML。
+    """
+    if not document.name.lower().endswith(VXML_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-vxml")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "VoiceXML", _vxml_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -48969,6 +49847,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_scxml(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(VXML_SUFFIXES):
+            # ADR-1010：VoiceXML
+            # 对话与提示抽成单个文
+            # 本进文本组（占原文件
+            # 在队列中的位置）；不
+            # 存在的无从展开、不按
+            # 后缀照收（同 SCXML）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_vxml(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
