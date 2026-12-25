@@ -180,6 +180,7 @@ from .import_expand import (
     GRXML_SUFFIXES,
     EMMA_SUFFIXES,
     SMIL_SUFFIXES,
+    MATHML_SUFFIXES,
     SSML_SUFFIXES,
     XSLT_SUFFIXES,
     XSD_SUFFIXES,
@@ -463,7 +464,8 @@ def usage_text(version: str) -> str:
         "  SRGS 语法 .grxml 抽规则与择一为文本（至多 20 个）、\n"
         "  SSML 语音合成 .ssml 抽朗读文字与标注为文本（至多 20 个）、\n"
         "  EMMA 多模态标注 .emma 抽解释与标注为文本（至多 20 个）、\n"
-        "  SMIL 多媒体演示 .smil 抽媒体与时序为文本（至多 20 个）\n"
+        "  SMIL 多媒体演示 .smil 抽媒体与时序为文本（至多 20 个）、\n"
+        "  MathML 数学公式 .mml 抽公式为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -2293,6 +2295,22 @@ def _open_arg_kind(
                 "媒体内容的文档读不出文字）"
             )
         return "smil", None
+    if lowered.endswith(MATHML_SUFFIXES):
+        # ADR-1015：MathML 数
+        # 学公式与 SMIL 多媒体
+        # 演示同口径预扫分类单
+        # 点，无可抽文字/坏文件
+        # 明说退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"MathML 数学公式里没有可导入的文本: {_echo(arg)}"
+                "（抽公式，损坏或没有"
+                "公式内容的文档读不出文字）"
+            )
+        return "mathml", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -2575,6 +2593,7 @@ def evaluate_cli_args(
                 "ssml",
                 "emma",
                 "smil",
+                "mathml",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -2840,6 +2859,8 @@ def evaluate_cli_args(
                 if kind == "emma"
                 else "SMIL 多媒体演示"
                 if kind == "smil"
+                else "MathML 数学公式"
+                if kind == "mathml"
                 else _KIND_LABELS[kind]
             )
             return _error(

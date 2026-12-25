@@ -1031,6 +1031,7 @@
 | 1012 | [SSML 语音合成 .ssml 导入](./1012-ssml-import.md) | 2026-12-26 | accepted |
 | 1013 | [EMMA 多模态标注 .emma 导入](./1013-emma-import.md) | 2026-12-26 | accepted |
 | 1014 | [SMIL 多媒体演示 .smil 导入](./1014-smil-import.md) | 2026-12-26 | accepted |
+| 1015 | [MathML 数学公式 .mml 导入](./1015-mathml-import.md) | 2026-12-26 | accepted |
 
 ---
 

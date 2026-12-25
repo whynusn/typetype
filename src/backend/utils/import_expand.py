@@ -1895,6 +1895,18 @@ EMMA_SUFFIXES = (".emma",)
 # 语法损坏整份拒绝。只认
 # 专用扩展名 .smil。
 SMIL_SUFFIXES = (".smil",)
+# MathML 数学公式后缀
+# （ADR-1015）：.mml 是
+# W3C MathML 数学公式
+# （math 根、mi/mn/mo
+# 记号、mfrac/msqrt/
+# msub/msup/mtable）。
+# 判定一律 name.lower().
+# endswith；根不对、没有
+# 公式内容、语法损坏整份
+# 拒绝。只认专用扩展名
+# .mml。
+MATHML_SUFFIXES = (".mml",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2913,6 +2925,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 展开，抽出的正文占原
                 # 文件位置。
                 for member_kind, member_url in _expand_smil(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(MATHML_SUFFIXES):
+                # ADR-1015：夹内
+                # MathML 数学公式同顶
+                # 层口径展开，抽出的正
+                # 文占原文件位置。
+                for member_kind, member_url in _expand_mathml(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -49761,6 +49781,361 @@ def _expand_smil(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "SMIL", _smil_lines(document))
 
 
+_MAX_MATHML_LINES = 100_000
+_MAX_MATHML_TEXT_CHARS = 16_000_000
+_MATHML_NS = "http://www.w3.org/1998/Math/MathML"
+_MATHML_TOKENS = {"mi", "mn", "mo", "mtext", "ms"}
+_MATHML_GROUPS = {
+    "mrow",
+    "mstyle",
+    "merror",
+    "mpadded",
+    "mphantom",
+    "menclose",
+    "mfenced",
+    "maction",
+}
+_MATHML_ARITY = {
+    "mfrac": 2,
+    "mroot": 2,
+    "msub": 2,
+    "msup": 2,
+    "msubsup": 3,
+    "munder": 2,
+    "mover": 2,
+    "munderover": 3,
+}
+
+
+def _mathml_lines(document: Path) -> list[str]:
+    """一份 MathML → 公式行（坏回空）。
+
+    .mml 是 W3C MathML 数学公式（根
+    math，mi/mn/mo/mtext 记号，
+    mrow 分组，mfrac/msqrt/mroot
+    分式根式，msub/msup/munder/
+    mover 上下标，mtable 表格，
+    semantics/annotation 标注）。
+    抽取口径：alttext 作首行题名，
+    顶层子式逐行线性化（分式
+    (分子)/(分母)、根式 √(...)、
+    上下标 ^/_），表格逐行、标注
+    逐行；外部 href 只出文件名不
+    跟随。XML 走 _parse_outline_xml
+    有界单点（ENTITY 声明拒绝、GBK
+    编码声明回落）；文件封顶
+    64MiB，行/字数封顶同 SMIL。根
+    不对、命名空间不对、display
+    不对、分式/根式/上下标子式数
+    不对、记号为空、未知 MathML
+    元素、没有公式内容整份拒绝，
+    不运行 MathML 渲染引擎。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None:
+        return []
+
+    def uri_of(element: ElementTree.Element) -> str:
+        if element.tag.startswith("{"):
+            return element.tag[1:].split("}", 1)[0]
+        return ""
+
+    root_uri = uri_of(root)
+    if _local_tag(root.tag).lower() != "math":
+        return []
+    if root_uri not in ("", _MATHML_NS):
+        return []
+
+    class Bad(Exception):
+        pass
+
+    lines: list[str] = []
+    state = {"total": 0, "content": 0, "nodes": 0}
+    pending: list[str] = []
+
+    def add(line: str) -> None:
+        line = " ".join(line.split())
+        if not line:
+            return
+        if len(lines) >= _MAX_MATHML_LINES:
+            return
+        if state["total"] + len(line) > _MAX_MATHML_TEXT_CHARS:
+            return
+        state["total"] += len(line)
+        lines.append(line)
+
+    def tick(depth: int) -> None:
+        state["nodes"] += 1
+        if depth > 100 or state["nodes"] > 1_000_000:
+            raise Bad
+
+    def attr(element: ElementTree.Element, name: str) -> str:
+        return _xmi_attr(element, name).strip()
+
+    def is_math(element: ElementTree.Element) -> bool:
+        uri = uri_of(element)
+        if uri == _MATHML_NS:
+            return True
+        return uri == "" and root_uri == ""
+
+    def href_name(value: str) -> str:
+        name = value.replace("\\", "/").rsplit("/", 1)[-1]
+        name = name.split("?", 1)[0].split("#", 1)[0]
+        if not name:
+            raise Bad
+        return name
+
+    def text_of(element: ElementTree.Element) -> str:
+        return " ".join("".join(element.itertext()).split())
+
+    def render(element: ElementTree.Element, depth: int) -> str:
+        tick(depth)
+        if not is_math(element):
+            # annotation-xml 内的外来内容
+            # 只取文字，不解释其结构。
+            value = text_of(element)
+            if value:
+                state["content"] += 1
+            return value
+        tag = _local_tag(element.tag).lower()
+        children = list(element)
+        if tag in _MATHML_TOKENS:
+            if children:
+                # mi/mn 内可嵌 mglyph 等；
+                # 只认 mglyph 的 alt。
+                parts = []
+                if element.text and element.text.split():
+                    parts.append(" ".join(element.text.split()))
+                for child in children:
+                    tick(depth + 1)
+                    if _local_tag(child.tag).lower() != "mglyph":
+                        raise Bad
+                    if not attr(child, "alt"):
+                        raise Bad
+                    parts.append(attr(child, "alt"))
+                    if child.tail and child.tail.split():
+                        parts.append(" ".join(child.tail.split()))
+                value = " ".join(parts)
+            else:
+                value = text_of(element)
+            if not value:
+                raise Bad
+            state["content"] += 1
+            return value
+        if tag == "mspace":
+            if children or text_of(element):
+                raise Bad
+            return ""
+        if tag == "mglyph":
+            if not attr(element, "alt"):
+                raise Bad
+            state["content"] += 1
+            return attr(element, "alt")
+        if tag in ("malignmark", "maligngroup"):
+            return ""
+        if tag == "msqrt":
+            if not children:
+                raise Bad
+            inner = " ".join(filter(None, (render(c, depth + 1) for c in children)))
+            if not inner:
+                raise Bad
+            return f"√({inner})"
+        if tag in _MATHML_ARITY:
+            if len(children) != _MATHML_ARITY[tag]:
+                raise Bad
+            parts = [render(c, depth + 1) for c in children]
+            if any(not part for part in parts):
+                raise Bad
+            if tag == "mfrac":
+                return f"({parts[0]})/({parts[1]})"
+            if tag == "mroot":
+                return f"root[{parts[1]}]({parts[0]})"
+            if tag in ("msub", "munder"):
+                return f"{parts[0]}_({parts[1]})"
+            if tag in ("msup", "mover"):
+                return f"{parts[0]}^({parts[1]})"
+            return f"{parts[0]}_({parts[1]})^({parts[2]})"
+        if tag == "mmultiscripts":
+            if len(children) < 3:
+                raise Bad
+            base = render(children[0], depth + 1)
+            rest = []
+            seen_prescripts = False
+            index = 1
+            while index < len(children):
+                child = children[index]
+                child_tag = _local_tag(child.tag).lower()
+                if child_tag == "mprescripts":
+                    if seen_prescripts:
+                        raise Bad
+                    seen_prescripts = True
+                    rest.append("prescripts")
+                    index += 1
+                    continue
+                if child_tag == "none":
+                    rest.append("none")
+                    index += 1
+                    continue
+                if index + 1 >= len(children):
+                    raise Bad
+                sub = render(child, depth + 1)
+                sup = render(children[index + 1], depth + 1)
+                rest.append(f"_({sub})^({sup})")
+                index += 2
+            if not base or not rest:
+                raise Bad
+            return base + " " + " ".join(rest)
+        if tag == "mtable":
+            if not children:
+                raise Bad
+            rows = []
+            for row in children:
+                tick(depth + 1)
+                if _local_tag(row.tag).lower() not in ("mtr", "mlabeledtr"):
+                    raise Bad
+                cells = list(row)
+                if _local_tag(row.tag).lower() == "mlabeledtr":
+                    if not cells:
+                        raise Bad
+                    cells = cells[1:]
+                if not cells:
+                    raise Bad
+                values = []
+                for cell in cells:
+                    tick(depth + 2)
+                    if _local_tag(cell.tag).lower() != "mtd":
+                        raise Bad
+                    values.append(
+                        " ".join(
+                            filter(
+                                None,
+                                (render(c, depth + 3) for c in cell),
+                            )
+                        )
+                    )
+                if any(not value for value in values):
+                    raise Bad
+                rows.append(" | ".join(values))
+            return " ; ".join(rows)
+        if tag == "semantics":
+            if not children:
+                raise Bad
+            value = render(children[0], depth + 1)
+            for child in children[1:]:
+                tick(depth + 1)
+                child_tag = _local_tag(child.tag).lower()
+                if child_tag not in ("annotation", "annotation-xml"):
+                    raise Bad
+                note = text_of(child)
+                if not note:
+                    raise Bad
+                encoding = attr(child, "encoding")
+                label = "标注 " + encoding if encoding else "标注"
+                pending.append(f"{label} {note}")
+            if not value:
+                raise Bad
+            return value
+        if tag in ("annotation", "annotation-xml"):
+            note = text_of(element)
+            if not note:
+                raise Bad
+            state["content"] += 1
+            encoding = attr(element, "encoding")
+            return f"标注 {encoding} {note}" if encoding else f"标注 {note}"
+        if tag in _MATHML_GROUPS:
+            if tag == "maction" and not children:
+                raise Bad
+            if tag == "mfenced":
+                open_mark = attr(element, "open") or "("
+                close_mark = attr(element, "close") or ")"
+                separators = attr(element, "separators") or ","
+                values = [render(c, depth + 1) for c in children]
+                if not values or any(not v for v in values):
+                    raise Bad
+                joined = values[0]
+                for position, value in enumerate(values[1:]):
+                    sep = separators[min(position, len(separators) - 1)]
+                    joined += f"{sep} {value}"
+                return f"{open_mark}{joined}{close_mark}"
+            values = []
+            if element.text and element.text.split():
+                values.append(" ".join(element.text.split()))
+                state["content"] += 1
+            for child in children:
+                values.append(render(child, depth + 1))
+                if child.tail and child.tail.split():
+                    values.append(" ".join(child.tail.split()))
+                    state["content"] += 1
+            value = " ".join(filter(None, values))
+            if tag == "merror" and value:
+                return f"错误 {value}"
+            return value
+        raise Bad
+
+    try:
+        display = attr(root, "display").lower()
+        if display and display not in ("block", "inline"):
+            raise Bad
+        alttext = attr(root, "alttext")
+        parts = ["数学公式"]
+        if alttext:
+            parts.append(alttext)
+        if display:
+            parts.extend(["显示", display])
+        if attr(root, "href"):
+            parts.append(href_name(attr(root, "href")))
+        add(" ".join(parts))
+        children = list(root)
+        if not children:
+            raise Bad
+        # 顶层逐子式一行；表格逐行展开
+        # 已在 render 内以 ; 分隔，拆回
+        # 独立行便于跟打。
+        for child in children:
+            if _local_tag(child.tag).lower() == "mtable" and is_math(child):
+                value = render(child, 1)
+                for row in value.split(" ; "):
+                    add(row)
+            else:
+                add(render(child, 1))
+            for note in pending:
+                add(note)
+            pending.clear()
+            if child.tail and child.tail.split():
+                add(child.tail)
+                state["content"] += 1
+    except Bad:
+        return []
+    if not state["content"] or len(lines) < 2:
+        return []
+    return lines
+
+
+def _expand_mathml(document: Path) -> list[tuple[str, str]]:
+    """展开 MathML → [(text, URL)]。
+
+    与 SMIL 同缓存口径（ADR-1015）：公式
+    线性化抽成单个纯文本 .txt 进
+    typetype-import-mathml 缓存；坏文件/
+    没有公式内容回 []，调用方按空包承
+    接。只读本地文件。行/字数封顶同
+    SMIL。
+    """
+    if not document.name.lower().endswith(MATHML_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-mathml")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "MathML", _mathml_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -51232,6 +51607,19 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_smil(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(MATHML_SUFFIXES):
+            # ADR-1015：MathML 数
+            # 学公式线性化抽成单个
+            # 文本进文本组（占原文
+            # 件在队列中的位置）；
+            # 不存在的无从展开、不
+            # 按后缀照收（同 SMIL
+            # 多媒体演示）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_mathml(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
