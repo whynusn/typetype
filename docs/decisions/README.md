@@ -1019,6 +1019,7 @@
 | 1000 | [Schematron .sch 导入](./1000-sch-import.md) | 2026-12-25 | accepted |
 | 1001 | [DTD .dtd 导入](./1001-dtd-import.md) | 2026-12-25 | accepted |
 | 1002 | [RELAX NG 紧凑语法 .rnc 导入](./1002-rnc-import.md) | 2026-12-25 | accepted |
+| 1003 | [YANG 数据建模 .yang 导入](./1003-yang-import.md) | 2026-12-25 | accepted |
 
 ---
 

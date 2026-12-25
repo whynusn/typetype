@@ -1754,6 +1754,20 @@ DTD_SUFFIXES = (".dtd",)
 # 有可抽文字整份拒绝。只
 # 认专用扩展名 .rnc。
 RNC_SUFFIXES = (".rnc",)
+# YANG 后缀（ADR-1003）：
+# .yang 是 YANG 数据建模
+# 语言（RFC 7950）模块
+# （module/container/
+# list/leaf/typedef）。
+# 判定一律 name.lower()
+# .endswith；顶层不是且
+# 仅一个 module/submodule、
+# 缺 namespace/prefix 或
+# belongs-to、只有头部元
+# 数据、语法损坏整份拒
+# 绝。只认专用扩展名
+# .yang。
+YANG_SUFFIXES = (".yang",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2676,6 +2690,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 出的正文占原文件位
                 # 置。
                 for member_kind, member_url in _expand_rnc(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(YANG_SUFFIXES):
+                # ADR-1003：夹内 YANG
+                # 同顶层口径展开，抽
+                # 出的正文占原文件位
+                # 置。
+                for member_kind, member_url in _expand_yang(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -43576,6 +43598,353 @@ def _expand_rnc(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "RNC", _rnc_lines(document))
 
 
+_MAX_YANG_LINES = 100_000
+_MAX_YANG_TEXT_CHARS = 16_000_000
+_YANG_LABELS = {
+    "action": "动作",
+    "anydata": "任意数据",
+    "anyxml": "任意XML",
+    "argument": "参数",
+    "augment": "扩充",
+    "base": "基",
+    "belongs-to": "所属",
+    "bit": "位",
+    "case": "情形",
+    "choice": "选择",
+    "config": "配置",
+    "contact": "联系",
+    "container": "容器",
+    "default": "默认",
+    "description": "说明",
+    "deviate": "偏离方式",
+    "deviation": "偏离",
+    "enum": "枚举",
+    "error-app-tag": "错误标签",
+    "error-message": "错误消息",
+    "extension": "扩展",
+    "feature": "功能",
+    "fraction-digits": "小数位",
+    "grouping": "分组",
+    "identity": "身份",
+    "if-feature": "条件功能",
+    "import": "导入",
+    "include": "包含",
+    "input": "输入",
+    "key": "键",
+    "leaf": "叶",
+    "leaf-list": "叶列表",
+    "length": "长度",
+    "list": "列表",
+    "mandatory": "必填",
+    "max-elements": "最大元素数",
+    "min-elements": "最小元素数",
+    "modifier": "修饰",
+    "module": "模块",
+    "must": "必须",
+    "namespace": "命名空间",
+    "notification": "通知",
+    "ordered-by": "排序",
+    "organization": "组织",
+    "output": "输出",
+    "path": "路径",
+    "pattern": "模式",
+    "position": "位置",
+    "prefix": "前缀",
+    "presence": "存在",
+    "range": "范围",
+    "reference": "参考",
+    "refine": "精化",
+    "require-instance": "要求实例",
+    "revision": "修订",
+    "revision-date": "修订日期",
+    "rpc": "远程过程",
+    "status": "状态",
+    "submodule": "子模块",
+    "type": "类型",
+    "typedef": "类型定义",
+    "unique": "唯一",
+    "units": "单位",
+    "uses": "使用",
+    "value": "值",
+    "when": "当",
+    "yang-version": "YANG版本",
+    "yin-element": "YIN元素",
+}
+_YANG_DEFINITIONS = frozenset(
+    {
+        "action",
+        "anydata",
+        "anyxml",
+        "augment",
+        "choice",
+        "container",
+        "deviation",
+        "extension",
+        "feature",
+        "grouping",
+        "identity",
+        "leaf",
+        "leaf-list",
+        "list",
+        "notification",
+        "rpc",
+        "typedef",
+        "uses",
+    }
+)
+_YANG_NO_ARGUMENT = frozenset({"input", "output"})
+
+
+def _yang_lines(document: Path) -> list[str]:
+    """一份 YANG → 模块与叶行（坏文件回空）。
+
+    .yang 是 YANG 数据建模
+    语言（RFC 7950）模块：
+    module/submodule 头、
+    namespace/prefix、import/
+    include 与 container/
+    list/leaf/typedef/rpc
+    等定义语句，description
+    与 //、/* */ 注释是人
+    写的说明。抽取口径：每
+    语句一行「中文标签 +
+    argument」，嵌套按文档
+    序扁平逐行，注释逐行
+    出，import/include 只出
+    模块名不跟随，带前缀扩
+    展语句逐行出。解码走
+    decode_local_text（BOM
+    → utf-8 → gb18030，中
+    文旧文件常见 GBK）；文
+    件封顶 64MiB，行/字数
+    封顶同 RNC。顶层不是且
+    仅一个 module/submodule、
+    缺 namespace/prefix 或
+    belongs-to、只有头部元
+    数据、未知无前缀关键
+    字、语法损坏、没有可抽
+    文字整份拒绝。
+    """
+    try:
+        text = decode_local_text(read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES))
+    except (OSError, UnicodeDecodeError):
+        return []
+
+    class Bad(Exception):
+        pass
+
+    lines: list[str] = []
+    state = {"total": 0}
+
+    def add(line: str) -> None:
+        line = " ".join(line.split())
+        if not line:
+            return
+        if len(lines) >= _MAX_YANG_LINES:
+            return
+        if state["total"] + len(line) > _MAX_YANG_TEXT_CHARS:
+            return
+        state["total"] += len(line)
+        lines.append(line)
+
+    def unescape(raw: str) -> str:
+        out: list[str] = []
+        i = 0
+        while i < len(raw):
+            ch = raw[i]
+            if ch != "\\" or i + 1 >= len(raw):
+                out.append(ch)
+                i += 1
+                continue
+            nxt = raw[i + 1]
+            if nxt in 'nt"\\':
+                out.append({"n": "\n", "t": "\t", '"': '"', "\\": "\\"}[nxt])
+                i += 2
+            else:
+                out.append("\\" + nxt)
+                i += 2
+        return "".join(out)
+
+    def tokenize(source: str) -> list[tuple[str, str]]:
+        tokens: list[tuple[str, str]] = []
+        i = 0
+        while i < len(source):
+            ch = source[i]
+            if ch.isspace():
+                i += 1
+                continue
+            if source.startswith("//", i):
+                end = source.find("\n", i)
+                if end < 0:
+                    end = len(source)
+                note = source[i + 2 : end].strip()
+                if note:
+                    tokens.append(("comment", note))
+                i = end
+                continue
+            if source.startswith("/*", i):
+                end = source.find("*/", i + 2)
+                if end < 0:
+                    raise Bad
+                for raw in source[i + 2 : end].splitlines():
+                    note = raw.strip().lstrip("*").strip()
+                    if note:
+                        tokens.append(("comment", note))
+                i = end + 2
+                continue
+            if ch in "\"'":
+                j = i + 1
+                while j < len(source) and source[j] != ch:
+                    if ch == '"' and source[j] == "\\":
+                        j += 1
+                    j += 1
+                if j >= len(source):
+                    raise Bad
+                raw = source[i + 1 : j]
+                tokens.append(("string", unescape(raw) if ch == '"' else raw))
+                i = j + 1
+                continue
+            if ch in ";{}":
+                tokens.append(("symbol", ch))
+                i += 1
+                continue
+            if ch == "+" and not (i + 1 < len(source) and source[i + 1].isdigit()):
+                tokens.append(("symbol", "+"))
+                i += 1
+                continue
+            j = i
+            while j < len(source):
+                nxt = source[j]
+                if nxt.isspace() or nxt in ";{}\"'":
+                    break
+                if source.startswith(("//", "/*"), j):
+                    break
+                j += 1
+            if j == i:
+                raise Bad
+            tokens.append(("word", source[i:j]))
+            i = j
+        tokens.append(("eof", ""))
+        return tokens
+
+    try:
+        tokens = tokenize(text)
+    except Bad:
+        return []
+    pos = {"i": 0}
+
+    def peek() -> tuple[str, str]:
+        while tokens[pos["i"]][0] == "comment":
+            add(tokens[pos["i"]][1])
+            pos["i"] += 1
+        return tokens[pos["i"]]
+
+    def take() -> tuple[str, str]:
+        token = peek()
+        pos["i"] += 1
+        return token
+
+    def valid_segment(segment: str) -> bool:
+        if not segment or not (segment[0].isalpha() or segment[0] == "_"):
+            return False
+        return all(ch.isalnum() or ch in "_-." for ch in segment)
+
+    def statement(depth: int) -> tuple[str, list[str]]:
+        if depth > 50:
+            raise Bad
+        kind, keyword = take()
+        if kind != "word":
+            raise Bad
+        if ":" in keyword:
+            parts = keyword.split(":")
+            if len(parts) != 2 or not all(valid_segment(part) for part in parts):
+                raise Bad
+            label = keyword
+            extension = True
+        elif keyword in _YANG_LABELS:
+            if depth and keyword in ("module", "submodule"):
+                raise Bad
+            label = _YANG_LABELS[keyword]
+            extension = False
+        else:
+            raise Bad
+        kind, value = peek()
+        argument = ""
+        has_argument = kind in ("string", "word")
+        if kind == "string":
+            argument = take()[1]
+            while peek() == ("symbol", "+"):
+                take()
+                kind, part = take()
+                if kind != "string":
+                    raise Bad
+                argument += part
+        elif kind == "word":
+            argument = take()[1]
+        if not extension:
+            if keyword in _YANG_NO_ARGUMENT:
+                if has_argument:
+                    raise Bad
+            elif not has_argument:
+                raise Bad
+        add(" ".join([label, argument]) if argument else label)
+        kind, value = take()
+        children: list[str] = []
+        if (kind, value) == ("symbol", ";"):
+            return keyword, children
+        if (kind, value) != ("symbol", "{"):
+            raise Bad
+        while peek() != ("symbol", "}"):
+            if peek()[0] == "eof":
+                raise Bad
+            child, _ = statement(depth + 1)
+            children.append(child)
+        take()
+        return keyword, children
+
+    try:
+        keyword, children = statement(0)
+        if keyword not in ("module", "submodule"):
+            return []
+        if peek()[0] != "eof":
+            return []
+    except Bad:
+        return []
+    if keyword == "module":
+        if "namespace" not in children or "prefix" not in children:
+            return []
+    elif "belongs-to" not in children:
+        return []
+    if not any(child in _YANG_DEFINITIONS for child in children):
+        return []
+    if not lines:
+        return []
+    return lines
+
+
+def _expand_yang(document: Path) -> list[tuple[str, str]]:
+    """展开 YANG → [(text, URL)]。
+
+    与 RNC 同缓存口径
+    （ADR-1003）：模块与叶
+    抽成单个纯文本 .txt 进
+    typetype-import-yang 缓
+    存；坏文件/没有可抽文字
+    回 []，调用方按空包承
+    接。只读本地文件。行/字
+    数封顶同 RNC。
+    """
+    if not document.name.lower().endswith(YANG_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-yang")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "YANG", _yang_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -44899,6 +45268,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_rnc(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(YANG_SUFFIXES):
+            # ADR-1003：YANG 模块与
+            # 叶抽成单个文本进文
+            # 本组（占原文件在队
+            # 列中的位置）；不存
+            # 在的无从展开、不按
+            # 后缀照收（同 RNC）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_yang(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

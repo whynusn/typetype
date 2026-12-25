@@ -170,6 +170,7 @@ from .import_expand import (
     SCH_SUFFIXES,
     DTD_SUFFIXES,
     RNC_SUFFIXES,
+    YANG_SUFFIXES,
     XSD_SUFFIXES,
     NOTEBOOK_SUFFIXES,
     OFD_SUFFIXES,
@@ -439,7 +440,8 @@ def usage_text(version: str) -> str:
         "  RELAX NG .rng 抽定义与元素为文本（至多 20 个）、\n"
         "  Schematron .sch 抽规则与断言为文本（至多 20 个）、\n"
         "  DTD .dtd 抽元素与属性为文本（至多 20 个）、\n"
-        "  RELAX NG 紧凑语法 .rnc 抽定义与元素为文本（至多 20 个）\n"
+        "  RELAX NG 紧凑语法 .rnc 抽定义与元素为文本（至多 20 个）、\n"
+        "  YANG .yang 抽模块与叶为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -2086,6 +2088,21 @@ def _open_arg_kind(
                 "可抽文字的文档读不出文字）"
             )
         return "rnc", None
+    if lowered.endswith(YANG_SUFFIXES):
+        # ADR-1003：YANG 与 RNC
+        # 同口径预扫分类单点，
+        # 无可抽文字/坏文件明
+        # 说退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"YANG 里没有可导入的文本: {_echo(arg)}"
+                "（抽模块与叶，损坏或没有"
+                "可抽文字的文档读不出文字）"
+            )
+        return "yang", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -2356,6 +2373,7 @@ def evaluate_cli_args(
                 "sch",
                 "dtd",
                 "rnc",
+                "yang",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -2597,6 +2615,8 @@ def evaluate_cli_args(
                 if kind == "dtd"
                 else "RELAX NG 紧凑语法"
                 if kind == "rnc"
+                else "YANG"
+                if kind == "yang"
                 else _KIND_LABELS[kind]
             )
             return _error(
