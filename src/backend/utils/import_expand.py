@@ -1802,6 +1802,17 @@ WSDL_SUFFIXES = (".wsdl",)
 # 拒绝。只认专用扩展名
 # .xsl 与 .xslt。
 XSLT_SUFFIXES = (".xsl", ".xslt")
+# XProc 后缀（ADR-1007）：
+# .xpl 是 XProc XML 管道
+# （declare-step/pipeline/
+# library、input/output
+# 端口、option/variable
+# 与步骤流水线）。判定一律
+# name.lower().endswith；
+# 根不对、缺 version、没有
+# 步骤、语法损坏整份拒绝。
+# 只认专用扩展名 .xpl。
+XPROC_SUFFIXES = (".xpl",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2756,6 +2767,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 出的正文占原文件位
                 # 置。
                 for member_kind, member_url in _expand_xslt(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(XPROC_SUFFIXES):
+                # ADR-1007：夹内 XProc
+                # 同顶层口径展开，抽
+                # 出的正文占原文件位
+                # 置。
+                for member_kind, member_url in _expand_xproc(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -45543,6 +45562,512 @@ def _expand_xslt(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "XSLT", _xslt_lines(document))
 
 
+_MAX_XPROC_LINES = 100_000
+_MAX_XPROC_TEXT_CHARS = 16_000_000
+_XPROC_NS = "http://www.w3.org/ns/xproc"
+_XPROC_STEP_WORDS = {
+    "add-attribute": "加属性",
+    "add-xml-base": "加XML基址",
+    "archive": "打包归档",
+    "cast-content-type": "内容类型转换",
+    "compare": "比较",
+    "compress": "压缩",
+    "count": "计数",
+    "create-tempfile": "建临时文件",
+    "decode": "解码",
+    "delete": "删除",
+    "directory-list": "目录列表",
+    "encode": "编码",
+    "error": "报错",
+    "escape-markup": "转义标记",
+    "exec": "执行命令",
+    "file-copy": "文件复制",
+    "file-delete": "文件删除",
+    "file-info": "文件信息",
+    "file-mkdir": "建目录",
+    "file-move": "文件移动",
+    "file-touch": "文件触碰",
+    "hash": "哈希",
+    "http-request": "HTTP请求",
+    "identity": "恒等",
+    "insert": "插入",
+    "json-to-xml": "JSON转XML",
+    "label-elements": "元素标号",
+    "load": "加载",
+    "make-absolute-uris": "绝对化地址",
+    "namespace-rename": "命名空间重命名",
+    "os-info": "系统信息",
+    "pack": "配对打包",
+    "rename": "重命名",
+    "replace": "替换",
+    "run": "运行管道",
+    "set-attributes": "设属性",
+    "sink": "汇点",
+    "split-sequence": "拆分序列",
+    "store": "存储",
+    "string-replace": "字符串替换",
+    "text-count": "文本计数",
+    "text-join": "文本连接",
+    "text-replace": "文本替换",
+    "unarchive": "解包归档",
+    "unescape-markup": "反转义标记",
+    "unwrap": "解包",
+    "uuid": "生成UUID",
+    "validate-with-relax-ng": "RELAX NG校验",
+    "validate-with-schematron": "Schematron校验",
+    "validate-with-xml-schema": "模式校验",
+    "wrap": "包裹",
+    "wrap-sequence": "包裹序列",
+    "www-form-urldecode": "表单解码",
+    "www-form-urlencode": "表单编码",
+    "xinclude": "XInclude展开",
+    "xml-to-json": "XML转JSON",
+    "xquery": "XQuery查询",
+    "xslt": "XSLT转换",
+}
+_XPROC_COMPOUND = frozenset({"choose", "for-each", "group", "if", "try", "viewport"})
+
+
+def _xproc_lines(document: Path) -> list[str]:
+    """一份 XProc 管道 → 步骤与端口行（坏文件回空）。
+
+    .xpl 是 XProc XML 管道（根 declare-step/
+    pipeline/library，p:input/p:output 是端
+    口、p:option/p:variable 是选项变量、步
+    骤按文档序串成流水线，p:documentation
+    是人写的说明）。抽取口径：声明作首行，
+    导入只出文件名不跟随，端口/选项/变量逐
+    行，步骤（内置步出中文名、自定义步出本
+    地名）与输入/选项绑定、管道连接、内联文
+    字、选择/逐个/尝试等复合步逐行。XML 走
+    _parse_outline_xml 有界单点（ENTITY 声明
+    拒绝、GBK 编码声明回落）；文件封顶
+    64MiB，行/字数封顶同 XSLT。根不对、命名
+    空间不对、pipeline/library 缺 version、
+    端口/选项/变量缺 name、when/if 缺 test、
+    viewport 缺 match、未知 p: 元素、没有步
+    骤、没有可抽文字整份拒绝。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None:
+        return []
+
+    def uri_of(element: ElementTree.Element) -> str:
+        if element.tag.startswith("{"):
+            return element.tag[1:].split("}", 1)[0]
+        return ""
+
+    root_tag = _local_tag(root.tag).lower()
+    root_uri = uri_of(root)
+    if root_tag not in ("declare-step", "pipeline", "library"):
+        return []
+    if root_uri not in ("", _XPROC_NS):
+        return []
+
+    class Bad(Exception):
+        pass
+
+    lines: list[str] = []
+    state = {"total": 0, "steps": 0, "nodes": 0}
+
+    def add(line: str) -> None:
+        line = " ".join(line.split())
+        if not line:
+            return
+        if len(lines) >= _MAX_XPROC_LINES:
+            return
+        if state["total"] + len(line) > _MAX_XPROC_TEXT_CHARS:
+            return
+        state["total"] += len(line)
+        lines.append(line)
+
+    def add_text(text: str | None) -> None:
+        if text:
+            for raw in text.splitlines():
+                add(raw)
+
+    def tick(depth: int) -> None:
+        state["nodes"] += 1
+        if depth > 100 or state["nodes"] > 1_000_000:
+            raise Bad
+
+    def attr(element: ElementTree.Element, name: str) -> str:
+        return _xmi_attr(element, name).strip()
+
+    def is_p(element: ElementTree.Element) -> bool:
+        uri = uri_of(element)
+        if uri == _XPROC_NS:
+            return True
+        return uri == "" and root_uri == ""
+
+    def required(element: ElementTree.Element, name: str) -> str:
+        value = attr(element, name)
+        if not value:
+            raise Bad
+        return value
+
+    def name_of(element: ElementTree.Element) -> str:
+        value = required(element, "name")
+        if any(ch.isspace() for ch in value):
+            raise Bad
+        return value
+
+    def href_name(value: str) -> str:
+        name = value.replace("\\", "/").rsplit("/", 1)[-1]
+        name = name.split("?", 1)[0].split("#", 1)[0]
+        if not name:
+            raise Bad
+        return name
+
+    def version_of(element: ElementTree.Element) -> str:
+        version = attr(element, "version")
+        if version and any(ch.isspace() for ch in version):
+            raise Bad
+        return version
+
+    def declare_line(element: ElementTree.Element, tag: str) -> None:
+        version = version_of(element)
+        if tag in ("pipeline", "library") and not version:
+            raise Bad
+        if tag == "declare-step" and not version and not attr(element, "type"):
+            raise Bad
+        word = {
+            "declare-step": "步骤声明",
+            "pipeline": "管道",
+            "library": "管道库",
+        }[tag]
+        parts = [word]
+        if attr(element, "type"):
+            parts.append(attr(element, "type"))
+        if attr(element, "name"):
+            parts.append(name_of(element))
+        if version:
+            parts.extend(["版本", version])
+        add(" ".join(parts))
+
+    def port(element: ElementTree.Element, word: str) -> None:
+        port_name = required(element, "port")
+        if any(ch.isspace() for ch in port_name):
+            raise Bad
+        parts = [word, port_name]
+        for key in ("primary", "sequence", "content-types", "select"):
+            if attr(element, key):
+                parts.append(attr(element, key))
+        if attr(element, "href"):
+            parts.append(href_name(attr(element, "href")))
+        add(" ".join(parts))
+
+    def binding_children(element: ElementTree.Element, depth: int) -> None:
+        add_text(element.text)
+        for child in element:
+            tick(depth)
+            if not is_p(child):
+                for raw in "".join(child.itertext()).splitlines():
+                    add(raw)
+                add_text(child.tail)
+                continue
+            tag = _local_tag(child.tag).lower()
+            if tag == "pipe":
+                step_name = attr(child, "step")
+                port_name = attr(child, "port")
+                if not step_name and not port_name:
+                    raise Bad
+                add(" ".join(part for part in ("管道", step_name, port_name) if part))
+            elif tag == "document":
+                add(" ".join(["文档", href_name(required(child, "href"))]))
+            elif tag == "inline":
+                add("内联")
+                for raw in "".join(child.itertext()).splitlines():
+                    add(raw)
+            elif tag == "empty":
+                add("空文档")
+            elif tag == "data":
+                parts = ["数据"]
+                if attr(child, "content-type"):
+                    parts.append(attr(child, "content-type"))
+                if attr(child, "href"):
+                    parts.append(href_name(attr(child, "href")))
+                add(" ".join(parts))
+                add_text(child.text)
+            elif tag == "documentation":
+                for raw in "".join(child.itertext()).splitlines():
+                    if raw.strip():
+                        add(" ".join(["说明", raw]))
+            else:
+                raise Bad
+            add_text(child.tail)
+
+    def step_children(element: ElementTree.Element, depth: int) -> None:
+        add_text(element.text)
+        for child in element:
+            tick(depth)
+            if not is_p(child):
+                for raw in "".join(child.itertext()).splitlines():
+                    add(raw)
+                add_text(child.tail)
+                continue
+            tag = _local_tag(child.tag).lower()
+            if tag == "with-input":
+                parts = ["输入绑定", required(child, "port")]
+                if attr(child, "select"):
+                    parts.append(attr(child, "select"))
+                if attr(child, "href"):
+                    parts.append(href_name(attr(child, "href")))
+                add(" ".join(parts))
+                binding_children(child, depth + 1)
+            elif tag in ("with-option", "with-param"):
+                word = "选项绑定" if tag == "with-option" else "参数绑定"
+                parts = [word, name_of(child)]
+                if attr(child, "select"):
+                    parts.append(attr(child, "select"))
+                add(" ".join(parts))
+                binding_children(child, depth + 1)
+            elif tag in ("input", "output"):
+                port(child, "输入端口" if tag == "input" else "输出端口")
+                binding_children(child, depth + 1)
+            elif tag == "log":
+                parts = ["日志", required(child, "port")]
+                if attr(child, "href"):
+                    parts.append(href_name(attr(child, "href")))
+                add(" ".join(parts))
+            elif tag == "pipe":
+                step_name = attr(child, "step")
+                port_name = attr(child, "port")
+                if not step_name and not port_name:
+                    raise Bad
+                add(" ".join(part for part in ("管道", step_name, port_name) if part))
+            elif tag == "document":
+                add(" ".join(["文档", href_name(required(child, "href"))]))
+            elif tag == "inline":
+                add("内联")
+                for raw in "".join(child.itertext()).splitlines():
+                    add(raw)
+            elif tag == "empty":
+                add("空文档")
+            elif tag == "data":
+                add("数据")
+                add_text(child.text)
+            elif tag == "documentation":
+                for raw in "".join(child.itertext()).splitlines():
+                    if raw.strip():
+                        add(" ".join(["说明", raw]))
+            elif tag in _XPROC_COMPOUND or tag in _XPROC_STEP_WORDS:
+                step(child, depth)
+            elif tag in ("when", "otherwise", "catch", "finally"):
+                raise Bad
+            else:
+                raise Bad
+            add_text(child.tail)
+
+    def step(element: ElementTree.Element, depth: int) -> None:
+        tick(depth)
+        tag = _local_tag(element.tag).lower()
+        state["steps"] += 1
+        if tag == "choose":
+            add("选择")
+            whens = 0
+            for child in element:
+                tick(depth + 1)
+                if not is_p(child):
+                    raise Bad
+                ctag = _local_tag(child.tag).lower()
+                if ctag == "when":
+                    whens += 1
+                    add(" ".join(["当", required(child, "test")]))
+                elif ctag == "otherwise":
+                    add("否则")
+                else:
+                    raise Bad
+                body(child, depth + 2)
+            if not whens:
+                raise Bad
+            return
+        if tag == "try":
+            add("尝试")
+            catches = 0
+            for child in element:
+                tick(depth + 1)
+                if not is_p(child):
+                    raise Bad
+                ctag = _local_tag(child.tag).lower()
+                if ctag == "catch":
+                    catches += 1
+                    parts = ["捕获"]
+                    if attr(child, "code"):
+                        parts.append(attr(child, "code"))
+                    if attr(child, "name"):
+                        parts.append(name_of(child))
+                    add(" ".join(parts))
+                    body(child, depth + 2)
+                elif ctag == "finally":
+                    catches += 1
+                    add("最后")
+                    body(child, depth + 2)
+                else:
+                    step_or_foreign(child, depth + 1)
+            if not catches:
+                raise Bad
+            return
+        if tag == "for-each":
+            parts = ["逐个"]
+            if attr(element, "name"):
+                parts.append(name_of(element))
+            if attr(element, "select"):
+                parts.append(attr(element, "select"))
+            add(" ".join(parts))
+            body(element, depth + 1)
+            return
+        if tag == "viewport":
+            parts = ["视口", required(element, "match")]
+            if attr(element, "name"):
+                parts.append(name_of(element))
+            add(" ".join(parts))
+            body(element, depth + 1)
+            return
+        if tag == "group":
+            parts = ["分组"]
+            if attr(element, "name"):
+                parts.append(name_of(element))
+            add(" ".join(parts))
+            body(element, depth + 1)
+            return
+        if tag == "if":
+            parts = ["条件", required(element, "test")]
+            if attr(element, "name"):
+                parts.append(name_of(element))
+            add(" ".join(parts))
+            body(element, depth + 1)
+            return
+        word = _XPROC_STEP_WORDS.get(tag)
+        if word is None:
+            if is_p(element):
+                raise Bad
+            word = " ".join(["步骤", _local_tag(element.tag)])
+        parts = [word]
+        if attr(element, "name") and not (
+            word.startswith("步骤") and name_of(element) == _local_tag(element.tag)
+        ):
+            parts.append(name_of(element))
+        for key in (
+            "href",
+            "match",
+            "test",
+            "method",
+            "content-type",
+            "encoding",
+            "pattern",
+            "replacement",
+            "attribute-name",
+            "new-name",
+            "position",
+            "select",
+            "code",
+            "algorithm",
+            "message",
+        ):
+            if attr(element, key):
+                value = attr(element, key)
+                if key == "href":
+                    value = href_name(value)
+                parts.append(value)
+        add(" ".join(parts))
+        step_children(element, depth + 1)
+
+    def step_or_foreign(element: ElementTree.Element, depth: int) -> None:
+        if is_p(element):
+            step(element, depth)
+        elif uri_of(element):
+            step(element, depth)
+        else:
+            for raw in "".join(element.itertext()).splitlines():
+                add(raw)
+
+    def body(
+        element: ElementTree.Element, depth: int, allow_custom: bool = True
+    ) -> None:
+        add_text(element.text)
+        for child in element:
+            tick(depth)
+            if not is_p(child):
+                if uri_of(child) and allow_custom:
+                    step(child, depth)
+                else:
+                    for raw in "".join(child.itertext()).splitlines():
+                        add(raw)
+                add_text(child.tail)
+                continue
+            tag = _local_tag(child.tag).lower()
+            if tag == "documentation":
+                for raw in "".join(child.itertext()).splitlines():
+                    if raw.strip():
+                        add(" ".join(["说明", raw]))
+            elif tag in ("import", "import-functions"):
+                word = "导入" if tag == "import" else "导入函数"
+                add(" ".join([word, href_name(required(child, "href"))]))
+            elif tag in ("input", "output"):
+                port(child, "输入端口" if tag == "input" else "输出端口")
+                binding_children(child, depth + 1)
+            elif tag in ("option", "variable"):
+                word = "选项" if tag == "option" else "变量"
+                parts = [word, name_of(child)]
+                for key in ("select", "as", "required", "static"):
+                    if attr(child, key):
+                        parts.append(attr(child, key))
+                add(" ".join(parts))
+                binding_children(child, depth + 1)
+            elif tag in ("iteration-source", "viewport-source"):
+                word = "迭代源" if tag == "iteration-source" else "视口源"
+                parts = [word]
+                if attr(child, "select"):
+                    parts.append(attr(child, "select"))
+                if attr(child, "href"):
+                    parts.append(href_name(attr(child, "href")))
+                add(" ".join(parts))
+                binding_children(child, depth + 1)
+            elif tag == "declare-step":
+                declare_line(child, tag)
+                state["steps"] += 1
+                body(child, depth + 1)
+            elif tag in _XPROC_COMPOUND or tag in _XPROC_STEP_WORDS:
+                step(child, depth)
+            else:
+                raise Bad
+            add_text(child.tail)
+
+    try:
+        declare_line(root, root_tag)
+        body(root, 1, allow_custom=root_tag != "library")
+    except Bad:
+        return []
+    if not state["steps"] or len(lines) < 2:
+        return []
+    return lines
+
+
+def _expand_xproc(document: Path) -> list[tuple[str, str]]:
+    """展开 XProc → [(text, URL)]。
+
+    与 XSLT 同缓存口径（ADR-1007）：步骤与端
+    口抽成单个纯文本 .txt 进
+    typetype-import-xproc 缓存；坏文件/没有
+    可抽文字回 []，调用方按空包承接。只读本
+    地文件。行/字数封顶同 XSLT。
+    """
+    if not document.name.lower().endswith(XPROC_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-xproc")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "XProc", _xproc_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -46915,6 +47440,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_xslt(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(XPROC_SUFFIXES):
+            # ADR-1007：XProc 步骤与
+            # 端口抽成单个文本进文
+            # 本组（占原文件在队列
+            # 中的位置）；不存在的
+            # 无从展开、不按后缀照
+            # 收（同 XSLT）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_xproc(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
