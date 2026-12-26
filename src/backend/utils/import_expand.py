@@ -2026,6 +2026,19 @@ DRL_SUFFIXES = (".drl",)
 # .prolog（.pl/.pro 同名
 # 泛用，不认）。
 PROLOG_SUFFIXES = (".prolog",)
+# MiniZinc 约束模型后缀（ADR-1027）：
+# .mzn 是 MiniZinc 约束
+# 模型文件（声明/约束/
+# 求解/输出条目）。
+# 判定一律
+# name.lower().endswith；
+# 缺分号/条目形不符/无
+# 约束求解定义整份拒绝，
+# 不求解、不跟随
+# include。只认专用扩
+# 展名 .mzn（数据文件
+# .dzn 不是模型，不认）。
+MZN_SUFFIXES = (".mzn",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3140,6 +3153,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 开，抽出的正文占原
                 # 文件位置。
                 for member_kind, member_url in _expand_prolog(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(MZN_SUFFIXES):
+                # ADR-1027：夹内 MiniZinc
+                # 模型同顶层口径展
+                # 开，抽出的正文占原
+                # 文件位置。
+                for member_kind, member_url in _expand_mzn(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -55985,6 +56006,398 @@ def _expand_prolog(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "PROLOG", _prolog_lines(document))
 
 
+# ---- MiniZinc 约束模型展开（ADR-1027） ----
+_MAX_MZN_LINES = 100_000
+_MAX_MZN_TEXT_CHARS = 16_000_000
+_MAX_MZN_TOKENS = 2_000_000
+_MAX_MZN_DEPTH = 64
+_MZN_OPERATORS = (
+    "<->",
+    "->",
+    "<-",
+    "/\\",
+    "\\/",
+    "!=",
+    "<=",
+    ">=",
+    "==",
+    "++",
+    "::",
+    "..",
+)
+
+
+def _mzn_lines(document: Path) -> list[str]:
+    """一份 MiniZinc 模型 → 条目行（坏回空）。
+
+    .mzn 是 MiniZinc 约束
+    模型文件：条目以分号结
+    尾，分 include、声明、
+    赋值、constraint 约束、
+    solve 求解、output 输
+    出、predicate/function/
+    test/annotation/enum 定
+    义，% 行注释与 /* */
+    块注释，字符串可带
+    \\( ) 插值。抽取口径：
+    各条目逐条渲染，include
+    只渲染不跟随拉文件，约
+    束与求解目标只渲染不求
+    解。编码走
+    decode_local_text 单点；
+    文件封顶 64MiB，行/字数
+    封顶同 Prolog 规则。没
+    有约束/求解/定义（只有
+    include/声明/赋值）、条
+    目缺分号、include 不是
+    字符串、solve 缺
+    satisfy/minimize/
+    maximize、output 不是
+    数组字面量、约束为空、
+    声明/赋值两侧为空、括号
+    /引号/注释不闭合整份拒
+    绝，不求解任何模型。只
+    认专用扩展名 .mzn（数据
+    文件 .dzn 只有赋值、不
+    是模型，不认）。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_MZN_LINES or len(text) > _MAX_MZN_TEXT_CHARS:
+        return []
+
+    # 分词：标识符/数字/字符串/算子/标点；注释跳过。
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    size = len(text)
+    while pos < size:
+        char = text[pos]
+        if char in " \t\r\n\f\v":
+            pos += 1
+            continue
+        if char == "%":
+            end = text.find("\n", pos)
+            pos = size if end < 0 else end
+            continue
+        if text.startswith("/*", pos):
+            end = text.find("*/", pos + 2)
+            if end < 0:
+                return []
+            pos = end + 2
+            continue
+        if char == '"':
+            # 字符串可带 \( ) 插值，插值内可再嵌字符串。
+            end = pos + 1
+            depth = 0
+            closed = False
+            while end < size:
+                cur = text[end]
+                if cur == "\n":
+                    return []
+                if depth == 0 and cur == '"':
+                    closed = True
+                    end += 1
+                    break
+                if cur == "\\" and end + 1 < size:
+                    if text[end + 1] == "(":
+                        depth += 1
+                    end += 2
+                    continue
+                if depth > 0 and cur == '"':
+                    end += 1
+                    while end < size and text[end] not in '"\n':
+                        end += 2 if text[end] == "\\" else 1
+                    if end >= size or text[end] == "\n":
+                        return []
+                    end += 1
+                    continue
+                if depth > 0 and cur == "(":
+                    depth += 1
+                elif depth > 0 and cur == ")":
+                    depth -= 1
+                end += 1
+            if not closed:
+                return []
+            tokens.append(("string", text[pos:end]))
+            pos = end
+            continue
+        if char == "'":
+            end = text.find("'", pos + 1)
+            if end < 0 or "\n" in text[pos:end]:
+                return []
+            if end == pos + 1:
+                return []
+            tokens.append(("ident", text[pos : end + 1]))
+            pos = end + 1
+            continue
+        if char.isalpha() or char == "_":
+            end = pos + 1
+            while end < size and (text[end].isalnum() or text[end] == "_"):
+                end += 1
+            tokens.append(("ident", text[pos:end]))
+            pos = end
+            continue
+        if char.isdigit() or (
+            char == "." and pos + 1 < size and text[pos + 1].isdigit()
+        ):
+            end = pos
+            if text.startswith(("0x", "0X", "0o", "0O"), pos):
+                end = pos + 2
+                while end < size and (text[end].isalnum() or text[end] == "_"):
+                    end += 1
+            else:
+                while end < size and (text[end].isdigit() or text[end] == "_"):
+                    end += 1
+                # 小数点后跟数字才并入，区间 .. 不吞。
+                if end + 1 < size and text[end] == "." and text[end + 1].isdigit():
+                    end += 1
+                    while end < size and (text[end].isdigit() or text[end] == "_"):
+                        end += 1
+                if end < size and text[end] in "eE":
+                    exp = end + 1
+                    if exp < size and text[exp] in "+-":
+                        exp += 1
+                    if exp < size and text[exp].isdigit():
+                        end = exp
+                        while end < size and text[end].isdigit():
+                            end += 1
+            tokens.append(("number", text[pos:end]))
+            pos = end
+            continue
+        matched = next(
+            (op for op in _MZN_OPERATORS if text.startswith(op, pos)),
+            None,
+        )
+        if matched:
+            tokens.append(("operator", matched))
+            pos += len(matched)
+            continue
+        if char in "()[]{},;:.|=<>+-*/^":
+            tokens.append(("symbol", char))
+            pos += 1
+            continue
+        return []
+    if len(tokens) > _MAX_MZN_TOKENS or not tokens:
+        return []
+
+    def render_items(items: list[tuple[str, str]]) -> str:
+        out = ""
+        for at, (_kind, value) in enumerate(items):
+            prev = items[at - 1][1] if at else ""
+            if not out:
+                out = value
+            elif value in {",", ")", "]", "}", ":"}:
+                out += value
+            elif value == ".." or prev == "..":
+                out += value
+            elif value == "." or prev == ".":
+                out += value
+            elif prev in {"(", "[", "{"}:
+                out += value
+            elif value == "|" and prev == "[":
+                out += value
+            elif value == "]" and prev == "|":
+                out += value
+            elif value in {"(", "["} and (prev[-1].isalnum() or prev[-1] in "_')]}"):
+                out += value
+            elif prev in {"+", "-"} and (
+                at < 2
+                or items[at - 2][0] == "operator"
+                or items[at - 2][1] in {"(", "[", "{", ",", ":", "=", "<", ">", "|"}
+                or items[at - 2][1]
+                in {"if", "then", "else", "where", "in", "not", "let"}
+            ):
+                # 一元正负号紧贴后项。
+                out += value
+            else:
+                out += " " + value
+        return out
+
+    def top_level(items: list[tuple[str, str]], value: str) -> int:
+        level = 0
+        for at, (_kind, item) in enumerate(items):
+            if item in {"(", "[", "{"}:
+                level += 1
+            elif item in {")", "]", "}"}:
+                level -= 1
+            elif level == 0 and item == value:
+                return at
+        return -1
+
+    lines = ["MiniZinc 约束模型"]
+    constructs = 0
+
+    def flush(items: list[tuple[str, str]]) -> bool:
+        nonlocal constructs
+        if not items or items[0][0] != "ident":
+            return False
+        head = items[0][1]
+        rest = items[1:]
+        if head == "include":
+            if len(rest) != 1 or rest[0][0] != "string":
+                return False
+            lines.append(f"包含 {rest[0][1]}")
+            return True
+        if head == "constraint":
+            if not rest:
+                return False
+            lines.append(f"约束 {render_items(rest)}")
+            constructs += 1
+            return True
+        if head == "solve":
+            # 注解 :: 组之后须是 satisfy/minimize/maximize。
+            at = 0
+            while at < len(rest) and rest[at][1] == "::":
+                at += 1
+                if at >= len(rest) or rest[at][0] != "ident":
+                    return False
+                at += 1
+                if at < len(rest) and rest[at][1] == "(":
+                    level = 0
+                    while at < len(rest):
+                        if rest[at][1] in {"(", "[", "{"}:
+                            level += 1
+                        elif rest[at][1] in {")", "]", "}"}:
+                            level -= 1
+                            if level == 0:
+                                at += 1
+                                break
+                        at += 1
+                    else:
+                        return False
+            if at >= len(rest) or rest[at][1] not in {
+                "satisfy",
+                "minimize",
+                "maximize",
+            }:
+                return False
+            if rest[at][1] == "satisfy" and at != len(rest) - 1:
+                return False
+            if rest[at][1] != "satisfy" and at == len(rest) - 1:
+                return False
+            lines.append(f"求解 {render_items(rest)}")
+            constructs += 1
+            return True
+        if head == "output":
+            at = 0
+            while at < len(rest) and rest[at][1] == "::":
+                at += 1
+                if at >= len(rest) or rest[at][0] != "ident":
+                    return False
+                at += 1
+                if at < len(rest) and rest[at][1] == "(":
+                    level = 0
+                    while at < len(rest):
+                        if rest[at][1] in {"(", "[", "{"}:
+                            level += 1
+                        elif rest[at][1] in {")", "]", "}"}:
+                            level -= 1
+                            if level == 0:
+                                at += 1
+                                break
+                        at += 1
+                    else:
+                        return False
+            body = rest[at:]
+            if len(body) < 2 or body[0][1] != "[" or body[-1][1] != "]":
+                return False
+            lines.append(f"输出 {render_items(rest)}")
+            return True
+        labels = {
+            "predicate": "谓词",
+            "function": "函数",
+            "test": "测试",
+            "annotation": "注解",
+            "enum": "枚举",
+        }
+        if head in labels:
+            if not rest:
+                return False
+            if head == "function":
+                # 返回类型后须有 : 名字。
+                colon = top_level(rest, ":")
+                if colon <= 0 or colon == len(rest) - 1:
+                    return False
+                if rest[colon + 1][0] != "ident":
+                    return False
+            elif rest[0][0] != "ident":
+                return False
+            lines.append(f"{labels[head]} {render_items(rest)}")
+            constructs += 1
+            return True
+        colon = top_level(items, ":")
+        equals = top_level(items, "=")
+        if colon > 0 and (equals < 0 or colon < equals):
+            if colon == len(items) - 1:
+                return False
+            lines.append(f"声明 {render_items(items)}")
+            return True
+        if equals > 0:
+            if equals == len(items) - 1:
+                return False
+            # 赋值左值须是名字或名字下标。
+            if items[0][0] != "ident":
+                return False
+            if equals > 1 and not (items[1][1] == "[" and items[equals - 1][1] == "]"):
+                return False
+            lines.append(f"赋值 {render_items(items)}")
+            return True
+        return False
+
+    item: list[tuple[str, str]] = []
+    depth = 0
+    for kind, value in tokens:
+        if value in {"(", "[", "{"}:
+            depth += 1
+            if depth > _MAX_MZN_DEPTH:
+                return []
+        elif value in {")", "]", "}"}:
+            depth -= 1
+            if depth < 0:
+                return []
+        if value == ";" and depth == 0:
+            if not flush(item):
+                return []
+            item = []
+        else:
+            item.append((kind, value))
+    if item or depth != 0 or constructs == 0:
+        return []
+    if len(lines) > _MAX_MZN_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_MZN_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_mzn(document: Path) -> list[tuple[str, str]]:
+    """展开 MiniZinc 模型 → [(text, URL)]。
+
+    与 Prolog 规则同缓存口
+    径（ADR-1027）：条目抽
+    成单个纯文本 .txt 进
+    typetype-import-mzn 缓
+    存；坏文件/没有约束求
+    解定义回 []，调用方按
+    空包承接。只读本地文
+    件，不求解、不跟随
+    include。行/字数封顶
+    同 Prolog 规则。
+    """
+    if not document.name.lower().endswith(MZN_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-mzn")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "MZN", _mzn_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -57602,6 +58015,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_prolog(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(MZN_SUFFIXES):
+            # ADR-1027：MiniZinc 模型
+            # 抽成单个文本进文本组
+            # （占原文件在队列中的
+            # 位置）；不存在的无从
+            # 展开、不按后缀照收
+            # （同 Prolog 规则）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_mzn(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

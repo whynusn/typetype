@@ -192,6 +192,7 @@ from .import_expand import (
     CLP_SUFFIXES,
     DRL_SUFFIXES,
     PROLOG_SUFFIXES,
+    MZN_SUFFIXES,
     SSML_SUFFIXES,
     XSLT_SUFFIXES,
     XSD_SUFFIXES,
@@ -487,7 +488,8 @@ def usage_text(version: str) -> str:
         "  OWL/XML 本体 .owx 抽声明与公理为文本（至多 20 个）、\n"
         "  CLIPS 规则 .clp 抽模板与规则为文本（至多 20 个）、\n"
         "  Drools 规则 .drl 抽类型与规则为文本（至多 20 个）、\n"
-        "  Prolog 规则 .prolog 抽事实与规则为文本（至多 20 个）\n"
+        "  Prolog 规则 .prolog 抽事实与规则为文本（至多 20 个）、\n"
+        "  MiniZinc 约束模型 .mzn 抽声明与约束为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -2500,6 +2502,21 @@ def _open_arg_kind(
                 "子句的文档读不出文字）"
             )
         return "prolog", None
+    if lowered.endswith(MZN_SUFFIXES):
+        # ADR-1027：MiniZinc 模型与
+        # Prolog 规则同口径预
+        # 扫分类单点，无可抽文字/
+        # 坏文件明说明退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"MiniZinc 约束模型里没有可导入的文本: {_echo(arg)}"
+                "（抽声明与约束，损坏或没有"
+                "约束求解定义的文档读不出文字）"
+            )
+        return "mzn", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -2794,6 +2811,7 @@ def evaluate_cli_args(
                 "clp",
                 "drl",
                 "prolog",
+                "mzn",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -3083,6 +3101,8 @@ def evaluate_cli_args(
                 if kind == "drl"
                 else "Prolog 规则"
                 if kind == "prolog"
+                else "MiniZinc 约束模型"
+                if kind == "mzn"
                 else _KIND_LABELS[kind]
             )
             return _error(
