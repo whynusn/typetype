@@ -1044,6 +1044,7 @@
 | 1025 | [Drools 规则 .drl 导入](./1025-drl-import.md) | 2026-12-26 | accepted |
 | 1026 | [Prolog 规则 .prolog 导入](./1026-prolog-import.md) | 2026-12-26 | accepted |
 | 1027 | [MiniZinc 约束模型 .mzn 导入](./1027-mzn-import.md) | 2026-12-26 | accepted |
+| 1028 | [ASP 回答集程序 .lp 导入](./1028-lp-import.md) | 2026-12-26 | accepted |
 
 ---
 

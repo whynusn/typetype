@@ -2039,6 +2039,20 @@ PROLOG_SUFFIXES = (".prolog",)
 # 展名 .mzn（数据文件
 # .dzn 不是模型，不认）。
 MZN_SUFFIXES = (".mzn",)
+# ASP 回答集程序后缀（ADR-1028）：
+# .lp 是 ASP 回答集
+# 程序文件（事实/规则/
+# 约束/选择/# 指令）。
+# 判定一律
+# name.lower().endswith；
+# 缺句点/语句形不符/无
+# 规则约束选择整份拒绝，
+# 不求解、不跟随
+# include、不执行
+# #script。只认专用扩
+# 展名 .lp（.asp 同名
+# 冲突多，不认）。
+LP_SUFFIXES = (".lp",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3161,6 +3175,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 开，抽出的正文占原
                 # 文件位置。
                 for member_kind, member_url in _expand_mzn(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(LP_SUFFIXES):
+                # ADR-1028：夹内 ASP
+                # 程序同顶层口径展
+                # 开，抽出的正文占原
+                # 文件位置。
+                for member_kind, member_url in _expand_lp(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -56398,6 +56420,360 @@ def _expand_mzn(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "MZN", _mzn_lines(document))
 
 
+# ---- ASP 回答集程序展开（ADR-1028） ----
+_MAX_LP_LINES = 100_000
+_MAX_LP_TEXT_CHARS = 16_000_000
+_MAX_LP_TOKENS = 2_000_000
+_MAX_LP_DEPTH = 64
+_LP_OPERATORS = (":-", ":~", "..", "!=", "<=", ">=", "==", "**")
+_LP_DIRECTIVES = {
+    "show": "显示",
+    "const": "常量",
+    "program": "程序",
+    "include": "包含",
+    "external": "外部",
+    "minimize": "最小化",
+    "maximize": "最大化",
+    "edge": "边",
+    "heuristic": "启发",
+    "project": "投影",
+    "theory": "理论",
+    "defined": "已定义",
+}
+_LP_COUNTING_DIRECTIVES = {
+    "show",
+    "external",
+    "minimize",
+    "maximize",
+    "edge",
+    "heuristic",
+    "project",
+    "theory",
+}
+
+
+def _lp_lines(document: Path) -> list[str]:
+    """一份 ASP 程序 → 语句行（坏回空）。
+
+    .lp 是回答集编程
+    （ASP，clingo）程序文
+    件：语句以句点收尾，分
+    事实、规则（头 :- 体）、
+    约束（:- 体）、弱约束
+    （:~ 体后带权重）、选择
+    规则（{ } 头）与 # 指令
+    （show/const/program/
+    include/external/
+    minimize/maximize/
+    edge/heuristic/
+    project/theory/
+    defined），% 行注释与
+    %* *% 块注释，聚合
+    #count{ }、条件文字、
+    区间 .. 同形。抽取口
+    径：各语句逐条渲染，
+    include 只渲染不跟随拉
+    文件，规则与优化目标只
+    渲染不求解，#script 内
+    嵌代码整份拒绝（不执行
+    也不渲染代码）。编码走
+    decode_local_text 单
+    点；文件封顶 64MiB，
+    行/字数封顶同 MiniZinc
+    模型。没有规则/约束/
+    选择/弱约束/计数指令
+    （只有事实/include/
+    const/program）、语句
+    缺句点、include 不是单
+    个字符串、const 缺
+    名 = 值、minimize/
+    maximize 不是 { } 块、
+    未知 # 指令、规则头体
+    任一为空、括号/引号/
+    注释不闭合整份拒绝，
+    不求解任何程序。只认专
+    用扩展名 .lp（.asp 同名
+    冲突多，不认）。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_LP_LINES or len(text) > _MAX_LP_TEXT_CHARS:
+        return []
+
+    # 分词：标识符/变量/数字/字符串/算子/标点；注释跳过。
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    size = len(text)
+    while pos < size:
+        char = text[pos]
+        if char in " \t\r\n\f\v":
+            pos += 1
+            continue
+        if text.startswith("%*", pos):
+            end = text.find("*%", pos + 2)
+            if end < 0:
+                return []
+            pos = end + 2
+            continue
+        if char == "%":
+            end = text.find("\n", pos)
+            pos = size if end < 0 else end
+            continue
+        if char == '"':
+            end = pos + 1
+            closed = False
+            while end < size:
+                cur = text[end]
+                if cur == "\n":
+                    return []
+                if cur == '"':
+                    closed = True
+                    end += 1
+                    break
+                end += 2 if cur == "\\" and end + 1 < size else 1
+            if not closed:
+                return []
+            tokens.append(("string", text[pos:end]))
+            pos = end
+            continue
+        if char.isalpha() or char == "_":
+            end = pos + 1
+            while end < size and (text[end].isalnum() or text[end] == "_"):
+                end += 1
+            tokens.append(("ident", text[pos:end]))
+            pos = end
+            continue
+        if char.isdigit():
+            end = pos
+            while end < size and text[end].isdigit():
+                end += 1
+            # 小数点后跟数字才并入，区间 .. 与句点不吞。
+            if end + 1 < size and text[end] == "." and text[end + 1].isdigit():
+                end += 1
+                while end < size and text[end].isdigit():
+                    end += 1
+            tokens.append(("number", text[pos:end]))
+            pos = end
+            continue
+        matched = next(
+            (op for op in _LP_OPERATORS if text.startswith(op, pos)),
+            None,
+        )
+        if matched:
+            tokens.append(("operator", matched))
+            pos += len(matched)
+            continue
+        if char in "()[]{},;:.|=<>+-*/\\^~?@#&":
+            tokens.append(("symbol", char))
+            pos += 1
+            continue
+        return []
+    if len(tokens) > _MAX_LP_TOKENS or not tokens:
+        return []
+
+    def render_items(items: list[tuple[str, str]]) -> str:
+        out = ""
+        for at, (_kind, value) in enumerate(items):
+            prev = items[at - 1][1] if at else ""
+            if not out:
+                out = value
+            elif value in {",", ";", ")", "]", "}", "?"}:
+                out += value
+            elif value in {"..", "@"} or prev in {"..", "@"}:
+                out += value
+            elif prev in {"(", "[", "{", "#", "&", "~"}:
+                out += value
+            elif value == "{" and items[at - 1][0] == "ident":
+                out += value
+            elif value == "(" and (
+                items[at - 1][0] in {"ident", "number"} or prev in {")", "]", "}"}
+            ):
+                out += value
+            elif value == "/" and at + 1 < len(items) and items[at + 1][0] == "number":
+                out += value
+            elif prev == "/" and _kind == "number":
+                out += value
+            elif prev in {"-", "+"} and (
+                at < 2
+                or items[at - 2][0] == "operator"
+                or items[at - 2][1]
+                in {"(", "[", "{", ",", ";", ":", "=", "<", ">", "|", "not"}
+            ):
+                # 一元正负号（经典否定 -a）紧贴后项。
+                out += value
+            else:
+                out += " " + value
+        return out
+
+    def top_level(items: list[tuple[str, str]], value: str) -> int:
+        level = 0
+        for at, (_kind, item) in enumerate(items):
+            if item in {"(", "[", "{"}:
+                level += 1
+            elif item in {")", "]", "}"}:
+                level -= 1
+            elif level == 0 and item == value:
+                return at
+        return -1
+
+    lines = ["ASP 回答集程序"]
+    constructs = 0
+
+    def flush(items: list[tuple[str, str]]) -> bool:
+        nonlocal constructs
+        if not items:
+            return False
+        first = items[0][1]
+        if first == "#":
+            if len(items) < 2 or items[1][0] != "ident":
+                return False
+            name = items[1][1]
+            rest = items[2:]
+            if name not in _LP_DIRECTIVES:
+                # #script 等未知指令整份拒绝。
+                return False
+            if name == "include":
+                if len(rest) != 1 or rest[0][0] != "string":
+                    return False
+            elif name == "const":
+                equals = top_level(rest, "=")
+                if equals != 1 or rest[0][0] != "ident" or equals == len(rest) - 1:
+                    return False
+            elif name == "program":
+                if rest and rest[0][0] != "ident":
+                    return False
+            elif name in {"minimize", "maximize"}:
+                if len(rest) < 2 or rest[0][1] != "{" or rest[-1][1] != "}":
+                    return False
+            elif not rest:
+                return False
+            lines.append(f"{_LP_DIRECTIVES[name]} {render_items(items)}".rstrip())
+            if name in _LP_COUNTING_DIRECTIVES:
+                constructs += 1
+            return True
+        if first == ":-":
+            if len(items) < 2:
+                return False
+            lines.append(f"约束 {render_items(items[1:])}")
+            constructs += 1
+            return True
+        if first == ":~":
+            if len(items) < 2:
+                return False
+            lines.append(f"弱约束 {render_items(items[1:])}")
+            constructs += 1
+            return True
+        arrow = top_level(items, ":-")
+        if arrow >= 0:
+            if arrow == 0 or arrow == len(items) - 1:
+                return False
+            head = items[:arrow]
+            label = "选择规则" if any(v == "{" for _k, v in head) else "规则"
+            lines.append(f"{label} {render_items(items)}")
+            constructs += 1
+            return True
+        # 事实 / 选择：头须是原子、经典否定原子、{ } 或带界 { }。
+        start = 1 if first == "-" else 0
+        if start >= len(items):
+            return False
+        head_kind, head_value = items[start]
+        if head_value == "{":
+            label = "选择"
+        elif head_kind == "number":
+            if not any(v == "{" for _k, v in items):
+                return False
+            label = "选择"
+        elif head_kind == "ident" and (not head_value[0].isupper()):
+            label = "选择" if any(v == "{" for _k, v in items) else "事实"
+        elif head_value == "&":
+            label = "事实"
+        else:
+            return False
+        lines.append(f"{label} {render_items(items)}")
+        if label == "选择":
+            constructs += 1
+        return True
+
+    item: list[tuple[str, str]] = []
+    depth = 0
+    at = 0
+    while at < len(tokens):
+        kind, value = tokens[at]
+        if value in {"(", "[", "{"}:
+            depth += 1
+            if depth > _MAX_LP_DEPTH:
+                return []
+        elif value in {")", "]", "}"}:
+            depth -= 1
+            if depth < 0:
+                return []
+        if value == "." and depth == 0:
+            # 弱约束句点后可跟 [权重@优先级]，并入同一语句。
+            if item and item[0][1] == ":~" and at + 1 < len(tokens):
+                if tokens[at + 1][1] == "[":
+                    level = 0
+                    end = at + 1
+                    while end < len(tokens):
+                        if tokens[end][1] in {"(", "[", "{"}:
+                            level += 1
+                        elif tokens[end][1] in {")", "]", "}"}:
+                            level -= 1
+                            if level == 0:
+                                end += 1
+                                break
+                        end += 1
+                    else:
+                        return []
+                    item.extend(tokens[at + 1 : end])
+                    at = end
+                    if not flush(item):
+                        return []
+                    item = []
+                    continue
+            if not flush(item):
+                return []
+            item = []
+        else:
+            item.append((kind, value))
+        at += 1
+    if item or depth != 0 or constructs == 0:
+        return []
+    if len(lines) > _MAX_LP_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_LP_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_lp(document: Path) -> list[tuple[str, str]]:
+    """展开 ASP 程序 → [(text, URL)]。
+
+    与 MiniZinc 模型同缓存
+    口径（ADR-1028）：语句
+    抽成单个纯文本 .txt 进
+    typetype-import-lp 缓
+    存；坏文件/没有规则约
+    束选择回 []，调用方按
+    空包承接。只读本地文
+    件，不求解、不跟随
+    include、不执行
+    #script。行/字数封顶
+    同 MiniZinc 模型。
+    """
+    if not document.name.lower().endswith(LP_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-lp")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "LP", _lp_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -58027,6 +58403,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_mzn(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(LP_SUFFIXES):
+            # ADR-1028：ASP 程序
+            # 抽成单个文本进文本组
+            # （占原文件在队列中的
+            # 位置）；不存在的无从
+            # 展开、不按后缀照收
+            # （同 MiniZinc 模型）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_lp(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
