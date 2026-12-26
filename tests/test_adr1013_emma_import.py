@@ -312,7 +312,7 @@ def test_text_dialog_emma_expands_and_filter_lists_it(tmp_path):
     bridge.openTextFileDialog()
 
     assert (
-        "*.ssml *.emma *.smil *.mml *.inkml *.n3 *.rif *.ofn *.obo *.shex *.omn *.owx *.clp *.drl *.prolog *.mzn *.lp *.smt2 *.txt.gz"
+        "*.ssml *.emma *.smil *.mml *.inkml *.n3 *.rif *.ofn *.obo *.shex *.omn *.owx *.clp *.drl *.prolog *.mzn *.lp *.smt2 *.tptp *.txt.gz"
         in (_FakeFileDialog.filters[0])
     )
     assert [Path(file_url_to_path(u) or u).name for u in previews] == ["borrow.txt"]

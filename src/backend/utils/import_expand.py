@@ -2065,6 +2065,20 @@ LP_SUFFIXES = (".lp",)
 # 名 .smt2（.smt 旧版
 # 与同名冲突多，不认）。
 SMT2_SUFFIXES = (".smt2",)
+# TPTP 定理证明问题后缀（ADR-1030）：
+# .tptp 是 TPTP 标注
+# 公式问题文件（fof/
+# cnf/thf/tff 等）。
+# 判定一律
+# name.lower().endswith；
+# 未知语言/角色/参数形
+# 不符/没有公式整份拒
+# 绝，不证明、不跟
+# include。只认专用扩
+# 展名 .tptp（.p 与
+# Prolog 同名冲突多，
+# 不认）。
+TPTP_SUFFIXES = (".tptp",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3204,6 +3218,15 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 的正文占原文件
                 # 位置。
                 for member_kind, member_url in _expand_smt2(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(TPTP_SUFFIXES):
+                # ADR-1030：夹内
+                # TPTP 问题同顶层
+                # 口径展开，抽出的
+                # 正文占原文件
+                # 位置。
+                for member_kind, member_url in _expand_tptp(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -57178,6 +57201,404 @@ def _expand_smt2(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "SMT2", _smt2_lines(document))
 
 
+# ---- TPTP 定理证明问题展开（ADR-1030） ----
+_MAX_TPTP_LINES = 100_000
+_MAX_TPTP_TEXT_CHARS = 16_000_000
+_MAX_TPTP_TOKENS = 2_000_000
+_MAX_TPTP_DEPTH = 512
+_TPTP_LANGUAGES = {"fof", "cnf", "thf", "tff", "tcf", "tpi"}
+_TPTP_ROLES = {
+    "axiom": "公理",
+    "hypothesis": "假设",
+    "definition": "定义",
+    "assumption": "假定",
+    "lemma": "引理",
+    "theorem": "定理",
+    "corollary": "推论",
+    "conjecture": "猜想",
+    "negated_conjecture": "否定猜想",
+    "plain": "公式",
+    "fi_domain": "域",
+    "fi_functors": "函子",
+    "fi_predicates": "谓词",
+    "type": "类型",
+    "unknown": "未知",
+}
+_TPTP_OPERATORS = (
+    "<=>",
+    "<~>",
+    "=>",
+    "<=",
+    "!=",
+    "~|",
+    "~&",
+    "<<",
+    ">>",
+    "==",
+    "~",
+    "&",
+    "|",
+    "!",
+    "?",
+    "^",
+    "@",
+    "*",
+    "+",
+    "-",
+    "/",
+    "=",
+    "<",
+    ">",
+    ":",
+    ",",
+    ".",
+    "(",
+    ")",
+    "[",
+    "]",
+    "{",
+    "}",
+)
+
+
+def _tptp_lines(document: Path) -> list[str]:
+    """一份 TPTP 问题 → 公式行（坏回空）。
+
+    .tptp 是 TPTP 定理证
+    明问题文件：顶层一串
+    以 . 结尾的标注公式
+    fof/cnf/thf/tff/tcf/
+    tpi(名字, 角色, 公式
+    [, 来源[, 信息]]) 与
+    include('文件'[, [名
+    字...]])，% 行注释与
+    /* */ 块注释，引号原
+    子 '...'、字符串
+    "..."、$ 定义词、量词
+    ! ? 与联结词同形。抽
+    取口径：各公式逐条渲
+    染并带角色标签，只渲
+    染不证明、不调证明
+    器、不跟 include 去读
+    外部文件。编码走
+    decode_local_text 单
+    点；文件封顶 64MiB，
+    行/字数封顶同 SMT-LIB
+    问题。没有标注公式
+    （只有 include）、未
+    知语言/角色、名字或
+    角色形不符、公式为空
+    或以联结词开头结尾、
+    include 形不符、括
+    号/引号/注释不闭合、
+    顶层裸词整份拒绝。只
+    认专用扩展名 .tptp
+    （.p 与 Prolog 等同名
+    冲突多，不认）。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_TPTP_LINES or len(text) > _MAX_TPTP_TEXT_CHARS:
+        return []
+
+    # 分词：原子/变量/$词/数字/引号原子/字符串/运算符；注释跳过。
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    size = len(text)
+    while pos < size:
+        char = text[pos]
+        if char in " \t\r\n\f\v":
+            pos += 1
+            continue
+        if char == "%":
+            end = text.find("\n", pos)
+            pos = size if end < 0 else end
+            continue
+        if text.startswith("/*", pos):
+            end = text.find("*/", pos + 2)
+            if end < 0:
+                return []
+            pos = end + 2
+            continue
+        if char in "'\"":
+            kind = "quoted" if char == "'" else "string"
+            end = pos + 1
+            closed = False
+            while end < size:
+                if text[end] == "\\":
+                    end += 2
+                    continue
+                if text[end] == char:
+                    closed = True
+                    end += 1
+                    break
+                if text[end] == "\n":
+                    break
+                end += 1
+            if not closed:
+                return []
+            tokens.append((kind, text[pos:end]))
+            pos = end
+            continue
+        if char == "$":
+            end = pos + 1
+            if end < size and text[end] == "$":
+                end += 1
+            if end >= size or not text[end].isalpha():
+                return []
+            while end < size and (text[end].isalnum() or text[end] == "_"):
+                end += 1
+            tokens.append(("defined", text[pos:end]))
+            pos = end
+            continue
+        if char.isdigit():
+            end = pos
+            while end < size and text[end].isdigit():
+                end += 1
+            if end + 1 < size and text[end] == "." and text[end + 1].isdigit():
+                end += 1
+                while end < size and text[end].isdigit():
+                    end += 1
+            if end < size and text[end] in "eE":
+                exp = end + 1
+                if exp < size and text[exp] in "+-":
+                    exp += 1
+                if exp < size and text[exp].isdigit():
+                    end = exp
+                    while end < size and text[end].isdigit():
+                        end += 1
+            tokens.append(("number", text[pos:end]))
+            pos = end
+            continue
+        if char.isalpha() or char == "_":
+            end = pos + 1
+            while end < size and (text[end].isalnum() or text[end] == "_"):
+                end += 1
+            word = text[pos:end]
+            kind = "variable" if char.isupper() or char == "_" else "atom"
+            tokens.append((kind, word))
+            pos = end
+            continue
+        for operator in _TPTP_OPERATORS:
+            if text.startswith(operator, pos):
+                tokens.append(("op", operator))
+                pos += len(operator)
+                break
+        else:
+            return []
+    if len(tokens) > _MAX_TPTP_TOKENS or not tokens:
+        return []
+
+    # 顶层语句切分：深度 0 的 . 结尾，括号深度对账。
+    statements: list[list[tuple[str, str]]] = []
+    current: list[tuple[str, str]] = []
+    depth = 0
+    for token in tokens:
+        value = token[1]
+        if value in "([{":
+            depth += 1
+            if depth > _MAX_TPTP_DEPTH:
+                return []
+        elif value in ")]}":
+            depth -= 1
+            if depth < 0:
+                return []
+        if token == ("op", ".") and depth == 0:
+            if not current:
+                return []
+            statements.append(current)
+            current = []
+        else:
+            current.append(token)
+    if current or depth != 0:
+        return []
+
+    def split_args(
+        items: list[tuple[str, str]],
+    ) -> list[list[tuple[str, str]]] | None:
+        """括号内层按顶层逗号切分参数。"""
+        args: list[list[tuple[str, str]]] = [[]]
+        level = 0
+        for token in items:
+            value = token[1]
+            if value in "([{":
+                level += 1
+            elif value in ")]}":
+                level -= 1
+                if level < 0:
+                    return None
+            if token == ("op", ",") and level == 0:
+                args.append([])
+            else:
+                args[-1].append(token)
+        if level != 0 or any(not arg for arg in args):
+            return None
+        return args
+
+    def render(items: list[tuple[str, str]]) -> str:
+        out = ""
+        previous = ""
+        for kind, value in items:
+            if not out:
+                out = value
+            elif value in {",", ")", "]", "}", "."} or (
+                value == ":" and previous != "]"
+            ):
+                out += value
+            elif previous in {"(", "[", "{", "~"} or (
+                previous in {"!", "?", "^"} and value != "["
+            ):
+                out += value
+            elif value == "(" and previous not in {
+                "&",
+                "|",
+                "=>",
+                "<=",
+                "<=>",
+                "<~>",
+                "~|",
+                "~&",
+                ":",
+                ",",
+                "(",
+                "[",
+                "=",
+                "!=",
+            }:
+                # 函数/谓词应用：名字与左括号不加空格。
+                out += value
+            else:
+                out += " " + value
+            previous = value
+            _ = kind
+        return out
+
+    lines = ["TPTP 定理证明问题"]
+    formulae = 0
+    for statement in statements:
+        if len(statement) < 4 or statement[1] != ("op", "("):
+            return []
+        if statement[-1] != ("op", ")"):
+            return []
+        head_kind, head = statement[0]
+        if head_kind != "atom":
+            return []
+        args = split_args(statement[2:-1])
+        if args is None:
+            return []
+        if head == "include":
+            if len(args) not in {1, 2}:
+                return []
+            if len(args[0]) != 1 or args[0][0][0] not in {"quoted", "string"}:
+                return []
+            if len(args) == 2:
+                names = args[1]
+                if (
+                    len(names) < 2
+                    or names[0] != ("op", "[")
+                    or names[-1] != ("op", "]")
+                ):
+                    return []
+                inner = split_args(names[1:-1]) if len(names) > 2 else []
+                if inner is None or any(
+                    len(name) != 1 or name[0][0] not in {"atom", "quoted", "number"}
+                    for name in inner
+                ):
+                    return []
+            label = "包含"
+        elif head in _TPTP_LANGUAGES:
+            if not 3 <= len(args) <= 5:
+                return []
+            if len(args[0]) != 1 or args[0][0][0] not in {
+                "atom",
+                "quoted",
+                "number",
+            }:
+                return []
+            if len(args[1]) != 1 or args[1][0][0] != "atom":
+                return []
+            role = args[1][0][1]
+            if role not in _TPTP_ROLES:
+                return []
+            formula = args[2]
+            if formula[0][1] in {
+                "&",
+                "|",
+                "=>",
+                "<=",
+                "<=>",
+                "<~>",
+                "~|",
+                "~&",
+                ",",
+                ":",
+                ")",
+                "]",
+                "}",
+            } or formula[-1][1] in {
+                "&",
+                "|",
+                "=>",
+                "<=",
+                "<=>",
+                "<~>",
+                "~|",
+                "~&",
+                "~",
+                "!",
+                "?",
+                "^",
+                ":",
+                ",",
+                "(",
+                "[",
+                "{",
+                "=",
+                "!=",
+            }:
+                return []
+            label = _TPTP_ROLES[role]
+            formulae += 1
+        else:
+            return []
+        lines.append(f"{label} {render(statement)}.")
+    if formulae == 0:
+        return []
+    if len(lines) > _MAX_TPTP_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_TPTP_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_tptp(document: Path) -> list[tuple[str, str]]:
+    """展开 TPTP 问题 → [(text, URL)]。
+
+    与 SMT-LIB 问题同缓存
+    口径（ADR-1030）：公
+    式抽成单个纯文本 .txt
+    进 typetype-import-
+    tptp 缓存；坏文件/没
+    有公式回 []，调用方
+    按空包承接。只读本地
+    文件，不证明、不跟
+    include。行/字数封顶
+    同 SMT-LIB 问题。
+    """
+    if not document.name.lower().endswith(TPTP_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-tptp")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "TPTP", _tptp_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -58832,6 +59253,19 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_smt2(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(TPTP_SUFFIXES):
+            # ADR-1030：TPTP
+            # 问题抽成单个文本进
+            # 文本组（占原文件在
+            # 队列中的位置）；不
+            # 存在的无从展开、不
+            # 按后缀照收（同
+            # SMT-LIB 问题）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_tptp(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
