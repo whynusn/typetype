@@ -2014,6 +2014,18 @@ CLP_SUFFIXES = (".clp",)
 # /重名整份拒绝，不执行。
 # 只认专用扩展名 .drl。
 DRL_SUFFIXES = (".drl",)
+# Prolog 规则后缀（ADR-1026）：
+# .prolog 是 Prolog 逻辑
+# 程序文件（指令/事实/
+# 规则/DCG 文法子句）。
+# 判定一律
+# name.lower().endswith；
+# 缺句点/头形不符/体空
+# 整份拒绝，不执行。
+# 只认专用扩展名
+# .prolog（.pl/.pro 同名
+# 泛用，不认）。
+PROLOG_SUFFIXES = (".prolog",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3120,6 +3132,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 开，抽出的正文占原
                 # 文件位置。
                 for member_kind, member_url in _expand_drl(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(PROLOG_SUFFIXES):
+                # ADR-1026：夹内 Prolog
+                # 规则同顶层口径展
+                # 开，抽出的正文占原
+                # 文件位置。
+                for member_kind, member_url in _expand_prolog(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -55597,6 +55617,374 @@ def _expand_drl(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "DRL", _drl_lines(document))
 
 
+# ---- Prolog 规则展开（ADR-1026） ----
+_MAX_PROLOG_LINES = 100_000
+_MAX_PROLOG_TEXT_CHARS = 16_000_000
+_MAX_PROLOG_TOKENS = 2_000_000
+_MAX_PROLOG_DEPTH = 64
+_PROLOG_OPERATORS = (
+    "-->",
+    ":-",
+    "?-",
+    "=..",
+    "=:=",
+    "=\\=",
+    "==",
+    "\\==",
+    "@=<",
+    "@>=",
+    "@<",
+    "@>",
+    "=<",
+    ">=",
+    "->",
+    "*->",
+    "//",
+    "/\\",
+    "\\/",
+    "<<",
+    ">>",
+    "**",
+    "\\+",
+    "=:",
+    ":<",
+    ":>",
+    "#=",
+    "#\\=",
+    "#=<",
+    "#>=",
+    "#<",
+    "#>",
+    "#\\/",
+    "#/\\",
+    "#==> ",
+    "=>",
+    "<=>",
+    "::",
+    ":=",
+    "..",
+    "><",
+    "\\=",
+    "=~",
+    "\\",
+)
+
+
+def _prolog_lines(document: Path) -> list[str]:
+    """一份 Prolog 规则 → 子句行（坏回空）。
+
+    .prolog 是 Prolog 逻辑
+    程序文件：子句以句点结
+    尾，分指令（:- 目标）、
+    查询（?- 目标）、事实、
+    规则（头 :- 体）与 DCG
+    文法（头 --> 体），% 行
+    注释与可嵌套 /* */ 块
+    注释。抽取口径：指令/
+    查询/事实/规则/文法逐
+    条渲染，目标只渲染不执
+    行、不跟随 use_module
+    拉文件。编码走
+    decode_local_text 单点；
+    文件封顶 64MiB，行/字数
+    封顶同 Drools 规则。没
+    有事实/规则/文法、子句
+    缺句点、头不是原子或复
+    合项、规则体为空、括号
+    /引号/注释不闭合整份拒
+    绝，不执行任何目标。
+    只认专用扩展名 .prolog
+    （.pl 与 Perl、.pro 与
+    Qt 工程文件同名，不认）。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_PROLOG_LINES or len(text) > _MAX_PROLOG_TEXT_CHARS:
+        return []
+
+    # 分词：原子/变量/数字/字符串/算子/标点；注释跳过。
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    size = len(text)
+    while pos < size:
+        char = text[pos]
+        if char in " \t\r\n\f\v":
+            pos += 1
+            continue
+        if char == "%":
+            end = text.find("\n", pos)
+            pos = size if end < 0 else end
+            continue
+        if text.startswith("/*", pos):
+            depth = 1
+            pos += 2
+            while pos < size and depth:
+                if text.startswith("/*", pos):
+                    depth += 1
+                    pos += 2
+                elif text.startswith("*/", pos):
+                    depth -= 1
+                    pos += 2
+                else:
+                    pos += 1
+            if depth:
+                return []
+            continue
+        if char in "\"'`":
+            quote = char
+            end = pos + 1
+            buf = []
+            while end < size and text[end] != quote:
+                if text[end] == "\n":
+                    return []
+                if text[end] == "\\" and end + 1 < size:
+                    esc = text[end + 1]
+                    buf.append({"n": "\n", "t": "\t", "r": "\r"}.get(esc, esc))
+                    end += 2
+                elif text[end] == quote:
+                    break
+                else:
+                    buf.append(text[end])
+                    end += 1
+            if end >= size:
+                return []
+            # '' 是引号原子内的转义引号。
+            while quote == "'" and end + 1 < size and text[end + 1] == "'":
+                buf.append("'")
+                end += 2
+                while end < size and text[end] != quote:
+                    if text[end] == "\n":
+                        return []
+                    buf.append(text[end])
+                    end += 1
+                if end >= size:
+                    return []
+            kind = "atom" if quote == "'" else "string"
+            value = "".join(buf)
+            if kind == "atom" and not value:
+                return []
+            tokens.append((kind, value))
+            pos = end + 1
+            continue
+        if char.isalpha() or char == "_":
+            end = pos + 1
+            while end < size and (text[end].isalnum() or text[end] == "_"):
+                end += 1
+            word = text[pos:end]
+            kind = "variable" if (char.isupper() or char == "_") else "atom"
+            tokens.append((kind, word))
+            pos = end
+            continue
+        if char.isdigit():
+            # 字符码 0'a 与基数 16'ff 形。
+            end = pos
+            while end < size and text[end].isdigit():
+                end += 1
+            if end < size and text[end] == "'" and end + 1 < size:
+                end += 1
+                if text[pos : end - 1] == "0":
+                    if text[end] == "\\" and end + 1 < size:
+                        end += 2
+                    else:
+                        end += 1
+                else:
+                    while end < size and text[end].isalnum():
+                        end += 1
+                tokens.append(("number", text[pos:end]))
+                pos = end
+                continue
+            end = pos + 1
+            while end < size and (text[end].isalnum() or text[end] == "_"):
+                end += 1
+            # 小数点后跟数字才并入，句尾句点不吞。
+            if end + 1 < size and text[end] == "." and text[end + 1].isdigit():
+                end += 1
+                while end < size and (text[end].isdigit() or text[end] == "_"):
+                    end += 1
+                if end < size and text[end] in "eE":
+                    exp = end + 1
+                    if exp < size and text[exp] in "+-":
+                        exp += 1
+                    if exp < size and text[exp].isdigit():
+                        end = exp
+                        while end < size and text[end].isdigit():
+                            end += 1
+            tokens.append(("number", text[pos:end]))
+            pos = end
+            continue
+        if text.startswith("[]", pos) or text.startswith("{}", pos):
+            tokens.append(("atom", text[pos : pos + 2]))
+            pos += 2
+            continue
+        matched = next(
+            (op for op in _PROLOG_OPERATORS if text.startswith(op.strip(), pos)),
+            None,
+        )
+        if matched:
+            tokens.append(("operator", matched.strip()))
+            pos += len(matched.strip())
+            continue
+        if char in "()[]{},|;!":
+            tokens.append(("symbol", char))
+            pos += 1
+            continue
+        if char == ".":
+            # 子句句点后须跟空白/注释/文末。
+            nxt = text[pos + 1] if pos + 1 < size else ""
+            if nxt and nxt not in " \t\r\n\f\v%":
+                return []
+            tokens.append(("symbol", "."))
+            pos += 1
+            continue
+        if char in "#$&*+-/:<=>?@^~":
+            end = pos + 1
+            while end < size and text[end] in "#$&*+-/:<=>?@^~\\":
+                end += 1
+            tokens.append(("operator", text[pos:end]))
+            pos = end
+            continue
+        return []
+    if len(tokens) > _MAX_PROLOG_TOKENS or not tokens:
+        return []
+
+    def render(items: list[tuple[str, str]]) -> str:
+        out = ""
+        for kind, value in items:
+            if kind == "string":
+                value = '"' + value + '"'
+            elif (
+                kind == "atom"
+                and value
+                and value not in {"[]", "{}"}
+                and not (
+                    value[0].islower() and all(c.isalnum() or c == "_" for c in value)
+                )
+            ):
+                value = "'" + value + "'"
+            if not out:
+                out = value
+            elif value in {",", ")", "]", "}", "|", ":"}:
+                out += value
+            elif out.endswith(("(", "[", "{", "|", ":")):
+                out += value
+            elif value == "(" and (out[-1].isalnum() or out[-1] in "_'"):
+                out += value
+            elif value == "{" and (out[-1].isalnum() or out[-1] in "_'"):
+                out += value
+            else:
+                out += " " + value
+        return out
+
+    lines = ["Prolog 规则"]
+    constructs = 0
+    clause: list[tuple[str, str]] = []
+    depth = 0
+
+    def flush(items: list[tuple[str, str]]) -> bool:
+        nonlocal constructs
+        if not items:
+            return False
+        # 顶层 :- / --> / ?- 位置（括号外首个）。
+        level = 0
+        split = -1
+        split_op = ""
+        for at, (kind, value) in enumerate(items):
+            if value in {"(", "[", "{"}:
+                level += 1
+            elif value in {")", "]", "}"}:
+                level -= 1
+            elif level == 0 and kind == "operator" and value in {":-", "-->"}:
+                split = at
+                split_op = value
+                break
+        if items[0] == ("operator", ":-") or items[0] == ("operator", "?-"):
+            body = items[1:]
+            if not body:
+                return False
+            label = "指令" if items[0][1] == ":-" else "查询"
+            lines.append(f"{label} {render(body)}")
+            return True
+        head = items if split < 0 else items[:split]
+        if not head or head[0][0] != "atom":
+            return False
+        # 头形：原子，或原子紧跟括号组且括号收在头尾。
+        if len(head) > 1:
+            if head[1][1] != "(" or head[-1][1] != ")":
+                return False
+            level = 0
+            for at, (_kind, value) in enumerate(head):
+                if value in {"(", "[", "{"}:
+                    level += 1
+                elif value in {")", "]", "}"}:
+                    level -= 1
+                    if level == 0 and at != len(head) - 1:
+                        return False
+            if level != 0:
+                return False
+        if split < 0:
+            lines.append(f"事实 {render(head)}")
+        else:
+            body = items[split + 1 :]
+            if not body:
+                return False
+            if split_op == ":-":
+                lines.append(f"规则 {render(head)}：若 {render(body)}")
+            else:
+                lines.append(f"文法 {render(head)}：展开 {render(body)}")
+        constructs += 1
+        return True
+
+    for kind, value in tokens:
+        if value in {"(", "[", "{"}:
+            depth += 1
+            if depth > _MAX_PROLOG_DEPTH:
+                return []
+        elif value in {")", "]", "}"}:
+            depth -= 1
+            if depth < 0:
+                return []
+        if value == "." and depth == 0 and kind == "symbol":
+            if not flush(clause):
+                return []
+            clause = []
+        else:
+            clause.append((kind, value))
+    if clause or depth != 0 or constructs == 0:
+        return []
+    if len(lines) > _MAX_PROLOG_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_PROLOG_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_prolog(document: Path) -> list[tuple[str, str]]:
+    """展开 Prolog 规则 → [(text, URL)]。
+
+    与 Drools 规则同缓存口
+    径（ADR-1026）：子句抽
+    成单个纯文本 .txt 进
+    typetype-import-prolog
+    缓存；坏文件/没有子句
+    回 []，调用方按空包承
+    接。只读本地文件，不执
+    行目标。行/字数封顶同
+    Drools 规则。
+    """
+    if not document.name.lower().endswith(PROLOG_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-prolog")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "PROLOG", _prolog_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -57202,6 +57590,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_drl(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(PROLOG_SUFFIXES):
+            # ADR-1026：Prolog 规则
+            # 抽成单个文本进文本组
+            # （占原文件在队列中的
+            # 位置）；不存在的无从
+            # 展开、不按后缀照收
+            # （同 Drools 规则）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_prolog(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
