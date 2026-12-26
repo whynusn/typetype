@@ -2105,6 +2105,13 @@ PML_SUFFIXES = (".pml",)
 # MODULE 整份拒绝，不调 NuSMV。只认专用
 # 扩展名 .smv。
 SMV_SUFFIXES = (".smv",)
+# PRISM 模型后缀（ADR-1035）：.prism 是 PRISM 概率
+# 模型检查器的模型文件（模型类型 + const/formula/
+# label/global + module 命令 + rewards 等）。判定
+# 一律 name.lower().endswith；未知构造/声明命令形
+# 不符/没有模型类型或模块整份拒绝，不调 PRISM。
+# 只认专用扩展名 .prism（.pm 歧义不认）。
+PRISM_SUFFIXES = (".prism",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3277,6 +3284,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1034：夹内 NuSMV 模型同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_smv(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(PRISM_SUFFIXES):
+                # ADR-1035：夹内 PRISM 模型同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_prism(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -59230,6 +59243,466 @@ def _expand_smv(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "SMV", _smv_lines(document))
 
 
+# ---- PRISM 模型展开（ADR-1035） ----
+_MAX_PRISM_LINES = 100_000
+_MAX_PRISM_TEXT_CHARS = 16_000_000
+_PRISM_IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
+_PRISM_MODEL_TYPES = {"dtmc", "ctmc", "mdp", "pta", "pomdp", "smg"}
+_PRISM_KEYWORDS = {
+    "dtmc",
+    "ctmc",
+    "mdp",
+    "pta",
+    "pomdp",
+    "smg",
+    "const",
+    "formula",
+    "label",
+    "global",
+    "module",
+    "endmodule",
+    "rewards",
+    "endrewards",
+    "player",
+    "endplayer",
+    "system",
+    "endsystem",
+    "init",
+    "endinit",
+    "bool",
+    "int",
+    "double",
+    "true",
+    "false",
+}
+
+
+def _prism_lines(document: Path) -> list[str]:
+    """一份 PRISM 模型 → 单元行（坏回空）。
+
+    .prism 是 PRISM 概率模型检查器的模型文件：模型类型
+    （dtmc/ctmc/mdp/pta/pomdp/smg）+ const/formula/
+    label/global 声明、module…endmodule（变量声明与
+    [动作] 守卫 -> 概率 : 更新 命令）、rewards…
+    endrewards、player…endplayer、system…endsystem、
+    init…endinit，// 与 /* */ 注释。抽取口径：各条目
+    逐条折成一行并带中文类别标签，只渲染不调 PRISM、
+    不求值。编码走 decode_local_text 单点；文件封顶
+    64MiB，行/字数封顶同 NuSMV 模型。未知构造、声明/
+    命令/更新形不符、括号不闭合、没有模型类型或没有
+    模块整份拒绝。只认专用扩展名 .prism（.pm 歧义
+    不认）。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_PRISM_LINES or len(text) > _MAX_PRISM_TEXT_CHARS:
+        return []
+
+    # 去 // 与 /* */ 注释（保留字符串与行结构供折行渲染）。
+    cleaned: list[str] = []
+    pos = 0
+    in_string = False
+    while pos < len(text):
+        char = text[pos]
+        if in_string:
+            cleaned.append(char)
+            if char == '"':
+                in_string = False
+            elif char == "\n":
+                return []
+            pos += 1
+        elif char == '"':
+            in_string = True
+            cleaned.append(char)
+            pos += 1
+        elif text.startswith("//", pos):
+            end = text.find("\n", pos)
+            if end < 0:
+                break
+            pos = end
+        elif text.startswith("/*", pos):
+            end = text.find("*/", pos + 2)
+            if end < 0:
+                return []
+            cleaned.append(" " + "\n" * text.count("\n", pos, end))
+            pos = end + 2
+        else:
+            cleaned.append(char)
+            pos += 1
+    if in_string:
+        return []
+    body = "".join(cleaned)
+    if "\\" in body:
+        return []
+
+    pairs = {")": "(", "]": "[", "}": "{"}
+    stack: list[str] = []
+    in_string = False
+    for char in body:
+        if char == '"':
+            in_string = not in_string
+        elif in_string:
+            continue
+        elif char in "([{":
+            stack.append(char)
+            if len(stack) > 512:
+                return []
+        elif char in ")]}":
+            if not stack or stack.pop() != pairs[char]:
+                return []
+    if stack or in_string:
+        return []
+
+    def split_top(items: str, sep: str) -> list[str] | None:
+        parts: list[str] = []
+        current = ""
+        level = 0
+        quoted = False
+        index = 0
+        while index < len(items):
+            if items[index] == '"':
+                quoted = not quoted
+                current += items[index]
+                index += 1
+                continue
+            if not quoted and level == 0 and items.startswith(sep, index):
+                parts.append(current.strip())
+                current = ""
+                index += len(sep)
+                continue
+            char = items[index]
+            if not quoted:
+                if char in "([{":
+                    level += 1
+                elif char in ")]}":
+                    level -= 1
+            current += char
+            index += 1
+        parts.append(current.strip())
+        if any(not part for part in parts):
+            return None
+        return parts
+
+    def expr_ok(expr: str) -> bool:
+        expr = expr.strip()
+        if not expr:
+            return False
+        if re.search(r"[\"\\@#~`$;']", expr):
+            return False
+        if re.search(
+            r"\b(dtmc|ctmc|mdp|pta|pomdp|smg|const|formula|label|global|"
+            r"module|endmodule|rewards|endrewards|player|endplayer|"
+            r"system|endsystem|init|endinit|bool|int|double)\b",
+            expr,
+        ):
+            return False
+        if re.match(r"^(\||&|,|:|\)|\]|}|=>|=(?!=)|\.\.|\+|\*|/|%|\?)", expr):
+            return False
+        if re.search(r"(\||&|,|:|=>|\(|\[|\{|\+|-|\*|/|%|=|<|>|\.\.|\?|!)$", expr):
+            return False
+        return True
+
+    def decl_ok(entry: str) -> bool:
+        decl = re.fullmatch(
+            rf"({_PRISM_IDENT})\s*:\s*(bool|\[(.+)\])"
+            rf"(?:\s+init\s+(.+))?",
+            entry,
+            re.S,
+        )
+        if not decl or decl.group(1) in _PRISM_KEYWORDS:
+            return False
+        if decl.group(3) is not None:
+            bounds = split_top(decl.group(3).strip(), "..")
+            if (
+                bounds is None
+                or len(bounds) != 2
+                or any(not expr_ok(bound) for bound in bounds)
+            ):
+                return False
+        if decl.group(4) is not None and not expr_ok(decl.group(4)):
+            return False
+        return True
+
+    def update_ok(update: str) -> bool:
+        update = update.strip()
+        if update == "true":
+            return True
+        parts = split_top(update, "&")
+        if parts is None:
+            return False
+        for part in parts:
+            assign = re.fullmatch(rf"\(\s*({_PRISM_IDENT})'\s*=\s*(.+)\)", part, re.S)
+            if (
+                not assign
+                or assign.group(1) in _PRISM_KEYWORDS
+                or not expr_ok(assign.group(2))
+            ):
+                return False
+        return True
+
+    def command_ok(entry: str) -> bool:
+        head = re.match(rf"\[\s*({_PRISM_IDENT})?\s*\]\s*(.+)", entry, re.S)
+        if not head:
+            return False
+        if head.group(1) is not None and head.group(1) in _PRISM_KEYWORDS:
+            return False
+        sides = split_top(head.group(2).strip(), "->")
+        if sides is None or len(sides) != 2 or not expr_ok(sides[0]):
+            return False
+        branches = split_top(sides[1], "+")
+        if branches is None:
+            return False
+        for branch in branches:
+            prob = split_top(branch, ":")
+            if prob is None:
+                return False
+            if len(prob) == 1:
+                if not update_ok(prob[0]):
+                    return False
+            elif len(prob) == 2:
+                if not expr_ok(prob[0]) or not update_ok(prob[1]):
+                    return False
+            else:
+                return False
+        return True
+
+    def statement_end(start: int) -> int:
+        level = 0
+        quoted = False
+        probe = start
+        while probe < len(body):
+            char = body[probe]
+            if char == '"':
+                quoted = not quoted
+            elif not quoted:
+                if char in "([{":
+                    level += 1
+                elif char in ")]}":
+                    level -= 1
+                elif char == ";" and level == 0:
+                    return probe + 1
+            probe += 1
+        return -1
+
+    def peek_word(at: int) -> str:
+        match = re.match(r"[A-Za-z_][A-Za-z0-9_]*", body[at:])
+        return match.group(0) if match else ""
+
+    def skip_space(at: int) -> int:
+        while at < len(body) and body[at].isspace():
+            at += 1
+        return at
+
+    units: list[tuple[str, str]] = []
+    pos = skip_space(0)
+    model_type = peek_word(pos)
+    if model_type not in _PRISM_MODEL_TYPES:
+        return []
+    units.append(("模型类型", model_type))
+    pos += len(model_type)
+    module_count = 0
+    while True:
+        pos = skip_space(pos)
+        if pos >= len(body):
+            break
+        word = peek_word(pos)
+        start = pos
+        if word in {"const", "formula", "label", "global"}:
+            end = statement_end(pos)
+            if end < 0:
+                return []
+            entry = body[pos : end - 1].strip()
+            if word == "const":
+                decl = re.fullmatch(
+                    rf"const\s+(?:(int|double|bool)\s+)?({_PRISM_IDENT})"
+                    rf"(?:\s*=\s*(.+))?",
+                    entry,
+                    re.S,
+                )
+                if not decl or decl.group(2) in _PRISM_KEYWORDS:
+                    return []
+                if decl.group(3) is not None and not expr_ok(decl.group(3)):
+                    return []
+                label = "常量"
+            elif word == "formula":
+                decl = re.fullmatch(
+                    rf"formula\s+({_PRISM_IDENT})\s*=\s*(.+)", entry, re.S
+                )
+                if (
+                    not decl
+                    or decl.group(1) in _PRISM_KEYWORDS
+                    or not expr_ok(decl.group(2))
+                ):
+                    return []
+                label = "公式"
+            elif word == "label":
+                decl = re.fullmatch(r'label\s+"([^"\n]+)"\s*=\s*(.+)', entry, re.S)
+                if not decl or not expr_ok(decl.group(2)):
+                    return []
+                label = "标签"
+            else:
+                decl = re.fullmatch(r"global\s+(.+)", entry, re.S)
+                if not decl or not decl_ok(decl.group(1)):
+                    return []
+                label = "全局变量"
+            units.append((label, body[start:end].strip()))
+            pos = end
+        elif word == "module":
+            head = re.match(rf"module\s+({_PRISM_IDENT})", body[pos:])
+            if not head or head.group(1) in _PRISM_KEYWORDS:
+                return []
+            units.append(("模块", body[pos : pos + head.end()].strip()))
+            module_count += 1
+            pos += head.end()
+            entries = 0
+            while True:
+                pos = skip_space(pos)
+                if peek_word(pos) == "endmodule":
+                    pos += len("endmodule")
+                    break
+                if pos >= len(body):
+                    return []
+                end = statement_end(pos)
+                if end < 0:
+                    return []
+                entry = body[pos : end - 1].strip()
+                if entry.startswith("["):
+                    if not command_ok(entry):
+                        return []
+                    label = "命令"
+                else:
+                    if not decl_ok(entry):
+                        return []
+                    label = "变量"
+                units.append((label, body[pos:end].strip()))
+                entries += 1
+                pos = end
+            if entries == 0:
+                return []
+        elif word == "rewards":
+            pos += len("rewards")
+            pos = skip_space(pos)
+            name = ""
+            if pos < len(body) and body[pos] == '"':
+                close = body.find('"', pos + 1)
+                if close < 0 or "\n" in body[pos:close]:
+                    return []
+                name = body[pos : close + 1]
+                pos = close + 1
+            units.append(("奖励", f"rewards {name}".strip()))
+            entries = 0
+            while True:
+                pos = skip_space(pos)
+                if peek_word(pos) == "endrewards":
+                    pos += len("endrewards")
+                    break
+                if pos >= len(body):
+                    return []
+                end = statement_end(pos)
+                if end < 0:
+                    return []
+                entry = body[pos : end - 1].strip()
+                action = re.match(rf"\[\s*({_PRISM_IDENT})?\s*\]\s*(.+)", entry, re.S)
+                rest = action.group(2) if action else entry
+                if action and action.group(1) in _PRISM_KEYWORDS:
+                    return []
+                # 守卫 : 奖励，守卫内三元 ? : 须先闭合。
+                split_at = -1
+                level = 0
+                for index, char in enumerate(rest):
+                    if char in "([{":
+                        level += 1
+                    elif char in ")]}":
+                        level -= 1
+                    elif char == ":" and level == 0:
+                        left = rest[:index]
+                        if left.count("?") == left.count(":"):
+                            split_at = index
+                            break
+                if split_at < 0:
+                    return []
+                if not expr_ok(rest[:split_at]) or not expr_ok(rest[split_at + 1 :]):
+                    return []
+                units.append(("奖励条目", body[pos:end].strip()))
+                entries += 1
+                pos = end
+            if entries == 0:
+                return []
+        elif word in {"player", "system", "init"}:
+            closer = {"player": "endplayer", "system": "endsystem", "init": "endinit"}[
+                word
+            ]
+            close_match = re.search(rf"\b{closer}\b", body[pos:])
+            if not close_match:
+                return []
+            block = body[pos : pos + close_match.start()].strip()
+            if word == "player":
+                decl = re.fullmatch(rf"player\s+({_PRISM_IDENT})\s+(.+)", block, re.S)
+                if not decl or decl.group(1) in _PRISM_KEYWORDS:
+                    return []
+                items = [
+                    item.strip()
+                    for item in re.split(r"[,\s]+", decl.group(2).strip())
+                    if item.strip()
+                ]
+                if not items or any(
+                    not re.fullmatch(
+                        rf"(?:{_PRISM_IDENT}|\[\s*{_PRISM_IDENT}\s*\])", item
+                    )
+                    or item.strip("[] ") in _PRISM_KEYWORDS
+                    for item in items
+                ):
+                    return []
+                label = "玩家"
+            elif word == "system":
+                decl = re.fullmatch(r"system\s+(.+)", block, re.S)
+                if not decl or not expr_ok(decl.group(1)):
+                    return []
+                label = "系统"
+            else:
+                decl = re.fullmatch(r"init\s+(.+)", block, re.S)
+                if not decl or not expr_ok(decl.group(1)):
+                    return []
+                label = "初始"
+            units.append((label, block))
+            pos += close_match.end()
+        else:
+            return []
+    if module_count == 0:
+        return []
+    lines = ["PRISM 模型"]
+    for label, unit in units:
+        joined = re.sub(r"\s+", " ", unit).strip()
+        lines.append(f"{label} {joined}")
+    if len(lines) > _MAX_PRISM_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_PRISM_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_prism(document: Path) -> list[tuple[str, str]]:
+    """展开 PRISM 模型 → [(text, URL)]。
+
+    与 NuSMV 模型同缓存口径（ADR-1035）：条目抽成单个
+    纯文本 .txt 进 typetype-import-prism 缓存；坏文件/
+    没有模块回 []，调用方按空包承接。只读本地文件，
+    不调 PRISM。行/字数封顶同 NuSMV 模型。
+    """
+    if not document.name.lower().endswith(PRISM_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-prism")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "PRISM", _prism_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -60933,6 +61406,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_smv(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(PRISM_SUFFIXES):
+            # ADR-1035：PRISM 模型抽成单个文本进文本组（占原文件
+            # 在队列中的位置）；不存在的无从展开、不按后缀照收
+            # （同 NuSMV 模型）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_prism(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
