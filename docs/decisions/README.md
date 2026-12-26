@@ -1048,6 +1048,7 @@
 | 1029 | [SMT-LIB 约束问题 .smt2 导入](./1029-smt2-import.md) | 2026-12-26 | accepted |
 | 1030 | [TPTP 定理证明问题 .tptp 导入](./1030-tptp-import.md) | 2026-12-26 | accepted |
 | 1031 | [TLA+ 规约 .tla 导入](./1031-tla-import.md) | 2026-12-26 | accepted |
+| 1032 | [Alloy 规约 .als 导入](./1032-als-import.md) | 2026-12-26 | accepted |
 
 ---
 

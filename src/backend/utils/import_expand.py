@@ -2085,6 +2085,12 @@ TPTP_SUFFIXES = (".tptp",)
 # 行/声明形不符/没有定义整份拒绝，不做模型检查、不跟
 # EXTENDS/INSTANCE。只认专用扩展名 .tla。
 TLA_SUFFIXES = (".tla",)
+# Alloy 规约后缀（ADR-1032）：.als 是 Alloy 形式化规约
+# 文件（module/open/sig/enum/fact/pred/fun/assert/
+# run/check 顶层单元）。判定一律 name.lower().endswith；
+# 未知顶层单元/声明形不符/没有声明整份拒绝，不做模型
+# 查找、不跟 open。只认专用扩展名 .als。
+ALS_SUFFIXES = (".als",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3239,6 +3245,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1031：夹内 TLA+ 规约同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_tla(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(ALS_SUFFIXES):
+                # ADR-1032：夹内 Alloy 规约同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_als(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -57916,6 +57928,375 @@ def _expand_tla(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "TLA", _tla_lines(document))
 
 
+# ---- Alloy 规约展开（ADR-1032） ----
+_MAX_ALS_LINES = 100_000
+_MAX_ALS_TEXT_CHARS = 16_000_000
+_ALS_IDENT = r"[A-Za-z_][A-Za-z0-9_']*"
+_ALS_QUAL = rf"{_ALS_IDENT}(?:/{_ALS_IDENT})*"
+_ALS_KEYWORDS = {
+    "module",
+    "open",
+    "as",
+    "sig",
+    "enum",
+    "fact",
+    "pred",
+    "fun",
+    "assert",
+    "run",
+    "check",
+    "abstract",
+    "one",
+    "lone",
+    "some",
+    "private",
+    "var",
+    "extends",
+    "in",
+    "for",
+    "but",
+    "exactly",
+    "disj",
+    "all",
+    "no",
+    "let",
+    "implies",
+    "else",
+    "iff",
+    "and",
+    "or",
+    "not",
+    "always",
+    "eventually",
+    "until",
+    "since",
+    "historically",
+    "once",
+    "after",
+    "before",
+    "releases",
+    "triggered",
+}
+
+
+def _als_lines(document: Path) -> list[str]:
+    """一份 Alloy 规约 → 单元行（坏回空）。
+
+    .als 是 Alloy 形式化规约文件：可选 module 头、open 引
+    入、sig/enum 声明、fact/pred/fun/assert 单元与 run/
+    check 命令，// 与 -- 行注释、/* */ 块注释，无字符串字
+    面量。抽取口径：各顶层单元逐条折成一行并带中文类别标
+    签，只渲染不做模型查找、不调 Analyzer、不跟 open 去读
+    外部模块。编码走 decode_local_text 单点；文件封顶
+    64MiB，行/字数封顶同 TLA+ 规约。未知顶层单元、声明形
+    不符、字段/参数声明缺冒号、括号/注释不闭合、没有任何
+    sig/enum/fact/pred/fun/assert 整份拒绝。只认专用扩展
+    名 .als。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_ALS_LINES or len(text) > _MAX_ALS_TEXT_CHARS:
+        return []
+    if '"' in text:
+        return []
+
+    # 去注释（保留行结构）：// 与 -- 行注释、/* */ 块注释（不嵌套）。
+    cleaned: list[str] = []
+    in_block = False
+    for raw in text.splitlines():
+        out = ""
+        pos = 0
+        while pos < len(raw):
+            if in_block:
+                if raw.startswith("*/", pos):
+                    in_block = False
+                    pos += 2
+                else:
+                    pos += 1
+                continue
+            if raw.startswith("/*", pos):
+                in_block = True
+                pos += 2
+                continue
+            if raw.startswith("//", pos) or raw.startswith("--", pos):
+                break
+            out += raw[pos]
+            pos += 1
+        cleaned.append(out)
+    if in_block:
+        return []
+    body = "\n".join(cleaned)
+
+    # 括号对账。
+    pairs = {")": "(", "]": "[", "}": "{"}
+    stack: list[str] = []
+    for char in body:
+        if char in "([{":
+            stack.append(char)
+            if len(stack) > 512:
+                return []
+        elif char in ")]}":
+            if not stack or stack.pop() != pairs[char]:
+                return []
+    if stack:
+        return []
+
+    def split_top(items: str) -> list[str] | None:
+        parts: list[str] = []
+        current = ""
+        level = 0
+        for char in items:
+            if char in "([{":
+                level += 1
+            elif char in ")]}":
+                level -= 1
+            if char == "," and level == 0:
+                parts.append(current.strip())
+                current = ""
+            else:
+                current += char
+        parts.append(current.strip())
+        if any(not part for part in parts):
+            return None
+        return parts
+
+    def decls_ok(items: str) -> bool:
+        # 字段/参数声明表：名[, 名]: 表达式，逐条对账。
+        parts = split_top(items)
+        if parts is None:
+            return False
+        for part in parts:
+            match = re.fullmatch(
+                rf"(?:disj\s+)?{_ALS_IDENT}(?:\s*,\s*{_ALS_IDENT})*\s*:\s*(.+)",
+                part,
+                re.S,
+            )
+            if not match:
+                return False
+            expr = match.group(1).strip()
+            if not expr or re.search(r"(->|:|\||\.|\+|-|,|\(|\[|\{)$", expr):
+                return False
+            names = part.split(":", 1)[0].removeprefix("disj").split(",")
+            if any(name.strip() in _ALS_KEYWORDS for name in names):
+                return False
+        return True
+
+    def expr_ok(expr: str) -> bool:
+        expr = expr.strip()
+        if not expr:
+            return False
+        if re.match(r"^(\||,|:|\.|->|\)|\]|\}|\+(?!\d)|=(?!=))", expr):
+            return False
+        if re.search(r"(\||,|:|\.|->|\(|\[|\{|\+|-|\*|/)$", expr):
+            return False
+        return not re.search(
+            r"\b(and|or|implies|iff|else|not|in|all|some|no|one|lone|let)$", expr
+        )
+
+    def brace_end(start: int) -> int:
+        # start 指向 {，返回配对 } 的下一位置（括号已对账，必存在）。
+        level = 0
+        pos = start
+        while pos < len(body):
+            if body[pos] == "{":
+                level += 1
+            elif body[pos] == "}":
+                level -= 1
+                if level == 0:
+                    return pos + 1
+            pos += 1
+        return len(body)
+
+    unit_start_re = re.compile(
+        r"(?:(?:abstract|one|lone|some|private|var)\s+)*sig\b"
+        r"|module\b|open\b|enum\b|fact\b|pred\b|fun\b|assert\b"
+        r"|run\b|check\b"
+    )
+
+    units: list[tuple[str, str]] = []
+    module_name = ""
+    pos = 0
+    while True:
+        while pos < len(body) and body[pos].isspace():
+            pos += 1
+        if pos >= len(body):
+            break
+        match = unit_start_re.match(body, pos)
+        if not match:
+            return []
+        head_word = match.group(0).split()[-1]
+        if head_word == "module":
+            decl = re.match(rf"module\s+({_ALS_QUAL})", body[pos:])
+            if not decl or units or module_name:
+                return []
+            module_name = decl.group(1)
+            pos += decl.end()
+            continue
+        if head_word == "open":
+            decl = re.match(
+                rf"open\s+({_ALS_QUAL})(\s*\[[^\[\]]*\])?(\s+as\s+({_ALS_IDENT}))?",
+                body[pos:],
+            )
+            if not decl:
+                return []
+            if decl.group(2):
+                args = decl.group(2).strip()[1:-1].strip()
+                if not args or split_top(args) is None:
+                    return []
+            if decl.group(4) in _ALS_KEYWORDS:
+                return []
+            units.append(("打开", decl.group(0)))
+            pos += decl.end()
+            continue
+        if head_word in {"run", "check"}:
+            label = "运行" if head_word == "run" else "检查"
+            decl = re.match(rf"{head_word}(?:\s+({_ALS_IDENT}))?", body[pos:])
+            if not decl or decl.group(1) in _ALS_KEYWORDS:
+                return []
+            end = pos + decl.end()
+            probe = end
+            while probe < len(body) and body[probe].isspace():
+                probe += 1
+            if probe < len(body) and body[probe] == "{":
+                close = brace_end(probe)
+                if not expr_ok(body[probe + 1 : close - 1]):
+                    return []
+                end = close
+            elif not decl.group(1):
+                return []
+            # 作用域尾巴：到下一顶层单元或文末，形如 for [exactly] N [but ...]。
+            nxt = unit_start_re.search(body, end)
+            tail_end = nxt.start() if nxt else len(body)
+            tail = body[end:tail_end].strip()
+            if tail:
+                if not re.fullmatch(
+                    r"for\s+(?:exactly\s+)?\d+(?:\s+but\s+.+)?"
+                    r"|for\s+.+",
+                    tail,
+                    re.S,
+                ) or not re.search(r"\d", tail):
+                    return []
+                if re.search(r"[;{}()\[\]]", tail):
+                    return []
+            units.append((label, body[pos:tail_end].strip()))
+            pos = tail_end
+            continue
+        # 带大括号体的单元：sig/enum/fact/pred/fun/assert。
+        brace = body.find("{", pos)
+        if brace < 0:
+            return []
+        head = re.sub(r"\s+", " ", body[pos:brace]).strip()
+        close = brace_end(brace)
+        inner = body[brace + 1 : close - 1]
+        end = close
+        if head_word == "sig":
+            decl = re.fullmatch(
+                rf"(?:(?:abstract|one|lone|some|private|var)\s+)*sig\s+"
+                rf"({_ALS_IDENT}(?:\s*,\s*{_ALS_IDENT})*)"
+                rf"(?:\s+extends\s+{_ALS_QUAL}"
+                rf"|\s+in\s+{_ALS_QUAL}(?:\s*\+\s*{_ALS_QUAL})*)?",
+                head,
+            )
+            if not decl:
+                return []
+            if any(name.strip() in _ALS_KEYWORDS for name in decl.group(1).split(",")):
+                return []
+            if inner.strip() and not decls_ok(inner):
+                return []
+            # 追加事实块：sig A { ... } { 表达式 }。
+            probe = end
+            while probe < len(body) and body[probe].isspace():
+                probe += 1
+            if probe < len(body) and body[probe] == "{":
+                extra_close = brace_end(probe)
+                if not expr_ok(body[probe + 1 : extra_close - 1]):
+                    return []
+                end = extra_close
+            label = "签名"
+        elif head_word == "enum":
+            decl = re.fullmatch(rf"enum\s+({_ALS_IDENT})", head)
+            if not decl or decl.group(1) in _ALS_KEYWORDS:
+                return []
+            members = split_top(inner.strip())
+            if members is None or any(
+                not re.fullmatch(_ALS_IDENT, member) or member in _ALS_KEYWORDS
+                for member in members
+            ):
+                return []
+            label = "枚举"
+        elif head_word in {"fact", "assert"}:
+            decl = re.fullmatch(rf"{head_word}(?:\s+({_ALS_IDENT}))?", head)
+            if not decl or decl.group(1) in _ALS_KEYWORDS:
+                return []
+            if not expr_ok(inner):
+                return []
+            label = "事实" if head_word == "fact" else "断言"
+        elif head_word == "pred":
+            decl = re.fullmatch(rf"pred\s+({_ALS_IDENT})(?:\s*\[(.*)\])?", head, re.S)
+            if not decl or decl.group(1) in _ALS_KEYWORDS:
+                return []
+            if decl.group(2) is not None and decl.group(2).strip():
+                if not decls_ok(decl.group(2)):
+                    return []
+            if not expr_ok(inner):
+                return []
+            label = "谓词"
+        elif head_word == "fun":
+            decl = re.fullmatch(
+                rf"fun\s+({_ALS_IDENT})(?:\s*\[(.*)\])?\s*:\s*(.+)",
+                head,
+                re.S,
+            )
+            if not decl or decl.group(1) in _ALS_KEYWORDS:
+                return []
+            if decl.group(2) is not None and decl.group(2).strip():
+                if not decls_ok(decl.group(2)):
+                    return []
+            if not expr_ok(decl.group(3)) or not expr_ok(inner):
+                return []
+            label = "函数"
+        else:
+            return []
+        units.append((label, body[pos:end].strip()))
+        pos = end
+
+    content_labels = {"签名", "枚举", "事实", "谓词", "函数", "断言"}
+    if not any(label in content_labels for label, _ in units):
+        return []
+    title = f"Alloy 规约 {module_name}" if module_name else "Alloy 规约"
+    lines = [title]
+    for label, unit in units:
+        joined = re.sub(r"\s+", " ", unit).strip()
+        lines.append(f"{label} {joined}")
+    if len(lines) > _MAX_ALS_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_ALS_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_als(document: Path) -> list[tuple[str, str]]:
+    """展开 Alloy 规约 → [(text, URL)]。
+
+    与 TLA+ 规约同缓存口径（ADR-1032）：单元抽成单个纯
+    文本 .txt 进 typetype-import-als 缓存；坏文件/没有声
+    明回 []，调用方按空包承接。只读本地文件，不做模型查
+    找、不跟 open。行/字数封顶同 TLA+ 规约。
+    """
+    if not document.name.lower().endswith(ALS_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-als")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "ALS", _als_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -59592,6 +59973,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_tla(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(ALS_SUFFIXES):
+            # ADR-1032：Alloy 规约抽成单个文本进文本组（占原文件
+            # 在队列中的位置）；不存在的无从展开、不按后缀照收
+            # （同 TLA+ 规约）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_als(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
