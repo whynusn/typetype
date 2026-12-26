@@ -14,6 +14,11 @@ ItemDelegate {
     height: 40
 
     focusPolicy: collapsed ? Qt.NoFocus : Qt.StrongFocus  // to get keyboard focus
+    // ADR-793：同 NavigationItem，标题收进 Accessible.name。
+    Accessible.name: itemData.title || ""
+    // ADR-802：同 NavigationItem，当前子页选中态给读屏。
+    Accessible.selectable: true
+    Accessible.selected: highlighted
 
     // accessibility
     FocusIndicator {
@@ -55,6 +60,7 @@ ItemDelegate {
             }
 
             Text {
+                Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
                 id: text
                 anchors.verticalCenter: parent.verticalCenter
                 typography: Typography.Body
@@ -68,14 +74,14 @@ ItemDelegate {
 
                 Behavior on x {
                     NumberAnimation {
-                        duration: Utils.appearanceSpeed
+                        duration: Utils.animationDuration(Utils.appearanceSpeed)
                         easing.type: Easing.InOutQuint
                     }
                 }
 
                 Behavior on opacity {
                     NumberAnimation {
-                        duration: Utils.appearanceSpeed
+                        duration: Utils.animationDuration(Utils.appearanceSpeed)
                     }
                 }
             }
@@ -92,7 +98,7 @@ ItemDelegate {
 
         Behavior on color {
             ColorAnimation {
-                duration: Utils.appearanceSpeed
+                duration: Utils.animationDuration(Utils.appearanceSpeed)
                 easing.type: Easing.InOutQuart
             }
         }

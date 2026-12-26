@@ -38,7 +38,7 @@ Frame {
             onExited: root.hover = false
         }
 
-        Behavior on opacity { NumberAnimation { duration: Utils.animationSpeedFaster; easing.type: Easing.OutQuad } }
-        Behavior on color { ColorAnimation { duration: Utils.appearanceSpeed; easing.type: Easing.OutQuad } }
+        Behavior on opacity { NumberAnimation { duration: Utils.animationDuration(Utils.animationSpeedFaster); easing.type: Easing.OutQuad } }
+        Behavior on color { ColorAnimation { duration: Utils.animationDuration(Utils.appearanceSpeed); easing.type: Easing.OutQuad } }
     }
 }

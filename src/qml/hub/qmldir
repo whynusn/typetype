@@ -1,0 +1,19 @@
+module hub
+HubLaunchHandler 254.0 HubLaunchHandler.qml
+HubBridgeSync 254.0 HubBridgeSync.qml
+HubFederatedSync 254.0 HubFederatedSync.qml
+HubAddRepoDialog 254.0 HubAddRepoDialog.qml
+HubRegistryDiscoveryDialog 254.0 HubRegistryDiscoveryDialog.qml
+HubDeleteArticleDialog 254.0 HubDeleteArticleDialog.qml
+HubRenameArticleDialog 254.0 HubRenameArticleDialog.qml
+HubProgressRestoreDialog 254.0 HubProgressRestoreDialog.qml
+HubActionBar 254.0 HubActionBar.qml
+HubHeaderBar 254.0 HubHeaderBar.qml
+HubRepoDialogs 254.0 HubRepoDialogs.qml
+HubSourceSwitcher 254.0 HubSourceSwitcher.qml
+HubSourceStack 254.0 HubSourceStack.qml
+HubRightPanel 254.0 HubRightPanel.qml
+HubSelectionHandler 254.0 HubSelectionHandler.qml
+HubLoadDispatcher 254.0 HubLoadDispatcher.qml
+HubActivationHandler 254.0 HubActivationHandler.qml
+HubMainLayout 254.0 HubMainLayout.qml

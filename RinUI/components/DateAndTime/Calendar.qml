@@ -229,7 +229,7 @@ Item {
         id: anim
         target: gridContent
         property: "x"
-        duration: Utils.animationSpeedMiddle
+        duration: Utils.animationDuration(Utils.animationSpeedMiddle)
         easing.type: Easing.OutCubic
         onStopped: {
             // 更新月份后回到原位
@@ -284,6 +284,7 @@ Item {
             Layout.fillWidth: true
             height: headerBackground.height
             Text {
+                Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
                 id: headerTitle
                 anchors.verticalCenter: parent.verticalCenter
                 typography: Typography.Body
@@ -303,7 +304,7 @@ Item {
                 height: 28
                 radius: Theme.currentTheme.appearance.buttonRadius
                 color: titleMa.enabled && titleMa.containsMouse ? Theme.currentTheme.colors.subtleSecondaryColor : "transparent"
-                Behavior on color { ColorAnimation { duration: Utils.animationSpeed; easing.type: Easing.OutQuad } }
+                Behavior on color { ColorAnimation { duration: Utils.animationDuration(Utils.animationSpeed); easing.type: Easing.OutQuad } }
             }
             MouseArea {
                 id: titleMa
@@ -396,6 +397,7 @@ Item {
                 width: gridArea.cellSize
                 height: parent.height
                 Text {
+                    Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
                     anchors.centerIn: parent
                     typography: Typography.BodyStrong
                     color: Theme.currentTheme.colors.textColor
@@ -443,6 +445,7 @@ Item {
                         width: weekNumbers.width
                         height: gridArea.cellSize
                         Text {
+                            Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
                             anchors.centerIn: parent
                             typography: Typography.Body
                             color: Theme.currentTheme.colors.textSecondaryColor
@@ -469,7 +472,7 @@ Item {
                 visible: opacity > 0
                 Behavior on opacity { 
                     NumberAnimation { 
-                        duration: (calendar.suppressCellBehavior || calendar.fastMode || calendar._suppressingViewTransition) ? 0 : 300; 
+                        duration: Utils.animationDuration((calendar.suppressCellBehavior || calendar.fastMode || calendar._suppressingViewTransition) ? 0 : 300); 
                         easing.type: Easing.OutCubic 
                     } 
                 }
@@ -487,7 +490,7 @@ Item {
                 visible: opacity > 0
                 Behavior on opacity { 
                     NumberAnimation { 
-                        duration: calendar._suppressingViewTransition ? 0 : 300; 
+                        duration: Utils.animationDuration(calendar._suppressingViewTransition ? 0 : 300); 
                         easing.type: Easing.OutCubic 
                     } 
                 }
@@ -518,9 +521,10 @@ Item {
                                       : (mMa.containsMouse ? Theme.currentTheme.colors.subtleSecondaryColor : "transparent")
                                 border.color: "transparent"
                                 border.width: 0
-                                Behavior on color { ColorAnimation { duration: Utils.animationSpeed; easing.type: Easing.OutQuad } }
+                                Behavior on color { ColorAnimation { duration: Utils.animationDuration(Utils.animationSpeed); easing.type: Easing.OutQuad } }
                             }
                             Text {
+                                Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
                                 anchors.centerIn: parent
                                 typography: Typography.Body
                                 color: isSelected ? Theme.currentTheme.colors.textOnAccentColor
@@ -550,7 +554,7 @@ Item {
                 visible: opacity > 0
                 Behavior on opacity { 
                     NumberAnimation { 
-                        duration: calendar._suppressingViewTransition ? 0 : 300; 
+                        duration: Utils.animationDuration(calendar._suppressingViewTransition ? 0 : 300); 
                         easing.type: Easing.OutCubic 
                     } 
                 }
@@ -580,9 +584,10 @@ Item {
                                       : (yMa.containsMouse ? Theme.currentTheme.colors.subtleSecondaryColor : "transparent")
                                 border.color: "transparent"
                                 border.width: 0
-                                Behavior on color { ColorAnimation { duration: Utils.animationSpeed; easing.type: Easing.OutQuad } }
+                                Behavior on color { ColorAnimation { duration: Utils.animationDuration(Utils.animationSpeed); easing.type: Easing.OutQuad } }
                             }
                             Text {
+                                Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
                                 anchors.centerIn: parent
                                 typography: Typography.Body
                                 color: isSelected ? Theme.currentTheme.colors.textOnAccentColor : Theme.currentTheme.colors.textColor
@@ -628,7 +633,7 @@ Item {
                 color: isToday(date) ? Theme.currentTheme.colors.primaryColor
                     : ma.containsMouse ? Theme.currentTheme.colors.subtleSecondaryColor
                     : "transparent"
-                Behavior on color { ColorAnimation { duration: calendar.suppressCellBehavior ? 0 : Utils.animationSpeed; easing.type: Easing.OutQuad } }
+                Behavior on color { ColorAnimation { duration: Utils.animationDuration(calendar.suppressCellBehavior ? 0 : Utils.animationSpeed); easing.type: Easing.OutQuad } }
 
                 // inner border
 
@@ -644,6 +649,7 @@ Item {
                 }
             }
             Text {
+                Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
                 anchors.centerIn: parent
                 typography: Typography.Body
                 color: !inMonth ? Theme.currentTheme.colors.textSecondaryColor

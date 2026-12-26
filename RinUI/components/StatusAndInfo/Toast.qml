@@ -102,12 +102,14 @@ Frame {
             spacing: bodyText.wrap ? 0 :12
 
             Text {
+                Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
                 id: titleText
                 typography: Typography.BodyStrong
                 text: infoBar.title
                 topPadding: 6
             }
             Text {
+                Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
                 id: bodyText
                 property bool wrap: (parent.width - titleText.width - custom.width - 24) < implicitWidth
                 width: wrap ?
@@ -153,9 +155,10 @@ Frame {
                     // }
                 }
                 ToolTip {
+                    id: closeTip
                     text: qsTr("Close")
                     parent: parent
-                    visible: parent.hovered
+                    visible: parent.hovered || closeTip.hovered
                 }
             }
         }
@@ -168,7 +171,7 @@ Frame {
         enterAnimation.start()
     }
 
-    // Behavior on y { NumberAnimation { duration: Utils.animationSpeed; easing.type: Easing.OutQuint } }
+    // Behavior on y { NumberAnimation { duration: Utils.animationDuration(Utils.animationSpeed); easing.type: Easing.OutQuint } }
     transform: Translate {
         id: slideTransform
         y: 0
@@ -183,7 +186,7 @@ Frame {
             from: infoBar.startPosX
             to: infoBar.endPosX
             easing.type: Easing.OutQuart
-            duration: Utils.animationSpeed
+            duration: Utils.animationDuration(Utils.animationSpeed)
         }
         NumberAnimation {
             target: slideTransform
@@ -191,14 +194,14 @@ Frame {
             from: infoBar.startPosY
             to: 0
             easing.type: Easing.OutCubic
-            duration: Utils.animationSpeed
+            duration: Utils.animationDuration(Utils.animationSpeed)
         }
         NumberAnimation{
             target: infoBar
             property: "opacity"
             from: 0
             to: 1
-            duration: Utils.appearanceSpeed
+            duration: Utils.animationDuration(Utils.appearanceSpeed)
         }
     }
 
@@ -211,7 +214,7 @@ Frame {
                 property: "y"
                 to: infoBar.startPosY
                 easing.type: Easing.OutQuart
-                duration: Utils.animationSpeed
+                duration: Utils.animationDuration(Utils.animationSpeed)
                 running: false
             }
             NumberAnimation{
@@ -219,7 +222,7 @@ Frame {
                 property: "opacity"
                 from: 1
                 to: 0
-                duration: Utils.appearanceSpeed
+                duration: Utils.animationDuration(Utils.appearanceSpeed)
             }
         }
         ScriptAction{

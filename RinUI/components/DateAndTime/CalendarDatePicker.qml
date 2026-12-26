@@ -48,6 +48,7 @@ Button {
     contentItem: RowLayout {
         spacing: 6
         Text {
+            Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
             id: label
             Layout.fillWidth: true
 

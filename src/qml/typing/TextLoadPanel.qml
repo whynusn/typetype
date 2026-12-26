@@ -39,25 +39,15 @@ Item {
 
                 RowLayout {
                     Layout.fillWidth: true
-                    Text {
-                        text: qsTr("文本内容")
-                        font.bold: true
-                        typography: Typography.Body
-                        color: Theme.currentTheme ? Theme.currentTheme.colors.textColor : Utils.fallbackTextColor
-                    }
                     Item { Layout.fillWidth: true }
                     Button {
                         text: qsTr("乱序")
                         onClicked: {
+                            // ADR-689：簇级乱序走后端单点；JS split('')
+                            // 按 UTF-16 码元打乱会拆散代理对/组合序列
                             var t = contentTextArea.text;
-                            if (t.length > 0) {
-                                var arr = t.split('');
-                                for (var i = arr.length - 1; i > 0; i--) {
-                                    var j = Math.floor(Math.random() * (i + 1));
-                                    var tmp = arr[i]; arr[i] = arr[j]; arr[j] = tmp;
-                                }
-                                contentTextArea.text = arr.join('');
-                            }
+                            if (t.length > 0 && appBridge)
+                                contentTextArea.text = appBridge.shuffleText(t);
                         }
                     }
                 }
@@ -65,9 +55,9 @@ Item {
                 QQC.ScrollView {
                     Layout.fillWidth: true; Layout.fillHeight: true
                     TextArea {
+                        Accessible.name: qsTr("自定义文本")
                         id: contentTextArea
                         objectName: "customTextInput"  // 验收场景与辅助技术稳定指认（同页有多个输入区）
-                        placeholderText: qsTr("在此输入或粘贴文本...")
                         wrapMode: TextArea.Wrap
                         selectByMouse: true
                         // RinUI TextArea 无 typography 属性（仅 Text/TextInput 有），直接设字号

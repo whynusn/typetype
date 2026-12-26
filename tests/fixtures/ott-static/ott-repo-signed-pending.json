@@ -1,0 +1,42 @@
+{
+  "protocol": "ott-repo",
+  "version": "1.1",
+  "type": "repository",
+  "repo_id": "pending-hub",
+  "name": "待确认示例 Hub",
+  "description": "带有效签名、未固定公钥的示例订阅（ADR-442 app 场景用：首访即 pending）",
+  "maintainer": {
+    "name": "typetype"
+  },
+  "license": "CC-BY-SA-4.0",
+  "updated_at": "2026-08-16T22:50:00+08:00",
+  "mirrors": [
+    {
+      "url": "ott-repo-signed-pending.json",
+      "priority": 1
+    }
+  ],
+  "sources": [
+    {
+      "type": "ott-instance",
+      "authority": "pending-hub-static",
+      "label": "待确认示例",
+      "endpoints": [
+        {
+          "url": "./",
+          "profile": "static",
+          "priority": 1
+        }
+      ],
+      "tags": [
+        "chinese"
+      ],
+      "default_enabled": true
+    }
+  ],
+  "trust": {
+    "pubkey": "ed25519:661f650380ac1b3a27c4aec55c619c2c134db08e8e9985a8b14679aa2f46b7ff",
+    "signature": "ed25519:60ee024bf225c0cb285b6dd96724dfa957740658d60ee06d84c56c2b53b3e048c5bbbfd471bb8813fa20a857f8b8e520edc4e54cfdca453333eeaaaf00694002",
+    "required": false
+  }
+}

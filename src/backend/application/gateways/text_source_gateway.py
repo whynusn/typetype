@@ -16,9 +16,16 @@ from typing import TYPE_CHECKING
 from ...config.runtime_config import RuntimeConfig
 from ...models.dto.fetched_text import FetchedText
 from ...ports.local_text_loader import LocalTextLoader
+from ...utils.safe_numbers import is_valid_identity_text
 
 if TYPE_CHECKING:
     from ...config.text_source_config import TextSourceEntry
+
+# ADR-719：source_key 是身份，整串拒绝不截断；空键不再经
+# get_text_source 的 `key or default` 冒充默认源（ADR-717 在
+# adapter 层已拒空键，网关直达面同口径）；路径同 font/ziti 界限。
+_MAX_SOURCE_KEY_CHARS = 512
+_MAX_PATH_CHARS = 4096
 
 
 class TextSourceGateway:
@@ -37,6 +44,8 @@ class TextSourceGateway:
 
         只执行一次 get_text_source 查询，得到的结果会缓存在 TextLoadPlan 中供后续加载使用。
         """
+        if not is_valid_identity_text(source_key, _MAX_SOURCE_KEY_CHARS):
+            raise ValueError("未知文本来源")
         source = self._runtime_config.get_text_source(source_key)
         if not source:
             raise ValueError(f"未知文本来源({source_key})")
@@ -49,15 +58,19 @@ class TextSourceGateway:
 
         客户端空壳化后仅剩本地文件来源：读本地文件立即返回，text_id 恒为 None。
         """
-        return self._load_from_local(source.local_path, source.label, source.key)
+        return self._load_from_local(
+            getattr(source, "local_path", None),
+            getattr(source, "label", ""),
+            getattr(source, "key", ""),
+        )
 
     def _load_from_local(
         self, path: str | None, label: str = "", source_key: str = ""
     ) -> tuple[bool, FetchedText | None, str]:
         """从本地文件加载文本。"""
-        if not path:
+        if not is_valid_identity_text(path, _MAX_PATH_CHARS):
             return False, None, "本地来源缺少路径"
         text = self._local_text_loader.load_text(path)
-        if text is None:
+        if not isinstance(text, str):
             return False, None, "无法读取本地文件"
         return True, FetchedText(content=text, text_id=None), ""

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import errno as errno_constants
 import os
+import threading
 from typing import Any
 
 from PySide6.QtCore import QObject, QSettings, QSocketNotifier, Signal
@@ -25,6 +26,36 @@ VIRTUAL_KEYBOARD_WHITELIST = {
     "ydotoold virtual device",
     "cu-virtual-keyboard",
 }
+
+# ADR-712：手动设备路径身份封顶（防毒化口径，非业务配额）。
+# QSettings 可被手改/同步工具写坏：非 str 条目此前让
+# _resolve_stable_path 裸崩（in 判定/unhashable/bytes），
+# 十万字路径与海量条目原样驻留并逐个尝试打开。路径超界
+# 拒绝不截断（截断指向另一设备）；合法键盘数远在此界内。
+MAX_DEVICE_PATH_CHARS = 4096
+MAX_SELECTED_DEVICES = 64
+_MAX_SETTINGS_SCAN = 1024
+_MAX_RESOLVE_CACHE = 256
+
+
+def clean_device_paths(values: Any) -> list[str]:
+    """设备路径清洗单点：只认非空 ≤4096 字 str，去重保序封顶。"""
+    if not isinstance(values, (list, tuple)):
+        return []
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        if not isinstance(value, str):
+            continue
+        if not value or len(value) > MAX_DEVICE_PATH_CHARS:
+            continue
+        if value in seen:
+            continue
+        seen.add(value)
+        cleaned.append(value)
+        if len(cleaned) >= MAX_SELECTED_DEVICES:
+            break
+    return cleaned
 
 
 class GlobalKeyListener(QObject):
@@ -197,50 +228,74 @@ class GlobalKeyListener(QObject):
         """
         settings = QSettings()
         count = settings.beginReadArray(self.SETTINGS_KEY)
+        raw: list[Any] = []
+        # ADR-712：count 本身可毒化成海量值，扫描封顶；
+        # 条目类型/长度/条数由 clean_device_paths 单点清洗。
+        for i in range(min(max(count, 0), _MAX_SETTINGS_SCAN)):
+            settings.setArrayIndex(i)
+            raw.append(settings.value("path", ""))
+        settings.endArray()
         paths = []
         migrated = False
-        for i in range(count):
-            settings.setArrayIndex(i)
-            path = settings.value("path", "")
-            if path:
-                resolved = self._resolve_stable_path(path)
-                if resolved != path:
-                    migrated = True
+        for path in clean_device_paths(raw):
+            resolved = self._resolve_stable_path(path)
+            if resolved != path:
+                migrated = True
+            if resolved:
                 paths.append(resolved)
-        settings.endArray()
+        paths = clean_device_paths(paths)
+        if len(raw) != len(paths):
+            migrated = True  # ADR-712：毒化/重复条目读回自愈写回
         # ponytail: one-time write-back of migrated eventN → by-id
         if migrated:
             self.set_selected_device_paths(paths)
         return paths
 
     _resolve_cache: dict[str, str] = {}
+    # ADR-471：类级解析缓存跨线程共享——worker 扫描（get_all_devices 经
+    # _resolve_stable_path 解析活动设备路径）与 GUI 线程
+    # get_selected_device_paths 同时读写该 dict；整段解析持同一把锁，
+    # get-then-set 原子化。锁只护缓存与解析本身，不护调用方的 QSettings。
+    _resolve_cache_lock = threading.Lock()
 
     @staticmethod
     def _resolve_stable_path(path: str) -> str:
         """将 /dev/input/eventN 解析为稳定的 /dev/input/by-id/... 路径。
         ponytail: 回退到原始路径，by-id 不可用时静默降级。
         """
-        cached = GlobalKeyListener._resolve_cache.get(path)
-        if cached is not None:
-            return cached
-        # ponytail: already by-id = already stable
-        if "/by-id/" in path:
+        # ADR-712：非 str/空/超长路径回空串，不再裸崩或驻留缓存。
+        if not isinstance(path, str) or not path or len(path) > MAX_DEVICE_PATH_CHARS:
+            return ""
+        with GlobalKeyListener._resolve_cache_lock:
+            # ADR-712：缓存封顶，满则整表清（解析可重算，不丢状态）。
+            if (
+                len(GlobalKeyListener._resolve_cache) >= _MAX_RESOLVE_CACHE
+                and path not in GlobalKeyListener._resolve_cache
+            ):
+                GlobalKeyListener._resolve_cache.clear()
+            cached = GlobalKeyListener._resolve_cache.get(path)
+            if cached is not None:
+                return cached
+            # ponytail: already by-id = already stable
+            if "/by-id/" in path:
+                GlobalKeyListener._resolve_cache[path] = path
+                return path
+            try:
+                by_id = "/dev/input/by-id"
+                if not os.path.isdir(by_id):
+                    return path
+                real = os.path.realpath(path)
+                for name in os.listdir(by_id):
+                    # by-id 是 Linux 路径，恒用 / 拼接（Windows
+                    # os.path.join 会拼反斜杠，ADR-893）
+                    target = f"{by_id}/{name}"
+                    if os.path.islink(target) and os.path.realpath(target) == real:
+                        GlobalKeyListener._resolve_cache[path] = target
+                        return target
+            except OSError:
+                pass  # ponytail: by-id unavailable, fallback to original path
             GlobalKeyListener._resolve_cache[path] = path
             return path
-        try:
-            by_id = "/dev/input/by-id"
-            if not os.path.isdir(by_id):
-                return path
-            real = os.path.realpath(path)
-            for name in os.listdir(by_id):
-                target = os.path.join(by_id, name)
-                if os.path.islink(target) and os.path.realpath(target) == real:
-                    GlobalKeyListener._resolve_cache[path] = target
-                    return target
-        except OSError:
-            pass  # ponytail: by-id unavailable, fallback to original path
-        GlobalKeyListener._resolve_cache[path] = path
-        return path
 
     def set_selected_device_paths(self, paths: list[str]) -> None:
         """保存手动选择的设备路径到 QSettings。
@@ -248,7 +303,8 @@ class GlobalKeyListener(QObject):
         """
         settings = QSettings()
         settings.beginWriteArray(self.SETTINGS_KEY)
-        for i, path in enumerate(paths):
+        # ADR-712：写入侧同口径清洗，毒化条目不落盘驻留。
+        for i, path in enumerate(clean_device_paths(paths)):
             settings.setArrayIndex(i)
             settings.setValue("path", self._resolve_stable_path(path))
         settings.endArray()
@@ -267,11 +323,13 @@ class GlobalKeyListener(QObject):
 
     def get_active_device_paths(self) -> list[str]:
         """返回当前正在监听的设备路径（按 by-id 稳定路径）。"""
-        return [
-            self._resolve_stable_path(d.path)
-            for d in self.devices
-            if hasattr(d, "path") and d.path
-        ]
+        return clean_device_paths(
+            [
+                self._resolve_stable_path(d.path)
+                for d in self.devices
+                if hasattr(d, "path") and d.path
+            ]
+        )
 
     def _open_selected_devices(self, paths: list[str]) -> list[Any]:
         """打开指定路径的 evdev 设备。
@@ -282,7 +340,7 @@ class GlobalKeyListener(QObject):
         其余才是 ERROR。
         """
         devices = []
-        for path in paths:
+        for path in clean_device_paths(paths):
             try:
                 device = self.InputDevice(path)
                 devices.append(device)

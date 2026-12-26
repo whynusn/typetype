@@ -1,0 +1,178 @@
+schema: ui-probe/scenario@1
+name: app-open-library-claimed
+description: >
+  ADR-465（认领中间态进注册表）：源级 rights.status=unmaintained 且注册表
+  claims 命中后，组头「无人维护」翻为「已认领」、源详情弹窗权利状态行出
+  「已由 @whynusn 认领，源信息待更新」；认领只改展示，不翻状态、不影响
+  条目服务。播种只订阅夹具仓库（file://，与内置源共用静态条目），注册表
+  索引播种进 fetcher 缓存（file:// 命中即返回，不走网络）。
+mode: app
+wait_ms: 800
+seed:
+  config:
+    source_repos:
+      - {url: "file://{{repo_root}}/resources/ott-repo/ott-repo-claimed.json", enabled: true}
+  files:
+    - path: "data:registry_cache/registry-index/registry-index.json"
+      json:
+        protocol: ott-registry
+        version: "1.0"
+        type: registry
+        registry_id: io.example.ott-registry
+        name: Fixture Registry
+        updated_at: "2026-11-24T15:00:00+08:00"
+        maintainer: {name: Fixture}
+        hubs:
+          - repo_id: typetype-fixture-claimed
+            name: TypeType 已认领示例源
+            manifest_url: https://example.org/claimed/ott-repo.json
+            pubkey_fingerprint: 8b8392d551ddb45173db18ceb076d8cbb0eb46990b91a33a60b51edb45900335
+            status: active
+        trust:
+          pubkey: 8b8392d551ddb45173db18ceb076d8cbb0eb46990b91a33a60b51edb45900335
+          required: false
+        claims:
+          - repo_id: typetype-fixture-claimed
+            source_id: fixture-source
+            claimed_by: whynusn
+            since: "2026-11-24"
+steps:
+  - name: 切到载文页
+    action: click
+    find: {text: "载文", index: 0}
+
+  - name: 切到「开源文库」
+    action: click
+    find: {text_equals: "开源文库"}
+
+  - name: 已认领源分组出现
+    action: wait
+    until:
+      find: {objectName: repoGroupHeader, props: {groupKey: typetype-fixture-claimed}}
+    timeout_ms: 10000
+
+  - name: 索引未加载前仍显示「无人维护」（认领不靠猜，只认注册表）
+    action: assert
+    find: {text_equals: "无人维护"}
+    timeout_ms: 3000
+    expect:
+      visible: true
+
+  - name: 打开「我的订阅」
+    action: click
+    find: {objectName: repoSubscriptionsButton}
+
+  - name: 订阅行出现
+    action: wait
+    until:
+      find: {objectName: subscriptionRow}
+    timeout_ms: 10000
+
+  - name: 经「添加订阅」打开添加对话框
+    action: click
+    find: {objectName: subscriptionAddButton}
+
+  - name: 地址输入框出现（对话框打开即获焦点）
+    action: wait
+    until:
+      find: {objectName: addRepoUrlField, props: {visible: true}}
+    timeout_ms: 5000
+
+  - name: 经「浏览注册表」打开发现页（层叠在添加对话框之上）
+    action: click
+    find: {objectName: addRepoBrowseRegistryButton}
+
+  - name: 发现页搜索框出现
+    action: wait
+    until:
+      find: {objectName: discoverySearchField, props: {visible: true}}
+    timeout_ms: 5000
+
+  - name: 夹具 hub 行出现（播种的注册表索引已从缓存加载）
+    action: wait
+    until:
+      find: {objectName: discoveryHubRow, props: {hubUrl: "https://example.org/claimed/ott-repo.json"}}
+    timeout_ms: 10000
+
+  # Esc 逐层关：先把焦点确定地放进目标对话框（forceActiveFocus），见
+  # app_open_library_keyboard.yaml 的注释——合成点击不送焦点。
+  - name: Esc 关闭发现页（先把焦点送进搜索框）
+    action: call
+    find: {objectName: discoverySearchField}
+    method: forceActiveFocus
+
+  - action: key
+    key: Escape
+
+  - action: assert
+    find: {objectName: discoverySearchField}
+    timeout_ms: 3000
+    expect:
+      exists: false
+
+  - name: Esc 关闭添加订阅对话框（先把焦点送进地址框）
+    action: call
+    find: {objectName: addRepoUrlField}
+    method: forceActiveFocus
+
+  - action: key
+    key: Escape
+
+  - action: assert
+    find: {objectName: addRepoUrlField}
+    timeout_ms: 3000
+    expect:
+      exists: false
+
+  - name: Esc 关闭「我的订阅」（先把焦点送进对话框里的按钮）
+    action: call
+    find: {objectName: subscriptionAddButton}
+    method: forceActiveFocus
+
+  - action: key
+    key: Escape
+
+  - action: assert
+    find: {objectName: subscriptionRow}
+    timeout_ms: 3000
+    expect:
+      exists: false
+
+  - name: 索引加载后组头翻为「已认领」
+    action: assert
+    find: {text_equals: "已认领"}
+    timeout_ms: 5000
+    expect:
+      visible: true
+
+  - name: 「无人维护」不再出现（同一组头只亮一个徽章）
+    action: assert
+    find: {text_equals: "无人维护"}
+    timeout_ms: 3000
+    expect:
+      exists: false
+
+  - name: 组内三条条目，源继续服务（认领不影响条目）
+    action: assert
+    find: {objectName: repoEntryRow, props: {groupKey: typetype-fixture-claimed}}
+    timeout_ms: 2000
+    expect:
+      count: 3
+
+  - name: 打开源详情（组头「源详情」按钮）
+    action: click
+    find: {objectName: repoGroupInfoButton, index: 0}
+  - name: 源详情弹窗打开（框内刷新按钮可见为准）
+    action: wait
+    until:
+      find: {objectName: sourceInfoRefreshButton}
+      expect: {visible: true}
+    timeout_ms: 8000
+
+  - name: 详情弹窗权利状态行出认领长文案
+    action: assert
+    find: {objectName: sourceInfoRightsStatusText}
+    timeout_ms: 3000
+    expect:
+      visible: true
+      text_equals: "已由 @whynusn 认领，源信息待更新"

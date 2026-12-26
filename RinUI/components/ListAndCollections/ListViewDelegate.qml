@@ -40,6 +40,7 @@ ItemDelegate {
             id: middleArea
             Layout.fillHeight: true
             Text {
+                Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
                 visible: text.text.length > 0
                 Layout.alignment: Qt.AlignVCenter | Qt.AlignLeft
                 id: text
@@ -86,7 +87,7 @@ ItemDelegate {
             visible: highlighted
         }
 
-        Behavior on color { ColorAnimation { duration: Utils.appearanceSpeed; easing.type:Easing.InOutQuart } }
+        Behavior on color { ColorAnimation { duration: Utils.animationDuration(Utils.appearanceSpeed); easing.type:Easing.InOutQuart } }
     }
 
     onClicked: {

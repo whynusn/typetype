@@ -64,6 +64,7 @@ Button {
         spacing: 0
 
         Text {
+            Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
             Layout.fillWidth: true
             Layout.maximumWidth: use24Hour ? timePickerButton.implicitWidth / 2 : timePickerButton.implicitWidth / 3
             color: pickerView.gotData ? Theme.currentTheme.colors.textColor
@@ -77,6 +78,7 @@ Button {
             implicitHeight: 32
         }
         Text {
+            Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
             Layout.fillWidth: true
             Layout.maximumWidth: use24Hour ? timePickerButton.implicitWidth / 2 : timePickerButton.implicitWidth / 3
             color: pickerView.gotData ? Theme.currentTheme.colors.textColor
@@ -91,6 +93,7 @@ Button {
             visible: !use24Hour
         }
         Text {
+            Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
             Layout.fillWidth: true
             Layout.maximumWidth: timePickerButton.implicitWidth / 3
             color: pickerView.gotData ? Theme.currentTheme.colors.textColor

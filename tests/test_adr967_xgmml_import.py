@@ -1,0 +1,286 @@
+"""XGMML 图导入（ADR-967）。
+
+盘点：图数据侧已认 GraphML
+（ADR-947）与 GEXF（ADR-966），
+唯 Cytoscape 的 XGMML .xgmml 全
+路不认——节点与边标签只能在
+Cytoscape 里逐个复制。格式实为
+XML（根 graph 带 @label 与
+@directed、node/edge 靠 id 互
+指、文字在 @label 与 att 属
+性）。改：有界解析抽图题与节
+点/边成单个纯文本 .txt 进同一
+缓存与文本预览队列；顶层拖放/
+粘贴/命令行/转发、文本对话
+框、文件夹内成员都认；根形不
+符、没有节点与边文字不认，压
+缩包内成员不递归。测试数据手
+写同形结构（含命名空间/
+graphics/att 类型）。
+"""
+
+import zipfile
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+from PySide6.QtCore import QObject
+
+from src.backend.presentation.bridge import Bridge
+from src.backend.utils.cli_args import evaluate_cli_args, usage_text
+from src.backend.utils.import_expand import classify_import_urls, file_url_to_path
+
+
+def _names(groups):
+    return [
+        (kind, [Path(file_url_to_path(url)).name for url in urls])
+        for kind, urls in groups
+    ]
+
+
+def _lines(path):
+    groups = classify_import_urls([path.as_uri()])
+    assert len(groups) == 1 and groups[0][0] == "text"
+    return (
+        Path(file_url_to_path(groups[0][1][0])).read_text(encoding="utf-8").splitlines()
+    )
+
+
+_GRAPH = """<?xml version="1.0" encoding="UTF-8"?>
+<graph label="植物关系图" directed="1"
+       xmlns="http://www.cs.rpi.edu/XGMML"
+       xmlns:xlink="http://www.w3.org/1999/xlink">
+  <att name="说明" type="string" value="光合作用网络"/>
+  <att name="networkMetadata">
+    <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+      <rdf:Description><dc:title xmlns:dc="http://purl.org/dc/elements/1.1/">
+        秘密题名</dc:title></rdf:Description>
+    </rdf:RDF>
+  </att>
+  <node id="1" label="植物">
+    <att name="分类" type="string" value="生物"/>
+    <att name="权重" type="real" value="3.14"/>
+    <att name="别名" type="list">
+      <att type="string" value="绿植"/>
+      <att type="string" value="盆栽"/>
+      <att type="integer" value="7"/>
+    </att>
+    <att name="选中" type="boolean" value="1"/>
+    <graphics x="10" y="20" fill="#00ff00"/>
+  </node>
+  <node id="2" label="阳光"/>
+  <node id="3" label="土壤"/>
+  <edge source="1" target="2" label="需要">
+    <att name="备注" type="string" value="光合作用"/>
+    <graphics width="3"/>
+  </edge>
+  <edge source="3" target="1"/>
+</graph>
+"""
+_EXPECTED = [
+    "植物关系图",
+    "说明：光合作用网络",
+    "植物",
+    "分类：生物",
+    "别名：绿植、盆栽",
+    "阳光",
+    "土壤",
+    "植物 → 阳光：需要",
+    "备注：光合作用",
+    "土壤 → 植物",
+]
+
+
+def _write_graph(path, document=_GRAPH):
+    path.write_text(document, encoding="utf-8")
+    return path
+
+
+def test_xgmml_title_nodes_edges_and_atts(tmp_path):
+    # 图题与图级文本 att 居首、节
+    # 点逐行、文本型 att 随行、边
+    # 按 directed 拼关系；数值/布
+    # 尔/graphics/RDF 不进正文。
+    path = _write_graph(tmp_path / "graph.xgmml")
+    assert _lines(path) == _EXPECTED
+
+
+def test_uppercase_suffix(tmp_path):
+    path = _write_graph(tmp_path / "GRAPH.XGMML")
+    assert _lines(path) == _EXPECTED
+
+
+def test_undirected_default_and_explicit_zero(tmp_path):
+    # 无 directed 或 directed="0"
+    # 时无向横线，边标签缀后。
+    for directed in ("", ' directed="0"'):
+        document = (
+            f"<graph{directed}>"
+            '<node id="1" label="甲"/><node id="2" label="乙"/>'
+            '<edge source="1" target="2" label="相连"/>'
+            "</graph>"
+        )
+        path = _write_graph(tmp_path / "undirected.xgmml", document)
+        assert _lines(path) == ["甲", "乙", "甲 — 乙：相连"]
+
+
+def test_label_fallback_and_nested_subgraph(tmp_path):
+    # @label 缺失退名为 name 的文
+    # 本 att 且不重复出行；子图
+    # graph 同走、子图题居其节点
+    # 之前。
+    document = (
+        '<graph label="外图">'
+        '<node id="1"><att name="name" type="string" value="父节点"/>'
+        '<graph label="子图"><node id="2" label="子节点"/></graph>'
+        "</node></graph>"
+    )
+    path = _write_graph(tmp_path / "nested.xgmml", document)
+    assert _lines(path) == ["外图", "父节点", "子图", "子节点"]
+
+
+def test_edge_to_unlabeled_endpoint_keeps_label(tmp_path):
+    # 端点无标签时关系行拼不出，
+    # 只出边标签。
+    document = (
+        "<graph>"
+        '<node id="1" label="甲"/><node id="2"/>'
+        '<edge source="1" target="2" label="指向无名"/>'
+        "</graph>"
+    )
+    path = _write_graph(tmp_path / "edge.xgmml", document)
+    assert _lines(path) == ["甲", "指向无名"]
+
+
+def test_garbage_wrong_shape_rejected(tmp_path):
+    bad = tmp_path / "bad.xgmml"
+    bad.write_text("不是图", encoding="utf-8")
+    assert classify_import_urls([bad.as_uri()]) == []
+
+    wrong = _write_graph(
+        tmp_path / "wrong.xgmml",
+        '<gexf><graph><nodes><node id="1" label="甲"/></nodes></graph></gexf>',
+    )
+    assert classify_import_urls([wrong.as_uri()]) == []
+
+    empty = tmp_path / "empty.xgmml"
+    empty.write_bytes(b"")
+    assert classify_import_urls([empty.as_uri()]) == []
+
+
+def test_no_node_or_edge_text_rejected(tmp_path):
+    # 只有图题与数值属性、没有节
+    # 点与边文字不认。
+    document = (
+        '<graph label="只有图题">'
+        '<att name="说明" type="string" value="只有说明"/>'
+        '<node id="1"><att name="权重" type="real" value="1.5"/></node>'
+        "</graph>"
+    )
+    path = _write_graph(tmp_path / "empty.xgmml", document)
+    assert classify_import_urls([path.as_uri()]) == []
+
+
+def test_folder_position_bad_skipped_and_dedupe(tmp_path):
+    folder = tmp_path / "data"
+    folder.mkdir()
+    (folder / "1.txt").write_text("第一章", encoding="utf-8")
+    doc_path = _write_graph(folder / "2.xgmml")
+    (folder / "3.xgmml").write_text("不是图", encoding="utf-8")
+    groups = classify_import_urls([folder.as_uri()])
+    assert _names(groups) == [("text", ["1.txt", "2.txt"])]
+    groups = classify_import_urls([folder.as_uri(), doc_path.as_uri()])
+    assert _names(groups) == [("text", ["1.txt", "2.txt"])]
+
+
+def test_xgmml_inside_archive_not_recursive(tmp_path):
+    inner = _write_graph(tmp_path / "a.xgmml")
+    archive = tmp_path / "pack.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.write(inner, "a.xgmml")
+        bundle.writestr("b.txt", "正文")
+    groups = classify_import_urls([archive.as_uri()])
+    assert _names(groups) == [("text", ["b.txt"])]
+
+
+def test_cli_xgmml_accepted_bad_and_cap(tmp_path):
+    path = _write_graph(tmp_path / "graph.xgmml")
+    decision = evaluate_cli_args([str(path)], "0.0.0")
+    assert decision.exit_code is None
+    assert decision.open_files == (str(path),)
+    assert "XGMML 图 .xgmml" in usage_text("0.0.0")
+
+    bad = tmp_path / "bad.xgmml"
+    bad.write_text("不是图", encoding="utf-8")
+    decision = evaluate_cli_args([str(bad)], "0.0.0")
+    assert decision.exit_code == 2
+    assert "XGMML 图里没有可导入的文本" in decision.stderr
+
+    decision = evaluate_cli_args([str(path)] * 21, "0.0.0")
+    assert decision.exit_code == 2
+    assert "一次至多打开 20 个XGMML 图" in decision.stderr
+
+
+class _FakeFileDialog:
+    exec_value = True
+    files_value: list[str] = []
+    filters: list[str] = []
+
+    class FileMode:
+        ExistingFile = 0
+        ExistingFiles = 1
+
+    def setFileMode(self, mode):
+        pass
+
+    def setNameFilter(self, name_filter):
+        _FakeFileDialog.filters.append(name_filter)
+
+    def setWindowTitle(self, title):
+        pass
+
+    def exec(self):
+        return _FakeFileDialog.exec_value
+
+    def selectedFiles(self):
+        return list(_FakeFileDialog.files_value)
+
+
+@pytest.fixture(autouse=True)
+def _fake_dialog(monkeypatch):
+    _FakeFileDialog.exec_value = True
+    _FakeFileDialog.files_value = []
+    _FakeFileDialog.filters = []
+    monkeypatch.setattr("PySide6.QtWidgets.QFileDialog", _FakeFileDialog)
+    yield
+
+
+def _build_bridge():
+    bridge = Bridge.__new__(Bridge)
+    QObject.__init__(bridge)
+    bridge._char_stats_adapter = MagicMock()
+    bridge._font_adapter = MagicMock()
+    return bridge
+
+
+def test_text_dialog_xgmml_expands_and_filter_lists_it(tmp_path):
+    path = _write_graph(tmp_path / "graph.xgmml")
+    _FakeFileDialog.files_value = [str(path)]
+    bridge = _build_bridge()
+    previews = []
+    bridge.textFilePathLoaded.connect(previews.append)
+
+    bridge.openTextFileDialog()
+
+    assert (
+        "*.cxl *.gexf *.xgmml *.tgf *.gv *.net *.sif *.gw *.lgr *.tlp *.gdf *.dl *.puml *.plantuml *.mmd *.mermaid *.d2 *.bpmn *.dmn *.cmmn *.archimate *.xmi *.uml *.ecore *.owl *.ttl *.jsonld *.nt *.nq *.trig *.rq *.sparql *.graphql *.gql *.proto *.thrift *.capnp *.fbs *.avsc *.avpr *.xsd *.rng *.sch *.dtd *.rnc *.yang *.asn *.asn1 *.wsdl *.xsl *.xslt *.xpl *.xq *.xquery *.scxml *.vxml *.grxml *.ssml *.emma *.smil *.mml *.inkml *.n3 *.rif *.ofn *.obo *.shex *.omn *.owx *.clp *.drl *.prolog *.mzn *.lp *.smt2 *.tptp *.tla *.als *.pml *.txt.gz"
+        in _FakeFileDialog.filters[0]
+    )
+    assert [Path(file_url_to_path(u) or u).name for u in previews] == ["graph.txt"]
+    assert Bridge._dialog_import_paths([str(path)], "font") == []
+
+
+def test_bridge_open_import_url_accepts_xgmml(tmp_path):
+    path = _write_graph(tmp_path / "graph.xgmml")
+    bridge = _build_bridge()
+    assert bridge._open_import_url(str(path)) == path.resolve().as_uri()

@@ -9,7 +9,6 @@ dependencies = [
     "charset-normalizer>=3.4.0",
     "cryptography>=46.0.5",
     "darkdetect>=0.8.0",
-    "elevate>=0.1.3",
     "evdev>=1.9.2; platform_system == 'Linux'",
     "httpx>=0.28.1",
     "keyring>=25.7.0",
@@ -18,8 +17,10 @@ dependencies = [
     "pyobjc-framework-quartz>=11.0; platform_system == 'Darwin'",
     "pyside6>=6.10.2",
     "pyside6-addons>=6.10.2",
-    "pywin32>=310; platform_system == 'Windows'",
-    "qasync>=0.28.0",
+    # RinUI.core.window 在 Windows 上 import win32con/win32api/win32gui
+    # （ADR-648：此前未声明，Windows 全量收集期 ModuleNotFoundError，
+    # 真机同样起不来）
+    "pywin32>=306; platform_system == 'Windows'",
 ]
 
 [dependency-groups]

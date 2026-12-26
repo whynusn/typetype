@@ -103,13 +103,13 @@
             SequentialAnimation on startAngle {
                 running: root.indeterminate && root.state !== ProgressRing.Running
                 PropertyAnimation {
-                    from: 0;  to: 0; duration: Utils.animationSpeedMiddle; easing.type: Easing.InOutCubic
+                    from: 0;  to: 0; duration: Utils.animationDuration(Utils.animationSpeedMiddle); easing.type: Easing.InOutCubic
                 }
             }
             SequentialAnimation on sweepAngle {
                 running: root.indeterminate && root.state !== ProgressRing.Running
                 PropertyAnimation {
-                    from: 0; to: 360; duration: Utils.animationSpeedMiddle; easing.type: Easing.InOutCubic
+                    from: 0; to: 360; duration: Utils.animationDuration(Utils.animationSpeedMiddle); easing.type: Easing.InOutCubic
                 }
             }
         }
@@ -117,7 +117,7 @@
         // 动画
         Behavior on _progress {
             NumberAnimation {
-                duration: Utils.animationSpeed
+                duration: Utils.animationDuration(Utils.animationSpeed)
                 easing.type: Easing.InOutQuad
             }
         }
@@ -125,7 +125,7 @@
         // 动画
         Behavior on _ringColor {
             ColorAnimation {
-                duration: Utils.animationSpeed
+                duration: Utils.animationDuration(Utils.animationSpeed)
                 easing.type: Easing.OutCubic
             }
         }

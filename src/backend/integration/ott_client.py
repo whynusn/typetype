@@ -8,17 +8,28 @@ the persistence model.
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Callable
 from urllib.parse import urlencode
 
-from .ott_normalization import normalize_source, normalize_summary, redact_url, safe_int
+from ..ott_sdk.client import (
+    DEFAULT_STATIC_SEGMENT_SIZE,
+    build_static_segment,
+    profile_base_urls,
+    profiles_to_try,
+)
+from ..ott_sdk.limits import MAX_INSTANCE_ENTRIES, MAX_INSTANCE_SOURCES
 from ..utils.logger import log_warning
+from .ott_normalization import (
+    normalize_detail,
+    normalize_segment,
+    normalize_source,
+    normalize_summary,
+    redact_url,
+    safe_int,
+)
 
 FetchJson = Callable[[str, str, str | None, int], dict | None]
 FetchText = Callable[[str, str, str | None, int], str | None]
-
-DEFAULT_STATIC_SEGMENT_SIZE = 1000
 
 
 class OttClient:
@@ -33,10 +44,14 @@ class OttClient:
         fetch_text: FetchText,
         max_content_bytes: int,
         endpoint_profile: str | None = None,
+        # ADR-463：仓库树目录 CID（manifest 声明）；有值时公开网关 base
+        # 追加为最后的候选 base URL（见 ott_sdk.client.profile_base_urls）。
+        ipfs_cid: str | None = None,
     ) -> None:
         self._primary_url = primary_url.rstrip("/")
         self._mirror_url = mirror_url.rstrip("/")
         self._authority = authority
+        self._ipfs_cid = ipfs_cid
         self._fetch_json = fetch_json
         self._fetch_text = fetch_text
         self._max_content_bytes = max_content_bytes
@@ -48,11 +63,7 @@ class OttClient:
         )
 
     def _profiles_to_try(self) -> tuple[str, ...]:
-        if self._endpoint_profile == "service":
-            return ("service",)
-        if self._endpoint_profile == "static":
-            return ("static",)
-        return ("service", "static")
+        return profiles_to_try(self._endpoint_profile)
 
     def list_entries(self) -> list[dict] | None:
         for base_url in self._profile_base_urls():
@@ -117,10 +128,7 @@ class OttClient:
         return None
 
     def _profile_base_urls(self) -> list[str]:
-        urls = [self._primary_url] if self._primary_url else []
-        if self._mirror_url and self._mirror_url not in urls:
-            urls.append(self._mirror_url)
-        return urls
+        return profile_base_urls(self._primary_url, self._mirror_url, self._ipfs_cid)
 
     def _list_service_entries(self, base_url: str) -> list[dict] | None:
         result: list[dict] = []
@@ -147,11 +155,12 @@ class OttClient:
                     f"[OttClient] 分页响应非法: {redact_url(base_url)} 第 {page} 页 entries 非列表"
                 )
                 return None
-            result.extend(
-                normalize_summary(e, self._authority)
-                for e in raw
-                if isinstance(e, dict)
-            )
+            # ADR-670：与 ott_sdk.hub_client 同口径截断并停抓。
+            for e in raw:
+                if isinstance(e, dict):
+                    result.append(normalize_summary(e, self._authority))
+                    if len(result) >= MAX_INSTANCE_ENTRIES:
+                        return result
             pages = safe_int(data.get("pages"), page)
             if page >= pages or not raw:
                 break
@@ -170,9 +179,13 @@ class OttClient:
         raw = data.get("entries", [])
         if not isinstance(raw, list):
             return None
-        return [
-            normalize_summary(e, self._authority) for e in raw if isinstance(e, dict)
-        ]
+        result: list[dict] = []
+        for e in raw:
+            if isinstance(e, dict):
+                result.append(normalize_summary(e, self._authority))
+                if len(result) >= MAX_INSTANCE_ENTRIES:
+                    break
+        return result
 
     def _list_service_sources(self, base_url: str) -> list[dict] | None:
         data = self._fetch_json(
@@ -186,7 +199,13 @@ class OttClient:
         raw = data.get("sources", [])
         if not isinstance(raw, list):
             return None
-        return [normalize_source(e) for e in raw if isinstance(e, dict)]
+        result: list[dict] = []
+        for e in raw:
+            if isinstance(e, dict):
+                result.append(normalize_source(e))
+                if len(result) >= MAX_INSTANCE_SOURCES:
+                    break
+        return result
 
     def _list_static_sources(self, base_url: str) -> list[dict] | None:
         data = self._fetch_json(
@@ -200,35 +219,54 @@ class OttClient:
         raw = data.get("sources", [])
         if not isinstance(raw, list):
             return None
-        return [normalize_source(e) for e in raw if isinstance(e, dict)]
+        result: list[dict] = []
+        for e in raw:
+            if isinstance(e, dict):
+                result.append(normalize_source(e))
+                if len(result) >= MAX_INSTANCE_SOURCES:
+                    break
+        return result
 
     def _get_service_entry(self, base_url: str, entry_id: str) -> dict | None:
-        return self._fetch_json(
-            f"ott/service/entry/{entry_id}",
-            f"{base_url}/ott/v1/entries/{entry_id}",
-            None,
-            self._max_content_bytes,
+        # ADR-706：详情归一（error 信封/毒化字段按候选失败，
+        # 继续试 static/下一端点，不再原样透传）。
+        return normalize_detail(
+            self._fetch_json(
+                f"ott/service/entry/{entry_id}",
+                f"{base_url}/ott/v1/entries/{entry_id}",
+                None,
+                self._max_content_bytes,
+            ),
+            self._authority,
         )
 
     def _get_static_entry(self, base_url: str, entry_id: str) -> dict | None:
-        return self._fetch_json(
-            f"ott/static/entry/{entry_id}",
-            f"{base_url}/entries/{entry_id}.json",
-            None,
-            self._max_content_bytes,
+        return normalize_detail(
+            self._fetch_json(
+                f"ott/static/entry/{entry_id}",
+                f"{base_url}/entries/{entry_id}.json",
+                None,
+                self._max_content_bytes,
+            ),
+            self._authority,
         )
 
     def _get_service_segment(
         self, base_url: str, entry_id: str, revision_id: str, segment_index: int
     ) -> dict | None:
-        return self._fetch_json(
-            f"ott/service/segments/{entry_id}/{revision_id}/{segment_index}",
-            (
-                f"{base_url}/ott/v1/entries/{entry_id}"
-                f"/revisions/{revision_id}/segments/{segment_index}"
+        return normalize_segment(
+            self._fetch_json(
+                f"ott/service/segments/{entry_id}/{revision_id}/{segment_index}",
+                (
+                    f"{base_url}/ott/v1/entries/{entry_id}"
+                    f"/revisions/{revision_id}/segments/{segment_index}"
+                ),
+                None,
+                self._max_content_bytes,
             ),
-            None,
-            self._max_content_bytes,
+            entry_id,
+            revision_id,
+            segment_index,
         )
 
     def _get_static_segment(
@@ -245,18 +283,8 @@ class OttClient:
             None,
             self._max_content_bytes,
         )
-        if content is None:
+        if not isinstance(content, str):
             return None
-        segment_size = max(1, segment_size_hint)
-        start = (segment_index - 1) * segment_size
-        return {
-            "entry_id": entry_id,
-            "revision_id": revision_id,
-            "index": segment_index,
-            "start_char": start,
-            "end_char": start + len(content),
-            "char_count": len(content),
-            "content_hash": "sha256:"
-            + hashlib.sha256(content.encode("utf-8")).hexdigest(),
-            "content": content,
-        }
+        return build_static_segment(
+            entry_id, revision_id, segment_index, segment_size_hint, content
+        )

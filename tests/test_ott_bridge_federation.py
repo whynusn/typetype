@@ -38,6 +38,7 @@ from src.backend.integration.ott_normalization import _bridge_authority
 from src.backend.integration.ott_repo_manifest import RepoManifestCache
 from src.backend.models.dto.fetched_text import FetchedText
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 from src.backend.presentation.adapters.text_adapter import TextAdapter
 from src.backend.presentation.adapters.typing_adapter import TypingAdapter
 from src.backend.presentation.bridge import Bridge, _compute_progress_key
@@ -57,6 +58,9 @@ def _mock_http(json_data):
     response.headers = {"content-length": str(len(text))}
     response.raise_for_status = MagicMock()
     response.json.return_value = json_data
+    response.content = json.dumps(json_data).encode(
+        "utf-8"
+    )  # ADR-661: 生产改读 content
     client.get.return_value = response
     client.post.return_value = response
     return client
@@ -279,6 +283,9 @@ class TestBridgeFederation:
             "title": "T2",
             "content": "新内容",
         }
+        bridge_http.get.return_value.content = json.dumps(
+            {"title": "T2", "content": "新内容"}
+        ).encode("utf-8")  # ADR-661: 生产改读 content
         refreshed = provider.refresh_source(authority)
         assert len(refreshed) == 1
         assert refreshed[0]["content"] == "新内容"
@@ -332,11 +339,9 @@ class _InlineRegistryAdapter(QObject):
 
     reposChanged = Signal(list)
     reposLoadFailed = Signal(str)
-    reposLoadingChanged = Signal()
     entriesLoaded = Signal(list)
     entriesLoadFailed = Signal(str)
     entriesLoadingChanged = Signal()
-    refreshingRepoChanged = Signal()
     refreshingAuthorityChanged = Signal()
 
     def __init__(self, detail: dict) -> None:
@@ -369,9 +374,9 @@ def _make_inline_bridge(tmp_path, detail: dict) -> Bridge:
             text_gateway=text_gateway,
             clipboard_reader=MagicMock(),
         ),
-        local_text_loader=MagicMock(),
     )
     char_stats_adapter = CharStatsAdapter(char_stats_service=char_stats_service)
+    char_stats_adapter._thread_pool = SyncThreadPool()
     return Bridge(
         typing_adapter=typing_adapter,
         text_adapter=text_adapter,

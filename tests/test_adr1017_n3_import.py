@@ -1,0 +1,272 @@
+"""Notation3 规则 .n3 导入（ADR-1017）。
+
+盘点：RDF 语法族已认 OWL
+（ADR-985）、Turtle（ADR-986）、
+JSON-LD（ADR-987）、N-Triples/
+N-Quads（ADR-988）、TriG
+（ADR-989）、SPARQL（ADR-990），
+唯 Notation3 .n3 全路不认——
+规则文件只能在文本编辑器里逐
+行看前缀与公式。格式是 Turtle
+超集：@forAll/@forSome 量词、
+{ } 公式、=>/<= 蕴含、= 等
+值、?变量、! / ^ 路径。改：
+有界解析把量词/规则/关系抽
+成单个纯文本 .txt 进同一缓存
+与文本预览队列；顶层拖放/粘
+贴/命令行/转发、文本对话框、
+文件夹内成员都认；语法损坏/
+没有三元组不认，压缩包内成
+员不递归。测试数据手写同形结
+构（含公式/量词/GBK 编码）。
+"""
+
+import zipfile
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+from PySide6.QtCore import QObject
+
+from src.backend.presentation.bridge import Bridge
+from src.backend.utils.cli_args import evaluate_cli_args, usage_text
+from src.backend.utils.import_expand import classify_import_urls, file_url_to_path
+
+
+def _names(groups):
+    return [
+        (kind, [Path(file_url_to_path(url)).name for url in urls])
+        for kind, urls in groups
+    ]
+
+
+def _lines(path):
+    groups = classify_import_urls([path.as_uri()])
+    assert len(groups) == 1 and groups[0][0] == "text"
+    return (
+        Path(file_url_to_path(groups[0][1][0])).read_text(encoding="utf-8").splitlines()
+    )
+
+
+_DOCUMENT = (
+    "@prefix ex: <http://example.com/> .\n"
+    "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n"
+    "@forAll ?x ?y .\n"
+    "ex:Person a ex:Kind ;\n"
+    '  rdfs:label "人"@zh ;\n'
+    '  rdfs:comment "有理性的动物" .\n'
+    "{ ?x a ex:Person . ?x ex:parent ?y }\n"
+    "  => { ?y a ex:Parent } .\n"
+    "ex:Alice ex:knows ex:Bob , ex:Carol ;\n"
+    "  ex:age 30 .\n"
+)
+_EXPECTED = [
+    "Notation3 规则",
+    "全称 ?x ?y",
+    "Person",
+    "人",
+    "有理性的动物",
+    "Person → Kind",
+    "若 「?x → Person；?x parent ?y」 则 「?y → Parent」",
+    "Alice",
+    "Alice knows Bob",
+    "Alice knows Carol",
+    "Alice age 30",
+]
+
+
+def _write_doc(path, document=_DOCUMENT):
+    path.write_text(document, encoding="utf-8")
+    return path
+
+
+def test_quantifier_formula_and_relations(tmp_path):
+    path = _write_doc(tmp_path / "rules.n3")
+    assert _lines(path) == _EXPECTED
+
+
+def test_equality_reverse_and_inverse(tmp_path):
+    document = (
+        "@prefix ex: <http://example.com/> .\n"
+        "@forSome ?z .\n"
+        "{ ?z ex:score 100 } <= { ?z a ex:Pass } .\n"
+        "ex:MorningStar = ex:EveningStar .\n"
+        "ex:Bob is ex:parent of ex:Alice .\n"
+        'ex:Alice ex:friend [ ex:name "小明" ] .\n'
+    )
+    path = _write_doc(tmp_path / "logic.n3", document)
+    assert _lines(path) == [
+        "Notation3 规则",
+        "存在 ?z",
+        "若 「?z → Pass」 则 「?z score 100」",
+        "MorningStar",
+        "MorningStar = EveningStar",
+        "Bob",
+        "Bob 被parent Alice",
+        "Alice",
+        "Alice friend name 小明",
+    ]
+
+
+def test_path_collection_and_formula_statement(tmp_path):
+    document = (
+        "@prefix ex: <http://example.com/> .\n"
+        "ex:Alice ex:likes ( ex:Tea ex:Coffee ) .\n"
+        "ex:Bob ex:city ex:Alice!ex:city .\n"
+        "{ ex:Rain ex:causes ex:Wet } .\n"
+    )
+    path = _write_doc(tmp_path / "paths.n3", document)
+    assert _lines(path) == [
+        "Notation3 规则",
+        "Alice",
+        "Alice likes Tea、Coffee",
+        "Bob",
+        "Bob city Alice 的 city",
+        "「Rain causes Wet」",
+    ]
+
+
+def test_gbk_encoded_n3(tmp_path):
+    document = (
+        "@prefix ex: <http://example.com/> .\n"
+        'ex:Cat <http://www.w3.org/2000/01/rdf-schema#label> "中文猫科动物" .\n'
+        'ex:Cat ex:note "夜行性哺乳动物" .\n'
+    )
+    path = tmp_path / "demo.n3"
+    path.write_bytes(document.encode("gbk"))
+    assert _lines(path) == [
+        "Notation3 规则",
+        "Cat",
+        "中文猫科动物",
+        "Cat",
+        "Cat note 夜行性哺乳动物",
+    ]
+
+
+def test_bad_shape_and_no_triple_rejected(tmp_path):
+    head = "@prefix ex: <http://example.com/> .\n"
+    cases = {
+        "empty.n3": "",
+        "plain.n3": "这不是规则",
+        "prefix-only.n3": head,
+        "quantifier-only.n3": head + "@forAll ?x .\n",
+        "unknown-directive.n3": head + "@frobnicate ?x .\n",
+        "empty-formula.n3": head + "{ } => { ex:A ex:b ex:C } .\n",
+        "literal-subject.n3": head + '"文字" ex:b ex:C .\n',
+        "missing-period.n3": head + "ex:A ex:b ex:C\n",
+        "missing-object.n3": head + "ex:A ex:b .\n",
+        "unclosed-formula.n3": head + "{ ex:A ex:b ex:C .\n",
+        "bad-quantifier.n3": head + "@forAll x .\nex:A ex:b ex:C .\n",
+        "bad-verb.n3": head + "ex:A frobnicate ex:C .\n",
+        "unclosed-literal.n3": head + 'ex:A ex:b "未闭合 .\n',
+        "broken.n3": head + "ex:A ex:b <http://example.com\n",
+    }
+    for name, document in cases.items():
+        path = _write_doc(tmp_path / name, document)
+        assert classify_import_urls([path.as_uri()]) == [], name
+
+
+def test_folder_position_bad_skipped_and_dedupe(tmp_path):
+    folder = tmp_path / "data"
+    folder.mkdir()
+    (folder / "1.txt").write_text("第一章", encoding="utf-8")
+    doc_path = _write_doc(folder / "2.n3")
+    (folder / "3.n3").write_text("坏行\n", encoding="utf-8")
+    groups = classify_import_urls([folder.as_uri()])
+    assert _names(groups) == [("text", ["1.txt", "2.txt"])]
+    groups = classify_import_urls([folder.as_uri(), doc_path.as_uri()])
+    assert _names(groups) == [("text", ["1.txt", "2.txt"])]
+
+
+def test_n3_inside_archive_not_recursive(tmp_path):
+    inner = _write_doc(tmp_path / "a.n3")
+    archive = tmp_path / "pack.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.write(inner, "a.n3")
+        bundle.writestr("b.txt", "正文")
+    groups = classify_import_urls([archive.as_uri()])
+    assert _names(groups) == [("text", ["b.txt"])]
+
+
+def test_cli_n3_accepted_bad_and_cap(tmp_path):
+    path = _write_doc(tmp_path / "rules.n3")
+    decision = evaluate_cli_args([str(path)], "0.0.0")
+    assert decision.exit_code is None
+    assert decision.open_files == (str(path),)
+    assert "Notation3 规则 .n3" in usage_text("0.0.0")
+
+    bad = tmp_path / "bad.n3"
+    bad.write_text("坏行\n", encoding="utf-8")
+    decision = evaluate_cli_args([str(bad)], "0.0.0")
+    assert decision.exit_code == 2
+    assert "Notation3 规则里没有可导入的文本" in decision.stderr
+
+    decision = evaluate_cli_args([str(path)] * 21, "0.0.0")
+    assert decision.exit_code == 2
+    assert "一次至多打开 20 个Notation3 规则" in decision.stderr
+
+
+class _FakeFileDialog:
+    exec_value = True
+    files_value: list[str] = []
+    filters: list[str] = []
+
+    class FileMode:
+        ExistingFile = 0
+        ExistingFiles = 1
+
+    def setFileMode(self, mode):
+        pass
+
+    def setNameFilter(self, name_filter):
+        _FakeFileDialog.filters.append(name_filter)
+
+    def setWindowTitle(self, title):
+        pass
+
+    def exec(self):
+        return _FakeFileDialog.exec_value
+
+    def selectedFiles(self):
+        return list(_FakeFileDialog.files_value)
+
+
+@pytest.fixture(autouse=True)
+def _fake_dialog(monkeypatch):
+    _FakeFileDialog.exec_value = True
+    _FakeFileDialog.files_value = []
+    _FakeFileDialog.filters = []
+    monkeypatch.setattr("PySide6.QtWidgets.QFileDialog", _FakeFileDialog)
+    yield
+
+
+def _build_bridge():
+    bridge = Bridge.__new__(Bridge)
+    QObject.__init__(bridge)
+    bridge._char_stats_adapter = MagicMock()
+    bridge._font_adapter = MagicMock()
+    return bridge
+
+
+def test_text_dialog_n3_expands_and_filter_lists_it(tmp_path):
+    path = _write_doc(tmp_path / "rules.n3")
+    _FakeFileDialog.files_value = [str(path)]
+    bridge = _build_bridge()
+    previews = []
+    bridge.textFilePathLoaded.connect(previews.append)
+
+    bridge.openTextFileDialog()
+
+    assert (
+        "*.mml *.inkml *.n3 *.rif *.ofn *.obo *.shex *.omn *.owx *.clp *.drl *.prolog *.mzn *.lp *.smt2 *.tptp *.tla *.als *.pml *.txt.gz"
+        in (_FakeFileDialog.filters[0])
+    )
+    assert [Path(file_url_to_path(u) or u).name for u in previews] == ["rules.txt"]
+    assert Bridge._dialog_import_paths([str(path)], "font") == []
+
+
+def test_bridge_open_import_url_and_uppercase(tmp_path):
+    path = _write_doc(tmp_path / "UPPER.N3")
+    bridge = _build_bridge()
+    assert bridge._open_import_url(str(path)) == path.resolve().as_uri()
+    assert _lines(path) == _EXPECTED

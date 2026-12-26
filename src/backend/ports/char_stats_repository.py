@@ -53,3 +53,28 @@ class CharStatsRepository(Protocol):
     def get_all(self) -> list[CharStat]:
         """获取全部字符统计。"""
         ...
+
+    def get_dirty(self) -> list[CharStat]:
+        """获取自上次同步以来变更过的字符统计（is_dirty=1 的行）。
+
+        增量快照导出的数据源（Phase 6-part2，见 ADR-132）。
+        """
+        ...
+
+    def mark_synced(self, chars: list[str], synced_at: str) -> None:
+        """把指定字符标为已同步：is_dirty 清零并写 last_synced_at。
+
+        增量快照导出的水位推进（Phase 6-part2）。空列表时无操作。
+        """
+        ...
+
+    def replace_all(self, stats: list[CharStat]) -> None:
+        """原子替换整张表：删除全部行后写入给定行集。
+
+        恢复（Phase 6-part3）的底层原语：导入是 max 合并、不可逆，
+        只有整表替换才能把一次误导入精确回滚到备份时的状态。
+        写入行一律标脏（is_dirty=1、last_synced_at 清空，与
+        save_batch 语义一致），恢复后的状态可经下一次增量导出
+        继续传播；空列表表示清空整表。
+        """
+        ...

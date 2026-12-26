@@ -41,6 +41,16 @@ MenuItem {
 
     property var parentMenu: undefined
 
+    // ADR-840：菜单键盘收口挂在菜单项本体——Tab/Space/
+    // Enter/方向键被 AbstractButton/Menu 原生处理在
+    // 冒泡到 contentItem 之前，祖先处理器太晚（探针
+    // 实证 Ctrl+Space 照样触发、Tab 项间打转）。逻辑
+    // 在 Menu._menuKey 单点，此处只转发。
+    Keys.onPressed: function(event) {
+        if (root.menu && root.menu._menuKey)
+            root.menu._menuKey(event)
+    }
+
     // accessibility
     FocusIndicator {
         control: parent
@@ -88,6 +98,7 @@ MenuItem {
             source: root.icon.source
         }
         Text {
+            Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
             id: menuText
             Layout.fillWidth: true
             Layout.alignment: Qt.AlignVCenter | Qt.AlignLeft
@@ -96,6 +107,7 @@ MenuItem {
             wrapMode: Text.NoWrap
         }
         Text {
+            Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
             id: shortcutText
             Layout.alignment: Qt.AlignVCenter | Qt.AlignRight
             typography: Typography.Caption
@@ -113,11 +125,14 @@ MenuItem {
         anchors.bottomMargin: 0
         radius: Theme.currentTheme.appearance.buttonRadius
         color: enabled ? pressed ? Theme.currentTheme.colors.subtleTertiaryColor
-            : hovered
+            // ADR-840：键盘当前项此前只有 hovered/pressed
+            // 底色，方向键移项看不见落点；highlighted 与
+            // hover 同底（ContextMenu delegate 同款）。
+            : (highlighted || hovered)
             ? Theme.currentTheme.colors.subtleSecondaryColor
             : "transparent" : "transparent"
 
-        Behavior on color { ColorAnimation { duration: Utils.animationSpeed; easing.type: Easing.OutQuart } }
+        Behavior on color { ColorAnimation { duration: Utils.animationDuration(Utils.animationSpeed); easing.type: Easing.OutQuart } }
     }
 
     // States //

@@ -22,8 +22,8 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+from urllib.parse import quote
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -31,6 +31,21 @@ import httpx
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from ..models.dto.update_info import UpdateInfo
+from ..utils.atomic_write import commit_staged, make_staged_path
+from ..utils.http_body import (
+    MAX_REDIRECTS,
+    FetchDeadline,
+    iter_response_bytes,
+    REDIRECT_STATUS_CODES,
+    RedirectPolicyError,
+    fetch_limited,
+    resolve_redirect,
+)
+from ..utils.safe_json import bounded_json_loads
+from ..utils.version_compare import compare_prerelease as _compare_prerelease  # noqa: F401  # ADR-737 重导出，测试与旧引用面不变
+from ..utils.version_compare import parse_version as _parse_version  # noqa: F401  # ADR-737 重导出，测试与旧引用面不变
+from ..utils.version_compare import version_gt as _version_gt
 from ..utils.logger import log_info, log_warning
 from ..version import APP_VERSION
 from .ott_normalization import redact_url
@@ -42,8 +57,9 @@ if TYPE_CHECKING:
 # 手动检查 + 自动检查（默认 24h）远在额度内。
 GITHUB_API_URL = "https://api.github.com/repos/whynusn/typetype/releases/latest"
 
-# GitHub API 前置镜像。该地址已在当前网络环境实测可返回 API JSON；仅作为
-# SmartRouteSelector 的显式候选，路由器仍会先按实时探测结果排序。
+# GitHub API 前置镜像。该地址已在当前网络环境实测可返回 API JSON；有路由器时
+# 作为 SmartRouteSelector 的显式候选（仍按实时探测结果排序），无路由器时按
+# 声明顺序固定启用（ADR-528：与 manifest 链 / 下载候选的无路由器回退口径一致）。
 GITHUB_API_MIRRORS = [
     (
         "https://gh-proxy.com/https://api.github.com/"
@@ -87,83 +103,22 @@ DEFAULT_DOWNLOAD_MIRRORS = [
 UPDATE_PUBKEY = "6ec026104d99919fdb050537d69ea4a6b71993ce124906437aeb4abc1335d16d"
 
 # 单次下载默认 chunk 大小（流式写盘 + 增量 sha256）。
-_DOWNLOAD_CHUNK_SIZE = 65536
 
+# ADR-663：更新包下载总量上限（防镜像无限流填满磁盘；正常包
+# 在百 MB 量级，1 GiB 留足余量）。超限按写失败吸收并删临时文件。
+_DOWNLOAD_MAX_BYTES = 1024 * 1024 * 1024
+# ADR-666：更新包总时长上限（1 GiB 上限下约 0.5 MiB/s 地板）；
+# 此前只有 15s 空闲超时，滴流可无限占用下载线程与 .part 文件。
+_DOWNLOAD_DEADLINE_S = 1800.0
 
-@dataclass
-class UpdateInfo:
-    """更新检查结果。
-
-    ``assets`` 为 dict 列表，每条含 ``name`` / ``url`` / ``sha256``。
-    GitHub API 不返回资产 sha256 时该字段为空串，调用方需从已验签
-    manifest 补全后再下载（下载强制校验 sha256）。
-    """
-
-    version: str
-    assets: list[dict]
-    source: str  # "github_api" | "manifest"
-    release_notes: str = ""
-
-
-def _parse_version(value: str) -> tuple[tuple[int, int, int], list[str] | None]:
-    """解析 ``major.minor.patch[-prerelease]`` 版本。
-
-    容忍 ``v`` 前缀与多余数字段。返回
-    ``((major, minor, patch), prerelease_identifiers | None)``；
-    无法解析的段按 0 处理（比较趋同，不崩溃）。
-    """
-    text = str(value).strip().lstrip("vV")
-    main, sep, pre = text.partition("-")
-    if not sep:
-        pre = ""
-    nums: list[int] = []
-    for part in main.split("."):
-        digits = "".join(ch for ch in part if ch.isdigit())
-        nums.append(int(digits) if digits else 0)
-    while len(nums) < 3:
-        nums.append(0)
-    pre_ids: list[str] | None = None
-    if pre:
-        pre_ids = [ident for ident in pre.split(".") if ident]
-    return (nums[0], nums[1], nums[2]), pre_ids
-
-
-def _compare_prerelease(a: list[str], b: list[str]) -> int:
-    """semver prerelease 标识符比较：数值标识符 < 字母数字标识符，较短者小。"""
-    for x, y in zip(a, b):
-        x_num = x.isdigit()
-        y_num = y.isdigit()
-        if x_num and y_num:
-            if int(x) != int(y):
-                return -1 if int(x) < int(y) else 1
-            continue
-        if x_num != y_num:
-            return -1 if x_num else 1
-        if x != y:
-            return -1 if x < y else 1
-    if len(a) != len(b):
-        return -1 if len(a) < len(b) else 1
-    return 0
-
-
-def _version_gt(a: str, b: str) -> bool:
-    """semver 比较：``a > b``。
-
-    规则：core (major.minor.patch) 大者新；core 相同则 release（无
-    prerelease）恒大于带 prerelease 的版本；两者都是 prerelease 时按
-    semver 规则比较标识符。
-    """
-    a_core, a_pre = _parse_version(a)
-    b_core, b_pre = _parse_version(b)
-    if a_core != b_core:
-        return a_core > b_core
-    if a_pre is None and b_pre is not None:
-        return True
-    if a_pre is not None and b_pre is None:
-        return False
-    if a_pre is None and b_pre is None:
-        return False
-    return _compare_prerelease(a_pre, b_pre) > 0
+# ADR-702：远端版本/资产字段有界口径。合法 semver tag、资产名、
+# 下载 URL、发布说明都远小于这些上限；超限视为不可信形状，
+# 按无可用版本/跳过该资产处理，不把巨型字符串带进 QML 与路径。
+_MAX_VERSION_LEN = 128
+_MAX_ASSET_NAME_LEN = 512
+_MAX_ASSET_URL_LEN = 4096
+_MAX_ASSETS = 64
+_MAX_RELEASE_NOTES_LEN = 128 * 1024
 
 
 def _strip_key_prefix(value: str) -> str:
@@ -187,14 +142,27 @@ def _normalize_sha256(value: Any) -> str:
     return digest
 
 
+def _valid_version_text(version: str) -> bool:
+    """远端版本字符串形状门（ADR-702）：有界、无空白/控制/路径字符。"""
+    if not version or len(version) > _MAX_VERSION_LEN:
+        return False
+    return all(
+        ch.isprintable() and not ch.isspace() and ch not in "/\\" for ch in version
+    )
+
+
 def _direct_download_url(release_tag: str, asset_name: str) -> str:
-    """GitHub Releases 直链。tag 缺 ``v`` 前缀时自动补上（Release tag 均为 ``v*``）。"""
+    """GitHub Releases 直链。tag 缺 ``v`` 前缀时自动补上（Release tag 均为 ``v*``）。
+
+    ADR-702：tag 与资产名各作单个 URL 路径段引用，空格/?/# 等
+    字符不再改写直链结构（合法名逐字不变）。
+    """
     tag = str(release_tag).strip()
     if tag and not tag.startswith("v"):
         tag = "v" + tag
     return (
         "https://github.com/whynusn/typetype/releases/download/"
-        f"{tag}/{str(asset_name).strip()}"
+        f"{quote(tag, safe='')}/{quote(str(asset_name).strip(), safe='')}"
     )
 
 
@@ -225,7 +193,8 @@ class UpdateChecker:
             fetch_json: 注入的 JSON 拉取函数（测试用）；未传则走 client。
             fetch_bytes: 注入的字节拉取函数（测试用）；未传则走 client 流式。
             current_version: 当前运行版本（默认 APP_VERSION）。
-            manifest_urls: version.json 降级链 URL（默认 VERSION_MANIFEST_PATHS）。
+            manifest_urls: version.json 降级链 URL（默认 VERSION_MANIFEST_PATHS；
+                显式空列表表示禁用 manifest 链）。
             download_mirrors: 下载镜像前缀列表（默认 DEFAULT_DOWNLOAD_MIRRORS，
                 可注入/可配置，见 ADR-014 决策 6 ``update.mirrors``）。
             update_pubkey: 清单验签公钥（默认 UPDATE_PUBKEY）。
@@ -234,16 +203,25 @@ class UpdateChecker:
         """
         if client is None:
             timeout = httpx.Timeout(15.0, connect=5.0)
+            # trust_env=False：与全仓其他生产 Client 一致，不读环境代理。
+            # httpx 0.28.1 在构造期解析 no_proxy，方括号 IPv6 条目（如 [::1]）
+            # 即抛 InvalidURL；容器 build_adapters 只捕获 ImportError，构造
+            # 失败会直接炸掉应用启动（ADR-457 实测，ADR-460）。
             client = httpx.Client(
                 timeout=timeout,
-                follow_redirects=True,
+                trust_env=False,
+                follow_redirects=False,  # ADR-665：重定向由 fetch_limited/_stream_download 受控跟随
                 headers={"User-Agent": f"typetype-update-checker/{APP_VERSION}"},
             )
         self._client = client
         self._fetch_json = fetch_json
         self._fetch_bytes = fetch_bytes
         self._current_version = str(current_version)
-        self._manifest_urls = list(manifest_urls or VERSION_MANIFEST_PATHS)
+        self._manifest_urls = (
+            list(manifest_urls)
+            if manifest_urls is not None
+            else list(VERSION_MANIFEST_PATHS)
+        )
         self._download_mirrors = list(download_mirrors or DEFAULT_DOWNLOAD_MIRRORS)
         self._update_pubkey = str(update_pubkey or "")
         self._router = router
@@ -275,9 +253,12 @@ class UpdateChecker:
         return self._check_version_manifest()
 
     def _check_github_api(self) -> UpdateInfo | None:
+        # ADR-528：无路由器时 API 镜像同样按声明顺序启用（固定顺序），不再只留主站。
+        # 与 _check_version_manifest / build_download_candidates 的无路由器回退口径一致；
+        # 镜像只在主站无响应或 tag 不可用时才被试，主站成功时零额外请求。
         candidates = self._ordered_candidates(
             GITHUB_API_URL,
-            GITHUB_API_MIRRORS if self._router is not None else [],
+            GITHUB_API_MIRRORS,
         )
         for url in candidates:
             data = self._get_json_routed(url)
@@ -287,11 +268,15 @@ class UpdateChecker:
             if not isinstance(tag, str) or not tag.strip():
                 continue
             version = tag.strip().lstrip("vV")
+            if not _valid_version_text(version):
+                continue
             if not _version_gt(version, self._current_version):
                 return None
             assets = self._parse_api_assets(data.get("assets"))
             body = data.get("body")
-            release_notes = str(body) if isinstance(body, str) else ""
+            release_notes = (
+                body[:_MAX_RELEASE_NOTES_LEN] if isinstance(body, str) else ""
+            )
             log_info(f"[UpdateChecker] GitHub API 发现新版本 {version}")
             return UpdateInfo(
                 version=version,
@@ -302,24 +287,41 @@ class UpdateChecker:
         return None
 
     @staticmethod
-    def _parse_api_assets(raw_assets: Any) -> list[dict]:
+    def _parse_assets(raw_assets: Any, url_keys: tuple[str, ...]) -> list[dict]:
+        """远端资产列表清洗单点（ADR-702，API 与 manifest 共用）。
+
+        名称只认有界 str；URL 只认有界 str（容器/数字不再
+        str() 成垃圾 URL）；条数有界；sha256 走既有归一。
+        合法资产逐字不变。
+        """
         assets: list[dict] = []
         if not isinstance(raw_assets, list):
             return assets
-        for item in raw_assets:
+        for item in raw_assets[:_MAX_ASSETS]:
             if not isinstance(item, dict):
                 continue
             name = item.get("name")
-            if not isinstance(name, str) or not name.strip():
+            if (
+                not isinstance(name, str)
+                or not name.strip()
+                or len(name) > _MAX_ASSET_NAME_LEN
+            ):
                 continue
-            entry: dict[str, str] = {
-                "name": name,
-                "url": str(item.get("browser_download_url") or item.get("url") or ""),
-            }
+            url = ""
+            for key in url_keys:
+                candidate = item.get(key)
+                if isinstance(candidate, str) and candidate:
+                    url = candidate if len(candidate) <= _MAX_ASSET_URL_LEN else ""
+                    break
             digest = item.get("sha256") or item.get("digest")
-            entry["sha256"] = _normalize_sha256(digest)
-            assets.append(entry)
+            assets.append(
+                {"name": name, "url": url, "sha256": _normalize_sha256(digest)}
+            )
         return assets
+
+    @staticmethod
+    def _parse_api_assets(raw_assets: Any) -> list[dict]:
+        return UpdateChecker._parse_assets(raw_assets, ("browser_download_url", "url"))
 
     def _check_version_manifest(self) -> UpdateInfo | None:
         if not self._manifest_urls:
@@ -368,29 +370,14 @@ class UpdateChecker:
         if not isinstance(version, str) or not version.strip():
             return None
         version = version.strip().lstrip("vV")
+        if not _valid_version_text(version):
+            return None
         if not self._verify_manifest_signature(data, signature):
             log_warning(f"[UpdateChecker] 清单验签失败，拒绝: {redact_url(url)}")
             return None
         if not _version_gt(version, self._current_version):
             return None
-        assets: list[dict] = []
-        raw_assets = data.get("assets")
-        if isinstance(raw_assets, list):
-            for item in raw_assets:
-                if not isinstance(item, dict):
-                    continue
-                name = item.get("name")
-                if not isinstance(name, str) or not name.strip():
-                    continue
-                asset_url = item.get("url")
-                sha256 = item.get("sha256")
-                assets.append(
-                    {
-                        "name": name,
-                        "url": str(asset_url or ""),
-                        "sha256": _normalize_sha256(sha256),
-                    }
-                )
+        assets = self._parse_assets(data.get("assets"), ("url",))
         log_info(f"[UpdateChecker] version.json 发现新版本 {version}")
         return UpdateInfo(version=version, assets=assets, source="manifest")
 
@@ -423,8 +410,10 @@ class UpdateChecker:
     def download(self, url: str, sha256: str, dest: Path) -> bool:
         """流式下载到 dest，sha256 强制校验。
 
-        先写入 ``dest.name + ".part"`` 临时文件，校验通过后原子替换
-        （``os.replace``，失败回滚删除临时文件）。校验失败 / 网络错误 /
+        先写入同目录唯一名 staged 临时文件（ADR-656，固定 ".part"
+        名会让并发下载同一 dest 互踩），校验通过后 fsync + 原子替换
+        （失败回滚删除临时文件；旧版残留的 ".part" 顺手清理）。
+        校验失败 / 网络错误 /
         超时 → 删除临时文件并返回 False（调用方换下一个镜像）。dest 父
         目录不存在时自动创建。
         """
@@ -434,10 +423,15 @@ class UpdateChecker:
             return False
         dest_path = Path(dest)
         try:
-            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            dest_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         except OSError:
             return False
-        tmp_path = dest_path.with_name(dest_path.name + ".part")
+        self._remove_file(dest_path.with_name(dest_path.name + ".part"))
+        try:
+            tmp_path = make_staged_path(dest_path)
+        except OSError as e:
+            log_warning(f"[UpdateChecker] 创建临时文件失败: {dest_path} — {e}")
+            return False
         started_at = time.monotonic()
         route_ok = False
         try:
@@ -449,10 +443,13 @@ class UpdateChecker:
                         self._remove_file(tmp_path)
                         return False
                     digest = hashlib.sha256(data).hexdigest()
-                    tmp_path.write_bytes(data)
+                    with tmp_path.open("wb") as fh:
+                        fh.write(data)
                 else:
                     digest = self._stream_download(url, tmp_path)
-            except httpx.HTTPError as e:
+            except (httpx.HTTPError, httpx.InvalidURL, ValueError) as e:
+                # ValueError 含 RedirectPolicyError（ADR-665）；
+                # InvalidURL 非 HTTPError（ADR-759）。
                 log_warning(f"[UpdateChecker] 下载失败: {redact_url(url)} — {e}")
                 self._remove_file(tmp_path)
                 return False
@@ -465,7 +462,7 @@ class UpdateChecker:
                 self._remove_file(tmp_path)
                 return False
             try:
-                tmp_path.replace(dest_path)
+                commit_staged(tmp_path, dest_path, mode=0o600)
             except OSError as e:
                 log_warning(f"[UpdateChecker] 移动临时文件失败: {dest_path} — {e}")
                 self._remove_file(tmp_path)
@@ -477,14 +474,53 @@ class UpdateChecker:
 
     def _stream_download(self, url: str, tmp_path: Path) -> str:
         """经 httpx 流式下载到 tmp_path，返回内容 sha256。失败抛 httpx/OSError。"""
-        hasher = hashlib.sha256()
-        with self._client.stream("GET", url) as response:
-            response.raise_for_status()
-            with tmp_path.open("wb") as fh:
-                for chunk in response.iter_bytes(chunk_size=_DOWNLOAD_CHUNK_SIZE):
-                    hasher.update(chunk)
-                    fh.write(chunk)
-        return hasher.hexdigest()
+        # ADR-665：受控跟随重定向（GitHub 资产 302 到签名 S3
+        # 是正常形态，此前靠 Client 级 follow_redirects=True
+        # 无条件跟随，可降级/跳内网）；sha256 校验在下载后不变。
+        deadline = FetchDeadline(_DOWNLOAD_DEADLINE_S)
+        current_url = url
+        visited = {url}
+        for hop in range(MAX_REDIRECTS + 1):
+            stream_kwargs: dict[str, Any] = {}
+            if type(self._client) is httpx.Client:
+                stream_kwargs["follow_redirects"] = False
+                # 每跳空闲超时收紧到总时长剩余内（原 Client
+                # 15s 空闲口径保留为上限）。
+                stream_kwargs["timeout"] = deadline.capped_timeout(self._client.timeout)
+            with self._client.stream("GET", current_url, **stream_kwargs) as response:
+                location = ""
+                headers = getattr(response, "headers", None)
+                if headers is not None:
+                    try:
+                        location = str(headers.get("location", "") or "")
+                    except AttributeError:
+                        location = ""
+                status = int(getattr(response, "status_code", 200))
+                if status in REDIRECT_STATUS_CODES and location:
+                    if hop >= MAX_REDIRECTS:
+                        raise RedirectPolicyError(f"重定向超过 {MAX_REDIRECTS} 跳")
+                    target = resolve_redirect(current_url, location, url)
+                    if target in visited:
+                        raise RedirectPolicyError("重定向环路被拒绝")
+                    visited.add(target)
+                    current_url = target
+                    continue
+                response.raise_for_status()
+                hasher = hashlib.sha256()
+                total = 0
+                with tmp_path.open("wb") as fh:
+                    # ADR-666：iter_raw 逐块检查（iter_bytes
+                    # 攒满块才 yield，滴流下 deadline 跑不到）。
+                    for chunk in iter_response_bytes(response, deadline):
+                        total += len(chunk)
+                        if total > _DOWNLOAD_MAX_BYTES:
+                            raise OSError(
+                                f"更新包超限: {total} > {_DOWNLOAD_MAX_BYTES}"
+                            )
+                        hasher.update(chunk)
+                        fh.write(chunk)
+                return hasher.hexdigest()
+        raise RedirectPolicyError(f"重定向超过 {MAX_REDIRECTS} 跳")
 
     @staticmethod
     def _remove_file(path: Path) -> None:
@@ -535,9 +571,10 @@ class UpdateChecker:
                 return None
             return data if isinstance(data, dict) else None
         try:
-            response = self._client.get(url)
+            # ADR-663：version.json / Release API 流式上限 4 MiB。
+            response = fetch_limited(self._client, "GET", url, 4 * 1024 * 1024)
             response.raise_for_status()
-            data = response.json()
+            data = bounded_json_loads(response.content)
         except httpx.HTTPError as e:
             log_warning(f"[UpdateChecker] HTTP 请求失败: {redact_url(url)} — {e}")
             return None

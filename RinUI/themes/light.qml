@@ -64,8 +64,14 @@ QtObject {
         // Text
         property color textColor: "#1b1b1b"
         property color textSecondaryColor: Qt.alpha("#000000", 0.6063)
-        property color textTertialyColor: Qt.alpha("#000000", 0.4458)
-        property color textAccentColor: primaryColor
+        // ADR-809：三级文字 alpha 0.4458 对浅底仅 3.25:1，
+        // token 名为 text 却只够图形下限；提到 0.55（4.64:1）。
+        property color textTertialyColor: Qt.alpha("#000000", 0.55)
+        // ADR-809：强调文字比强调填充深一档——primary 原色作文字
+        // 在悬停底 4.33:1、徽章 tint 底 3.72:1，均低于 AA 4.5；
+        // darker(1.18) 后悬停 5.56 / tint 4.91 / 浅底 6.03。
+        // 填充（按钮底+白字）仍用 primaryColor，不受影响。
+        property color textAccentColor: Qt.color(primaryColor).darker(1.18)
         property color textOnAccentColor: "#ffffff"
         property color textSelectedColor: "#ffffff"
 
@@ -74,10 +80,14 @@ QtObject {
 
         // System Colors
         property color systemAttentionColor: primaryColor
-        property color systemSuccessColor: "#0f7b0f"
-        property color systemCautionColor: "#9d5d00"
-        property color systemCriticalColor: "#c42b1c"
-        property color systemNeutralColor: "#8d8d8d"
+        // ADR-809：系统色作徽章文字时底是同色 16-18% tint，旧值
+        // 在 tint/浅底上 3.73-4.24:1（中性色纯文字 2.99:1），
+        // Caption 小字不过 AA；按 0.85 等比加深（中性 #6e6e6e），
+        // tint 上 4.67-4.80、白字填充 5.10-7.19。深色主题已过，不动。
+        property color systemSuccessColor: "#0d690d"
+        property color systemCautionColor: "#854f00"
+        property color systemCriticalColor: "#a72518"
+        property color systemNeutralColor: "#6e6e6e"
 
         property color systemAttentionBackgroundColor: "#fbfbfb"
         property color systemSuccessBackgroundColor: "#dff6dd"
@@ -135,13 +145,13 @@ QtObject {
         // property string fontFamily: "Segoe UI"
         // property string fontIcon: "FluentSystemIcons-Resizeable.ttf"  // 字体图标路径 / font icon (put it in the "assets/fonts" folder)
         // Font Sizes
-        property int displaySize: 68
-        property int titleLargeSize: 40
-        property int titleSize: 28
-        property int subtitleSize: 20
-        property int bodyLargeSize: 18
-        property int bodySize: 14
-        property int bodyStrongSize: 14
-        property int captionSize: 12
+        property int displaySize: Math.round(68 * Utils.textScale)
+        property int titleLargeSize: Math.round(40 * Utils.textScale)
+        property int titleSize: Math.round(28 * Utils.textScale)
+        property int subtitleSize: Math.round(20 * Utils.textScale)
+        property int bodyLargeSize: Math.round(18 * Utils.textScale)
+        property int bodySize: Math.round(14 * Utils.textScale)
+        property int bodyStrongSize: Math.round(14 * Utils.textScale)
+        property int captionSize: Math.round(12 * Utils.textScale)
     }
 }

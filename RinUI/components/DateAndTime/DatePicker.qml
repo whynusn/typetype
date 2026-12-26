@@ -112,6 +112,7 @@ Button {
                 implicitHeight: 32
 
                 Text {
+                    Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
                     anchors.centerIn: parent
                     color: pickerView.gotData ? Theme.currentTheme.colors.textColor
                         : Theme.currentTheme.colors.textSecondaryColor

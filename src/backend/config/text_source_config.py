@@ -27,6 +27,19 @@ class TextSourceEntry:
     label: str
     local_path: str | None = None
 
+    def __post_init__(self) -> None:
+        # ADR-708：key/label/local_path 只认有界 str，容器与
+        # 十万字不直达 QML；label 非法回 key。
+        self.key = self.key[:512] if isinstance(self.key, str) else ""
+        self.label = (
+            self.label[:512] if isinstance(self.label, str) and self.label else self.key
+        )
+        self.local_path = (
+            self.local_path[:4096]
+            if isinstance(self.local_path, str) and self.local_path
+            else None
+        )
+
     @property
     def is_local(self) -> bool:
         """是否为本地来源（供 UI 分组使用；v2 下恒为 True）。"""

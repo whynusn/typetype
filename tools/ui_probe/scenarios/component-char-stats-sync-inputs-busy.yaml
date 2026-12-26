@@ -1,0 +1,97 @@
+schema: ui-probe/scenario@1
+name: component-char-stats-sync-inputs-busy
+description: >-
+  ADR-458（R4 第三遍，I15b）：字符统计同步有参数卡的 25 个参数输入
+  （SpinBox / TextField）进行中与本卡按钮同绑标志禁用——以按日明细
+  传输卡（天数 SpinBox）与区间单字榜单卡（起止日期 + TopN + 最低
+  次数）为代表验接线：置本卡标志时本卡输入失能、他卡输入不受影响；
+  清标志后恢复可编辑。其余 7 张有参数卡接线由静态契约测试全量锁死。
+  组件模式离屏无窗口。
+mode: component
+target: src/qml/settings/CharStatsSyncSection.qml
+root_width: 800
+root_height: 1200
+wait_ms: 200
+steps:
+  - name: 区块加载无新增 QML 噪声
+    action: assert
+    find: {context: appBridge}
+    expect:
+      no_new_messages: true
+
+  - name: 天数输入初始可编辑
+    action: assert
+    find: {objectName: dailyDetailDaysSpinBox}
+    expect:
+      enabled: true
+
+  - name: 榜单卡输入初始可编辑
+    action: assert
+    find: {objectName: dailyRangeRankingTopNSpinBox}
+    expect:
+      enabled: true
+
+  - name: 置按日明细传输卡进行中标志
+    action: set
+    find: {objectName: charStatsSyncSection}
+    props: {dailyDetailBusy: true}
+
+  - name: 进行中时本卡天数输入失能
+    action: assert
+    find: {objectName: dailyDetailDaysSpinBox}
+    expect:
+      enabled: false
+
+  - name: 进行中时他卡输入不受影响
+    action: assert
+    find: {objectName: dailyRangeRankingTopNSpinBox}
+    expect:
+      enabled: true
+
+  - name: 置榜单卡进行中标志
+    action: set
+    find: {objectName: charStatsSyncSection}
+    props: {dailyRangeRankingBusy: true}
+
+  - name: 进行中时榜单卡四个输入失能
+    action: assert
+    find: {objectName: dailyRangeRankingStartDayTextField}
+    expect:
+      enabled: false
+
+  - action: assert
+    find: {objectName: dailyRangeRankingEndDayTextField}
+    expect:
+      enabled: false
+
+  - action: assert
+    find: {objectName: dailyRangeRankingTopNSpinBox}
+    expect:
+      enabled: false
+
+  - action: assert
+    find: {objectName: dailyRangeRankingMinCountSpinBox}
+    expect:
+      enabled: false
+
+  - name: 清两卡标志
+    action: set
+    find: {objectName: charStatsSyncSection}
+    props: {dailyDetailBusy: false, dailyRangeRankingBusy: false}
+
+  - name: 清标志后输入恢复可编辑
+    action: assert
+    find: {objectName: dailyDetailDaysSpinBox}
+    expect:
+      enabled: true
+
+  - action: assert
+    find: {objectName: dailyRangeRankingTopNSpinBox}
+    expect:
+      enabled: true
+
+  - name: 全程无新增 QML 噪声
+    action: assert
+    find: {context: appBridge}
+    expect:
+      no_new_messages: true

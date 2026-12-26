@@ -20,21 +20,19 @@ def test_gateway_delegates_to_repository():
             modified_timestamp=1.0,
         )
     ]
+    # ADR-719：网关回包清洗（段号钳界/内容只认 str/计数钳界），
+    # 不再透传 MagicMock 形状，替身给具体值。
+    repository.load_current_segment.return_value = 2
+    repository.load_article_segment.return_value = "正文"
+    repository.count_article_chars.return_value = 4
+    repository.save_current_segment.return_value = True
     gateway = LocalArticleGateway(repository)
 
     assert gateway.list_articles()[0].title == "标题"
-    gateway.save_current_segment("article-1", 2)
-    assert (
-        gateway.load_current_segment("article-1")
-        == repository.load_current_segment.return_value
-    )
-    assert (
-        gateway.load_segment_content("article-1", 4, 2)
-        == repository.load_article_segment.return_value
-    )
-    assert (
-        gateway.count_chars("article-1") == repository.count_article_chars.return_value
-    )
+    assert gateway.save_current_segment("article-1", 2) is True
+    assert gateway.load_current_segment("article-1") == 2
+    assert gateway.load_segment_content("article-1", 4, 2) == "正文"
+    assert gateway.count_chars("article-1") == 4
     repository.save_current_segment.assert_called_once_with("article-1", 2)
     repository.load_article_segment.assert_called_once_with("article-1", 4, 2)
     repository.count_article_chars.assert_called_once_with("article-1")
@@ -139,7 +137,8 @@ def test_load_segment_returns_content_when_progress_save_fails():
     )
     gateway.count_chars.return_value = 4
     gateway.load_segment_content.return_value = "ab"
-    gateway.save_current_segment.side_effect = OSError("read-only")
+    # ADR-684：仓储暂存降级返回 False，不再抛 OSError
+    gateway.save_current_segment.return_value = False
     usecase = LoadLocalArticleSegmentUseCase(gateway)
 
     result = usecase.load_segment("article-1", segment_index=1, segment_size=2)

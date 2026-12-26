@@ -24,6 +24,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import stat
 import subprocess
 import sys
 import types
@@ -219,7 +220,9 @@ def _apply_landlock(script_dir: str) -> None:
     try:
         for path, access in paths.items():
             try:
-                parent_fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+                # O_DIRECTORY 在 Windows os 上不存在；本函数已门控
+                # Linux，getattr 只为钉平台的跨平台测试不裸崩
+                parent_fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
             except OSError:
                 continue
             try:
@@ -368,26 +371,61 @@ _ARCH_CONSTANTS = {
     "aarch64": _AUDIT_ARCH_AARCH64,
 }
 
-# 探测子进程源码：设置 no_new_privs 后安装一个 allow-everything 平凡过滤器，
-# 成功打印 sentinel。自包含（不 import runner），供 subprocess.run(-c) 执行。
-_SECCOMP_PROBE = r"""import ctypes, sys
-libc = ctypes.CDLL(None, use_errno=True)
-libc.prctl.restype = ctypes.c_int
-libc.prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong]
-class SockFilter(ctypes.Structure):
-    _fields_ = [('code', ctypes.c_uint16), ('jt', ctypes.c_uint8), ('jf', ctypes.c_uint8), ('k', ctypes.c_uint32)]
-class SockFprog(ctypes.Structure):
-    _fields_ = [('len', ctypes.c_uint16), ('filter', ctypes.POINTER(SockFilter))]
-allow = SockFilter(0x06, 0, 0, 0x7fff0000)  # BPF_RET | BPF_K, SECCOMP_RET_ALLOW
-prog = SockFprog(1, ctypes.pointer(allow))
-# PR_SET_NO_NEW_PRIVS=38：无 CAP_SYS_ADMIN 时安装过滤器的前置条件
-if libc.prctl(38, 1, 0, 0, 0) != 0:
-    sys.exit(1)
-# PR_SET_SECCOMP=22, SECCOMP_MODE_FILTER=2
-ok = libc.prctl(22, 2, ctypes.cast(ctypes.pointer(prog), ctypes.c_void_p), 0, 0) == 0
-print('SECKPROBE:OK' if ok else 'SECKPROBE:FAIL')
-sys.exit(0 if ok else 1)
-"""
+
+def run_seccomp_probe() -> int:
+    """seccomp 探测本体（只在独立子进程中运行）：设置 no_new_privs 后
+    安装一个 allow-everything 平凡过滤器，成功打印 sentinel。
+
+    开发形态经 ``ott_script_runner.py --seccomp-probe``、打包形态经
+    main.py 的 ``--typetype-worker=seccomp-probe`` 分发进入（ADR-652：
+    打包后 sys.executable 是应用二进制，``-c`` 源码形态会拉起 GUI）。
+    绝不在宿主进程调用——过滤器装上即不可卸。
+    """
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.prctl.restype = ctypes.c_int
+    libc.prctl.argtypes = [
+        ctypes.c_int,
+        ctypes.c_ulong,
+        ctypes.c_void_p,
+        ctypes.c_ulong,
+        ctypes.c_ulong,
+    ]
+
+    class SockFilter(ctypes.Structure):
+        _fields_ = [
+            ("code", ctypes.c_uint16),
+            ("jt", ctypes.c_uint8),
+            ("jf", ctypes.c_uint8),
+            ("k", ctypes.c_uint32),
+        ]
+
+    class SockFprog(ctypes.Structure):
+        _fields_ = [("len", ctypes.c_uint16), ("filter", ctypes.POINTER(SockFilter))]
+
+    # BPF_RET | BPF_K, SECCOMP_RET_ALLOW
+    allow = SockFilter(0x06, 0, 0, 0x7FFF0000)
+    prog = SockFprog(1, ctypes.pointer(allow))
+    # PR_SET_NO_NEW_PRIVS=38 (required before installing filter w/o CAP_SYS_ADMIN)
+    if libc.prctl(38, 1, 0, 0, 0) != 0:
+        return 1
+    # PR_SET_SECCOMP=22, SECCOMP_MODE_FILTER=2
+    ok = (
+        libc.prctl(22, 2, ctypes.cast(ctypes.pointer(prog), ctypes.c_void_p), 0, 0) == 0
+    )
+    print("SECKPROBE:OK" if ok else "SECKPROBE:FAIL")
+    return 0 if ok else 1
+
+
+def _seccomp_probe_command() -> list[str]:
+    """探测子进程命令（ADR-652）：打包形态走 main.py 标志分发，开发
+    形态走本脚本文件。标志名与 worker_command.WORKER_FLAG_PREFIX 同步
+    （runner 独立运行、不 import 包内模块，故自带一份）。"""
+    if "__compiled__" in globals() or getattr(sys, "frozen", False):
+        return [sys.executable, "--typetype-worker=seccomp-probe"]
+    return [sys.executable, os.path.abspath(__file__), "--seccomp-probe"]
+
 
 _seccomp_available_cache: bool | None = None
 
@@ -405,19 +443,50 @@ def seccomp_available() -> bool:
     if not sys.platform.startswith("linux"):
         _seccomp_available_cache = False
         return False
+    # 有界读取探针输出（ADR-669）：runner 独立运行不 import 包内
+    # 模块，内联 select 版（本路径仅 Linux）。探针只应输出一行
+    # 标记，超 64 KiB 或 2s 未完即 kill 按不可用计。
     try:
-        proc = subprocess.run(
-            [sys.executable, "-c", _SECCOMP_PROBE],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=2,
+        import select
+        import time
+
+        proc = subprocess.Popen(
+            _seccomp_probe_command(),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
         )
-    except (subprocess.TimeoutExpired, OSError):
+        assert proc.stdout is not None
+        chunks: list[bytes] = []
+        total = 0
+        deadline = time.monotonic() + 2.0
+        overflow = False
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                overflow = True
+                break
+            ready, _, _ = select.select([proc.stdout], [], [], remaining)
+            if not ready:
+                overflow = True
+                break
+            chunk = os.read(proc.stdout.fileno(), 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > 64 * 1024:
+                overflow = True
+                break
+            chunks.append(chunk)
+        if overflow:
+            proc.kill()
+        returncode = proc.wait()
+        proc.stdout.close()
+    except (OSError, ValueError):
         _seccomp_available_cache = False
         return False
-    _seccomp_available_cache = proc.returncode == 0 and "SECKPROBE:OK" in (
-        proc.stdout or ""
+    _seccomp_available_cache = (
+        not overflow and returncode == 0 and b"SECKPROBE:OK" in b"".join(chunks)
     )
     return _seccomp_available_cache
 
@@ -681,6 +750,30 @@ def _preload_allowed_modules() -> None:
 
 # ── 一次性凭据 fd 助手（ADR-011 Phase 5.4）─────────────────────────────
 
+# ADR-713：runner stdin 配置形状封顶。父进程虽可信，配置仍是
+# 跨进程协议面：此前 fd=True（bool 是 int 子类，等于 fd 1
+# stdout）/负数/10**30、十万字凭据名、五千条凭据与白名单、
+# 十万字白名单条目全部原样入列；同一 fd 登记两名时首读关闭
+# 后次读裸崩；get_secret 无界读（父进程 PIPE_SECRET_MAX_BYTES
+# 64 KiB 上限在 runner 侧无对应防线）。界与父进程同值/合法
+# 量级数十倍，正常配置逐字不变。
+_MAX_SECRETS = 64
+_MAX_SECRET_NAME_CHARS = 256
+_MAX_FD = 1_000_000
+_SECRET_MAX_BYTES = 64 * 1024  # 与 ott_script_client.PIPE_SECRET_MAX_BYTES 同值
+_MAX_ALLOWLIST_ENTRIES = 256
+_MAX_ALLOWLIST_ENTRY_CHARS = 2048
+
+
+def _is_valid_secret_entry(name: object, fd: object) -> bool:
+    return (
+        isinstance(name, str)
+        and 0 < len(name) <= _MAX_SECRET_NAME_CHARS
+        and isinstance(fd, int)
+        and not isinstance(fd, bool)
+        and 0 <= fd <= _MAX_FD
+    )
+
 
 class _SandboxSecrets:
     """脚本凭据访问助手（注入脚本 globals）。
@@ -691,19 +784,36 @@ class _SandboxSecrets:
     """
 
     def __init__(self, fd_map: dict[str, int]) -> None:
-        self._fd_map = dict(fd_map)
+        # ADR-713：与 _parse_runner_config 同口径过滤（直调
+        # run_script 的内部路径也不放行毒化 fd/重名 fd）。
+        self._fd_map: dict[str, int] = {}
+        seen_fds: set[int] = set()
+        if isinstance(fd_map, dict):
+            for name, fd in fd_map.items():
+                if len(self._fd_map) >= _MAX_SECRETS:
+                    break
+                if not _is_valid_secret_entry(name, fd) or fd in seen_fds:
+                    continue
+                seen_fds.add(fd)
+                self._fd_map[name] = fd
 
     def get_secret(self, name: str) -> str:
         """读取并返回指定凭据（一次性：读后 fd 关闭，再次读取报错）。"""
+        if not isinstance(name, str):
+            raise RuntimeError("脚本未声明凭据（非字符串名）")
         fd = self._fd_map.pop(name, None)
         if fd is None:
             raise RuntimeError(f"脚本未声明凭据 {name!r}")
         try:
             chunks: list[bytes] = []
+            total = 0
             while True:
                 data = os.read(fd, 4096)
                 if not data:
                     break
+                total += len(data)
+                if total > _SECRET_MAX_BYTES:
+                    raise RuntimeError("凭据超出一次性管道容量上限")
                 chunks.append(data)
             return b"".join(chunks).decode("utf-8")
         finally:
@@ -726,22 +836,36 @@ def _parse_runner_config(raw: str) -> tuple[dict[str, int], list[str]]:
         return secrets, allowlist
     try:
         parsed = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         return secrets, allowlist
     if not isinstance(parsed, dict):
         return secrets, allowlist
     raw_secrets = parsed.get("secrets")
     if isinstance(raw_secrets, dict):
+        seen_fds: set[int] = set()
         for name, spec in raw_secrets.items():
-            if (
-                isinstance(name, str)
-                and isinstance(spec, dict)
-                and isinstance(spec.get("fd"), int)
-            ):
-                secrets[name] = spec["fd"]
+            if len(secrets) >= _MAX_SECRETS:
+                break
+            if not isinstance(spec, dict):
+                continue
+            fd = spec.get("fd")
+            if _is_valid_secret_entry(name, fd) and fd not in seen_fds:
+                seen_fds.add(fd)
+                secrets[name] = fd
     raw_network = parsed.get("network_allowlist")
     if isinstance(raw_network, list):
-        allowlist = [h for h in raw_network if isinstance(h, str) and h.strip()]
+        seen_hosts: set[str] = set()
+        for host in raw_network:
+            if len(allowlist) >= _MAX_ALLOWLIST_ENTRIES:
+                break
+            if (
+                isinstance(host, str)
+                and host.strip()
+                and len(host) <= _MAX_ALLOWLIST_ENTRY_CHARS
+                and host not in seen_hosts
+            ):
+                seen_hosts.add(host)
+                allowlist.append(host)
     return secrets, allowlist
 
 
@@ -812,11 +936,19 @@ class _NetworkGate:
     def __init__(self, allowlist: list[str] | None = None) -> None:
         self._entries: list[str] = []
         for entry in allowlist or []:
-            if not isinstance(entry, str):
+            if len(self._entries) >= _MAX_ALLOWLIST_ENTRIES:
+                break
+            if not isinstance(entry, str) or len(entry) > _MAX_ALLOWLIST_ENTRY_CHARS:
                 continue
             host = _normalize_allow_entry(entry)
-            # TLD-only / IP 字面量等超宽或非域名条目不入白名单（等价丢弃）
-            if host and _is_domain_allow_entry(host):
+            # TLD-only / IP 字面量等超宽或非域名条目不入白名单（等价丢弃）；
+            # 归一后域名超 DNS 上限（253）或重复条目同样不入（ADR-713）。
+            if (
+                host
+                and len(host) <= 253
+                and host not in self._entries
+                and _is_domain_allow_entry(host)
+            ):
                 self._entries.append(host)
 
     def allows(self, url: str) -> bool:
@@ -918,9 +1050,21 @@ def _make_gated_client_cls(gate: _NetworkGate):
             self, request: real_httpx.Request, **kwargs: Any
         ) -> real_httpx.Response:
             gate.check(str(request.url))
-            # 重定向递归（_send_handling_redirects → self.send）同样经过本
-            # 覆盖点，每个跳转 hop 都重新校验 Location URL。
+            # 注意：重定向 hop 不经过本方法（见 _send_single_request
+            # 覆盖点），此处只校验首跳。
             return super().send(request, **kwargs)
+
+        def _send_single_request(
+            self, request: real_httpx.Request
+        ) -> real_httpx.Response:
+            # 每一次真实发包都在此经过（含重定向/auth 重试的每一跳）：
+            # httpx 0.28.1 的 _send_handling_redirects 直接调
+            # _send_single_request，不经过 self.send——只在 send 设卡会
+            # 漏掉跳转 hop（ADR-570 实测：follow_redirects=True 时白
+            # 名单外 Location 会被跟随）。在此再设一道卡；send 的卡
+            # 保留作快失败，两道检查幂等。
+            gate.check(str(request.url))
+            return super()._send_single_request(request)
 
     return _GatedClient
 
@@ -1043,9 +1187,20 @@ def run_script(
     sys.modules["httpx"] = _build_httpx_wrapper(gate)
     safe_globals["httpx"] = sys.modules["httpx"]
 
-    # 读取脚本源码
+    # 读取脚本源码。ADR-747：只认普通文件——FIFO 打开即阻塞，
+    # runner 会挂死到父进程超时；O_NONBLOCK + fstat 判定，
+    # 非普通文件按无法读取处理（runner 独立脚本，内联同口径）。
     try:
-        with open(script_path, encoding="utf-8") as f:
+        _flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+        _flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0)
+        _fd = os.open(script_path, _flags)
+        try:
+            if not stat.S_ISREG(os.fstat(_fd).st_mode):
+                raise OSError(errno.EINVAL, "不是普通文件", str(script_path))
+        except BaseException:
+            os.close(_fd)
+            raise
+        with os.fdopen(_fd, encoding="utf-8") as f:
             source = f.read(_SCRIPT_MAX_BYTES)  # 256KB 上限（与 client 同值）
     except OSError as e:
         raise RuntimeError(f"无法读取脚本: {e}") from e
@@ -1079,6 +1234,9 @@ def main(argv: list[str]) -> int:
         except (AttributeError, ValueError):
             pass
 
+    if len(argv) >= 2 and argv[1] == "--seccomp-probe":
+        return run_seccomp_probe()
+
     if len(argv) < 2:
         print("用法: python ott_script_runner.py <script_path>", file=sys.stderr)
         return 1
@@ -1092,7 +1250,9 @@ def main(argv: list[str]) -> int:
     secrets: dict[str, int] = {}
     allowlist: list[str] = []
     if not sys.stdin.isatty():
-        secrets, allowlist = _parse_runner_config(sys.stdin.read())
+        # ADR-664：配置载荷封顶 1 MiB；截断 JSON 解析失败走
+        # 空 secrets/allowlist（deny-by-default），不放行。
+        secrets, allowlist = _parse_runner_config(sys.stdin.read(1024 * 1024 + 1))
 
     try:
         # 1) 沙箱能力探测：需 fork 子进程（RLIMIT_NPROC=0 前），结果缓存

@@ -69,6 +69,12 @@ def apply_env_overrides(env: dict, home: Path) -> dict:
     """把 env（就地）改写成指向隔离 HOME 的运行环境。"""
     home = Path(home)
     env["HOME"] = str(home)
+    # Windows 的 Path.home() 读 USERPROFILE、platformdirs/Qt 读
+    # APPDATA/LOCALAPPDATA，只改 HOME 等于没隔离（ADR-739）。
+    # POSIX 上这三个键无人读，写了无害。
+    env["USERPROFILE"] = str(home)
+    env["APPDATA"] = str(home / "AppData" / "Roaming")
+    env["LOCALAPPDATA"] = str(home / "AppData" / "Local")
     env[HOME_ENV] = str(home)
     env["XDG_CONFIG_HOME"] = str(home / ".config")
     env["XDG_DATA_HOME"] = str(home / ".local" / "share")
@@ -106,6 +112,29 @@ def enter_sandbox(base: Path | None = None) -> Path:
     _OWN.add(home)
     _ensure_atexit()
     return home
+
+
+def ensure_utf8_filesystem(module: str, argv: list[str] | None) -> None:
+    """ADR-746：非 UTF-8 文件系统编码下带 PYTHONUTF8=1 重启本入口。
+
+    ui_probe 五个入口（app_run/scenario/smoke/snapshot/suite）
+    都要碰中文名文件与中文报告，ASCII locale 下与真实客户端
+    同款崩。重构命令保持 ``-m ui_probe.<module>`` 形态，
+    不丢包上下文；编码已是 UTF-8 时恒为 no-op。
+    """
+    import sys
+
+    repo_root = Path(__file__).resolve().parents[2]
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+    from src.backend.utils.utf8_runtime import (
+        ensure_utf8_filesystem as _ensure,
+    )
+
+    args = list(sys.argv[1:] if argv is None else argv)
+    _ensure(
+        reexec_argv=[sys.executable, "-m", f"ui_probe.{module}", *args],
+    )
 
 
 def dispose_owned_homes() -> int:

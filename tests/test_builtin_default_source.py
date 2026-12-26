@@ -134,7 +134,7 @@ def test_builtin_federation_loads_entries_and_detail(tmp_path, monkeypatch):
     config = _builtin_only_config(tmp_path)
     manifest_cache = RepoManifestCache(
         cache_dir=tmp_path / "cache",
-        http_client=httpx.Client(timeout=10.0),
+        http_client=httpx.Client(timeout=10.0, trust_env=False),
         async_executor=None,
         runtime_config=config,
     )
@@ -158,7 +158,7 @@ def test_builtin_federation_entries_carry_ott_instance_source_type(
     config = _builtin_only_config(tmp_path)
     manifest_cache = RepoManifestCache(
         cache_dir=tmp_path / "cache",
-        http_client=httpx.Client(timeout=10.0),
+        http_client=httpx.Client(timeout=10.0, trust_env=False),
         async_executor=None,
         runtime_config=config,
     )
@@ -208,7 +208,7 @@ def test_blocked_content_hash_blocks_entry_detail(tmp_path, monkeypatch) -> None
     config.blocked_content_hashes = [blocked_hash]
     manifest_cache = RepoManifestCache(
         cache_dir=tmp_path / "cache",
-        http_client=httpx.Client(timeout=10.0),
+        http_client=httpx.Client(timeout=10.0, trust_env=False),
         async_executor=None,
         runtime_config=config,
     )

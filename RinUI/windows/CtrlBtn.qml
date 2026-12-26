@@ -23,9 +23,10 @@ Base {
 
     // tooltip
     ToolTip {
+        id: ctrlTip
         parent: parent
         delay: 500
-        visible: !macStyle && hoverHandler.hovered
+        visible: !macStyle && (hoverHandler.hovered || ctrlTip.hovered)
         text: mode === 0 ? qsTr("Maximize") : mode === 1 ? qsTr("Minimize") : mode === 2 ? qsTr("Close") : qsTr("Unknown")
     }
 
@@ -85,8 +86,8 @@ Base {
         opacity: macStyle ? (root.enabled ? 1 : 0.28) : 0
         scale: 1
 
-        Behavior on opacity { NumberAnimation { duration: 100; easing.type: Easing.InOutQuad } }
-        Behavior on scale { NumberAnimation { duration: 100; easing.type: Easing.InOutQuad } }
+        Behavior on opacity { NumberAnimation { duration: Utils.animationDuration(100); easing.type: Easing.InOutQuad } }
+        Behavior on scale { NumberAnimation { duration: Utils.animationDuration(100); easing.type: Easing.InOutQuad } }
     }
 
     Rectangle {

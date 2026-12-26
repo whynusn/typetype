@@ -137,12 +137,12 @@ class TestJsonDepthGuard:
         assert _json_depth_exceeds('"[{[{"', 256) is False
 
     def test_deep_bomb_parse_returns_empty_without_recursion(self) -> None:
-        interp = OttRuleInterpreter(httpx.Client())
+        interp = OttRuleInterpreter(httpx.Client(trust_env=False))
         bomb = "[" * 100_000 + "]" * 100_000
         assert interp._parse_response(bomb) == []
 
     def test_normal_json_still_parses(self) -> None:
-        interp = OttRuleInterpreter(httpx.Client())
+        interp = OttRuleInterpreter(httpx.Client(trust_env=False))
         entries = interp._parse_response(
             '{"entries": [{"title": "a"}, {"title": "b"}]}'
         )
@@ -650,15 +650,14 @@ class TestRegexWorkerProtocol:
 
     def test_worker_runs_subprocess(self) -> None:
         import subprocess
-        import sys
 
-        from src.backend.integration.ott_dsl import REGEX_WORKER_PATH
+        from src.backend.integration.worker_command import worker_command
 
         payload = json.dumps(
             {"pattern": "<h1>(?P<title>.*?)</h1>", "text": "<h1>Hi</h1>"}
         ).encode()
         proc = subprocess.run(
-            [sys.executable, str(REGEX_WORKER_PATH)],
+            worker_command("regex"),
             input=payload,
             capture_output=True,
             timeout=5,
@@ -670,13 +669,12 @@ class TestRegexWorkerProtocol:
 
     def test_worker_rejects_nested_quantifier(self) -> None:
         import subprocess
-        import sys
 
-        from src.backend.integration.ott_dsl import REGEX_WORKER_PATH
+        from src.backend.integration.worker_command import worker_command
 
         payload = json.dumps({"pattern": "(a+)+", "text": "aaa"}).encode()
         proc = subprocess.run(
-            [sys.executable, str(REGEX_WORKER_PATH)],
+            worker_command("regex"),
             input=payload,
             capture_output=True,
             timeout=5,

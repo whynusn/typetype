@@ -33,12 +33,20 @@ ScrollBar {
     enabled: size < 1.0
 
     // 控制按钮 / Control Button //
+    // ADR-836（本地修改 43）：箭头钮不进 Tab 链——此前每条可滚
+    // 滚动条（ListView/TableView/ScrollView 基类都挂本组件）都往
+    // Tab 链里塞两个 15px 无名停点，打字页实测 13 个停点里占 2 个；
+    // 键盘滚动已有列表/表单/表格的方向与翻页键（ADR-826/828/829/
+    // 830），箭头只是鼠标步进。activeFocusOnTab 只去 Tab 停靠，
+    // 点击步进不变；补方向名，读屏浏览/点击获焦时不再静默。
     ToolButton {
         background: Item {}  // 无背景
 
         width: 15
         height: 15
         size: 8
+        activeFocusOnTab: false
+        Accessible.name: vertical ? qsTr("向上滚动") : qsTr("向左滚动")
         color: Theme.currentTheme.colors.textSecondaryColor
         icon.name: vertical ? "ic_fluent_triangle_up_20_filled" : "ic_fluent_triangle_left_20_filled"
         anchors {
@@ -59,6 +67,8 @@ ScrollBar {
         width: 15
         height: 15
         size: 8
+        activeFocusOnTab: false
+        Accessible.name: vertical ? qsTr("向下滚动") : qsTr("向右滚动")
         color: Theme.currentTheme.colors.textSecondaryColor
         icon.name: vertical ? "ic_fluent_triangle_down_20_filled" : "ic_fluent_triangle_right_20_filled"
         anchors {
@@ -100,7 +110,7 @@ ScrollBar {
 
             Behavior on color {
                 ColorAnimation {
-                    duration: Utils.appearanceSpeed
+                    duration: Utils.animationDuration(Utils.appearanceSpeed)
                     easing.type: Easing.OutCubic
                 }
             }
@@ -134,7 +144,7 @@ ScrollBar {
                     NumberAnimation {
                         target: bar
                         properties: vertical ? "width"  : "height"
-                        duration: 167
+                        duration: Utils.animationDuration(167)
                         easing.type: Easing.OutCubic
                     }
                 }
@@ -146,7 +156,7 @@ ScrollBar {
                     NumberAnimation {
                         target: bar
                         properties: vertical ? "width"  : "height"
-                        duration: 167
+                        duration: Utils.animationDuration(167)
                         easing.type: Easing.OutCubic
                     }
                 }
@@ -189,7 +199,7 @@ ScrollBar {
                     NumberAnimation {
                         target: background
                         properties: "opacity"
-                        duration: 167
+                        duration: Utils.animationDuration(167)
                         easing.type: Easing.OutCubic
                     }
                 }
@@ -201,7 +211,7 @@ ScrollBar {
                     NumberAnimation {
                         target: background
                         properties: "opacity"
-                        duration: 167
+                        duration: Utils.animationDuration(167)
                         easing.type: Easing.OutCubic
                     }
                 }

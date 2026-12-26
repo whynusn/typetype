@@ -1,23 +1,108 @@
+import copy
 import json
+import math
 import os
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar
 
-try:
-    import fcntl
-except ImportError:
-    fcntl = None  # Windows 无 fcntl，lockf 在 _save_to_file 中静默降级
-
+from ..ott_sdk.normalize import is_valid_ipfs_cid
+from ..ott_sdk.pinning import is_valid_repo_ref, pinned_manifest_url
+from ..ott_sdk.trust import (
+    TRUST_STATES,
+    decide_user_confirm,
+    decide_user_reject,
+)
+from ..utils.atomic_write import (
+    atomic_write_text,
+    commit_staged,
+    stage_bytes,
+)
+from ..utils.logger import log_error, log_info
+from ..utils.file_lock import merge_changed as _merge_changed
+from ..utils.file_lock import sidecar_lock as _config_lock
+from ..utils.file_read import (
+    MAX_LOCAL_JSON_BYTES,
+    FileTooLargeError,
+    open_regular_file,
+    read_text_limited,
+)
+from ..utils.quarantine import quarantine_corrupt_file
+from ..utils.safe_json import (
+    bounded_json_load,
+    bounded_json_loads,
+    clean_bounded_json_value,
+)
+from ..utils.safe_numbers import clamp_finite_int, finite_float, finite_int
 from .app_paths import (
     builtin_ott_repo_url,
     default_ott_hub_url,
     user_config_dir,
     user_config_path,
 )
-from ..utils.logger import log_error, log_info
+from ..models.dto.score_dto import SCORE_TEXT_OPTIONAL_KEYS
 from .text_source_config import TextSourceConfig, TextSourceEntry
+
+# ADR-708：配置读回值域封顶（防毒化口径，非业务配额）。config.json
+# 可被手改/同步工具/旧版本写坏：十万字 URL、10**30 的 TTL 与
+# 上限、五千条镜像此前全部原样入内存并写回驻留。封顶取合法
+# 量级数十倍以上，正常配置逐字不变。
+_MAX_URL_CHARS = 4096
+_MAX_LABEL_CHARS = 512
+_MAX_TTL_SECONDS = 31_536_000  # 一年
+_MAX_LIST_ITEMS = 1000
+
+
+def _bounded_str(value: Any, limit: int) -> str:
+    """只认 str 并截断到 limit；非 str 回空串。"""
+    return value[:limit] if isinstance(value, str) else ""
+
+
+def _capped_int(value: Any, low: int, high: int, default: int) -> int:
+    """finite_int 后钳到 [low, high]（clamp_finite_int 同口径）。"""
+    return clamp_finite_int(value, low, high, default)
+
+
+# ADR-712：本地路径身份上限（与 ADR-704/708 身份类同口径）。
+# 路径超界拒绝而非截断——截断出的路径指向另一个文件，静默错位
+# 比回空更坏。合法字体/设备路径远在此界内，正常值逐字不变。
+MAX_LOCAL_PATH_CHARS = 4096
+
+
+def clean_local_path(value: Any) -> str:
+    """本地路径清洗单点：只认非空 str 且 ≤4096 字，否则回空串。"""
+    if isinstance(value, str) and 0 < len(value) <= MAX_LOCAL_PATH_CHARS:
+        return value
+    return ""
+
+
+def clean_ui_section(value: Any) -> dict[str, Any]:
+    """ui 段清洗单点（ADR-713）：未知键有界保留、毒化键丢弃。
+
+    ui 段由 RuntimeConfig 与 RinUI AppUIConfigManager 双写，
+    未知键（含 RinUI 主题键与 reader_font_path）须前向兼容
+    保留，但此前原样驻留：十万字字符串/五千键/深嵌套随每次
+    保存写回。未知键走 clean_bounded_json_value 全有全无
+    清洗（超界整键丢弃不截断），键数封顶 256；reader_font_path
+    是已知路径身份，仍走 clean_local_path（ADR-712）。
+    """
+    if not isinstance(value, dict):
+        return {}
+    result: dict[str, Any] = {}
+    for key, item in value.items():
+        if len(result) >= 256:
+            break
+        if not isinstance(key, str) or not key or len(key) > 128:
+            continue
+        if key == "reader_font_path":
+            if clean_local_path(item):
+                result[key] = item
+            continue
+        cleaned = clean_bounded_json_value(item)
+        if cleaned is not None:
+            result[key] = cleaned
+    return result
 
 
 @dataclass
@@ -49,11 +134,17 @@ class WenlaiConfig:
             self.username = ""
         if not isinstance(self.display_name, str):
             self.display_name = ""
-        self.base_url = self.base_url.rstrip("/")
-        if self.length < 0:
-            self.length = 0
-        if self.difficulty_level < 0:
-            self.difficulty_level = 0
+        self.base_url = _bounded_str(self.base_url, _MAX_URL_CHARS).rstrip("/")
+        if not self.base_url:
+            self.base_url = "https://qingfawen.fcxxz.com"
+        self.category = _bounded_str(self.category, _MAX_LABEL_CHARS)
+        self.username = _bounded_str(self.username, _MAX_LABEL_CHARS)
+        self.display_name = _bounded_str(self.display_name, _MAX_LABEL_CHARS)
+        if not isinstance(self.strict_length, bool):
+            self.strict_length = False
+        self.length = _capped_int(self.length, 0, 1_000_000, 0)
+        self.difficulty_level = _capped_int(self.difficulty_level, 0, 1000, 0)
+        self.user_id = _capped_int(self.user_id, -(10**15), 10**15, 0)
         if self.segment_mode not in {"manual", "auto"}:
             self.segment_mode = "manual"
 
@@ -91,10 +182,18 @@ class AiConfig:
     max_chars: int = 300
 
     def __post_init__(self) -> None:
-        if self.provider not in self.PROVIDER_DEFAULTS:
+        # ADR-708：枚举先认 str，容器直构不再 unhashable 崩；
+        # base_url/model 非 str 回空串后由 provider 缺省填充。
+        if not isinstance(self.provider, str) or (
+            self.provider not in self.PROVIDER_DEFAULTS
+        ):
             self.provider = "deepseek"
-        if self.api_format not in self.API_FORMATS:
+        if not isinstance(self.api_format, str) or (
+            self.api_format not in self.API_FORMATS
+        ):
             self.api_format = "openai_chat"
+        self.base_url = _bounded_str(self.base_url, _MAX_URL_CHARS)
+        self.model = _bounded_str(self.model, _MAX_LABEL_CHARS)
         self._resolve_defaults()
 
     def _resolve_defaults(self) -> None:
@@ -104,10 +203,9 @@ class AiConfig:
                 self.base_url = defaults[0]
             if not self.model:
                 self.model = defaults[1]
-        if self.timeout < 5:
-            self.timeout = 5.0
-        if self.max_chars < 50:
-            self.max_chars = 50
+        self.timeout = finite_float(self.timeout, 30.0)
+        self.timeout = min(max(self.timeout, 5.0), 600.0)
+        self.max_chars = _capped_int(self.max_chars, 50, 100_000, 300)
 
 
 def _default_scripts_enabled() -> bool:
@@ -136,22 +234,33 @@ class OttConfig:
     route_probe_ttl_seconds: int = 300
 
     def __post_init__(self) -> None:
+        self.cache_ttl_seconds = finite_int(self.cache_ttl_seconds, 3600)
         if self.cache_ttl_seconds < 0:
             self.cache_ttl_seconds = 3600
+        self.cache_ttl_seconds = min(self.cache_ttl_seconds, _MAX_TTL_SECONDS)
+        self.max_content_bytes = finite_int(self.max_content_bytes, 1_048_576)
         if self.max_content_bytes < 0:
             self.max_content_bytes = 1_048_576
+        # 上限本身被毒化成 10**30 时内容封顶形同虚设，封到 64MiB。
+        self.max_content_bytes = min(self.max_content_bytes, 64 * 1024 * 1024)
         if not isinstance(self.scripts_enabled, bool):
             self.scripts_enabled = _default_scripts_enabled()
         self.route_mirrors = [
-            str(m)
+            m
             for m in self.route_mirrors
-            if isinstance(m, str) and m and m.startswith(("http://", "https://"))
-        ]
+            if isinstance(m, str)
+            and m
+            and len(m) <= _MAX_URL_CHARS
+            and m.startswith(("http://", "https://"))
+        ][:100]
         if (
             not isinstance(self.route_probe_ttl_seconds, int)
             or self.route_probe_ttl_seconds < 1
         ):
             self.route_probe_ttl_seconds = 300
+        self.route_probe_ttl_seconds = min(
+            self.route_probe_ttl_seconds, _MAX_TTL_SECONDS
+        )
 
 
 @dataclass
@@ -178,15 +287,21 @@ class UpdateConfig:
             self.auto_check = True
         if (
             not isinstance(self.check_interval_hours, int)
+            or isinstance(self.check_interval_hours, bool)
             or self.check_interval_hours <= 0
         ):
             self.check_interval_hours = 24
+        self.check_interval_hours = min(self.check_interval_hours, 24 * 366)
         if not isinstance(self.channel, str) or self.channel not in {"stable", "beta"}:
             self.channel = "stable"
         if not isinstance(self.mirrors, list):
             self.mirrors = []
         else:
-            self.mirrors = [m for m in self.mirrors if isinstance(m, str) and m]
+            self.mirrors = [
+                m
+                for m in self.mirrors
+                if isinstance(m, str) and m and len(m) <= _MAX_URL_CHARS
+            ][:100]
 
 
 @dataclass
@@ -200,32 +315,58 @@ class SourceRepoEntry:
     refresh_ttl_seconds: int = 86400
     etag: str = ""
     added_at: str = ""
+    # D2 订阅 tag 钉扎（ADR-416）：钉扎的 git ref（tag / 分支 / commit
+    # SHA，单段）。空串 = 不钉扎，跟随订阅 URL 自带的 ref。仅
+    # raw.githubusercontent.com 形态的 URL 可钉扎（见 ott_sdk.pinning）。
+    pinned_ref: str = ""
     # TUF-lite（ADR-011 Phase 3.6）防回滚链参照：最近一次已接受 manifest 的
     # sha256（canonical JSON）。空串 = 未建立链（首次拉取/旧配置升级）。
     last_snapshot_hash: str = ""
+    # ADR-464：订阅时从注册表 hub 携带的 IPFS 目录 CID（注册表声明的
+    # 该 hub 仓库树 CID）。空串 = 未声明。只用于首次 manifest 拉取（拉取
+    # 前尚无已缓存 manifest 可取 CID）；一旦拉到 manifest，即以 manifest
+    # 自身声明的 CID 为准，条目拉取不走本字段（防旧树内容串味）。
+    ipfs_cid: str = ""
 
     def __post_init__(self) -> None:
-        if not isinstance(self.url, str) or not self.url.strip():
+        if (
+            not isinstance(self.url, str)
+            or not self.url.strip()
+            or len(self.url) > _MAX_URL_CHARS
+        ):
             self.url = ""
         else:
             self.url = self.url.strip().rstrip("/")
         if not isinstance(self.enabled, bool):
             self.enabled = True
-        if self.trust_state not in {"verified", "pending", "unverified", "failed"}:
+        # 合法状态集以 ott_sdk.trust 为单一事实源（Phase 3b-part2）。
+        if not isinstance(self.trust_state, str) or (
+            self.trust_state not in TRUST_STATES
+        ):
             self.trust_state = "unverified"
-        if not isinstance(self.pinned_pubkey, str):
-            self.pinned_pubkey = ""
+        # 截断而非清空：超长公钥/快照哈希截断后校验必然失败
+        # （fail-closed），清空反而降级为未验证放行。
+        self.pinned_pubkey = _bounded_str(self.pinned_pubkey, _MAX_URL_CHARS)
         if (
             not isinstance(self.refresh_ttl_seconds, int)
+            or isinstance(self.refresh_ttl_seconds, bool)
             or self.refresh_ttl_seconds <= 0
         ):
             self.refresh_ttl_seconds = 86400
-        if not isinstance(self.etag, str):
-            self.etag = ""
-        if not isinstance(self.added_at, str):
-            self.added_at = ""
-        if not isinstance(self.last_snapshot_hash, str):
-            self.last_snapshot_hash = ""
+        self.refresh_ttl_seconds = min(self.refresh_ttl_seconds, _MAX_TTL_SECONDS)
+        self.etag = _bounded_str(self.etag, 1024)
+        self.added_at = _bounded_str(self.added_at, 128)
+        self.last_snapshot_hash = _bounded_str(self.last_snapshot_hash, 256)
+        # ADR-464：非法 CID 一律落空串 = 未声明（防御口径，与 manifest
+        # 归一化一致；注册表解析是严格口径，非法直接拒整份索引）。
+        if not isinstance(self.ipfs_cid, str) or not is_valid_ipfs_cid(self.ipfs_cid):
+            self.ipfs_cid = ""
+        # 钉扎值只做语法校验（非法 → 空串 = 不钉扎）：URL 形态是否可钉扎
+        # 由 set_source_repo_pinned_ref 在写入时判定，配置加载不丢弃。
+        if not isinstance(self.pinned_ref, str) or not is_valid_repo_ref(
+            self.pinned_ref
+        ):
+            self.pinned_ref = ""
 
 
 @dataclass
@@ -237,6 +378,9 @@ class SourceReposConfig:
     def __post_init__(self) -> None:
         if not isinstance(self.repos, list):
             self.repos = []
+        self.repos = [r for r in self.repos if isinstance(r, SourceRepoEntry)][
+            :_MAX_LIST_ITEMS
+        ]
 
     @property
     def enabled_repos(self) -> list[SourceRepoEntry]:
@@ -255,6 +399,30 @@ class SourceRefreshOverridesConfig:
     def __post_init__(self) -> None:
         if not isinstance(self.overrides, dict):
             self.overrides = {}
+            return
+        cleaned: dict[str, dict] = {}
+        for authority, ov in self.overrides.items():
+            if len(cleaned) >= _MAX_LIST_ITEMS:
+                break
+            if (
+                not isinstance(authority, str)
+                or not authority
+                or len(authority) > _MAX_URL_CHARS
+                or not isinstance(ov, dict)
+            ):
+                continue
+            mode = ov.get("mode")
+            if mode not in ("static", "interval", "on_demand"):
+                continue
+            interval = ov.get("interval_seconds", 0)
+            if not isinstance(interval, int) or isinstance(interval, bool):
+                continue
+            interval = min(max(interval, 0), _MAX_TTL_SECONDS)
+            cleaned[authority] = {
+                "mode": mode,
+                **({"interval_seconds": interval} if interval > 0 else {}),
+            }
+        self.overrides = cleaned
 
     def __eq__(self, other: object) -> bool:
         """与空 dict 可比（`cfg.source_refresh_overrides == {}` 在空覆盖时成立）。"""
@@ -273,10 +441,97 @@ class TextSessionConfig:
     full_shuffle_threshold: int = 1_000_000
 
     def __post_init__(self) -> None:
+        self.small_file_threshold = finite_int(self.small_file_threshold, 100_000)
         if self.small_file_threshold < 0:
             self.small_file_threshold = 100_000
+        self.small_file_threshold = min(self.small_file_threshold, 10**10)
+        self.full_shuffle_threshold = finite_int(self.full_shuffle_threshold, 1_000_000)
         if self.full_shuffle_threshold < 0:
             self.full_shuffle_threshold = 1_000_000
+        self.full_shuffle_threshold = min(self.full_shuffle_threshold, 10**10)
+
+
+@dataclass
+class TypingConfig:
+    """打字统计配置（ADR-145）。
+
+    - chord_mode_enabled：和弦模式开关。开启后一次提交按实际提交字符数
+      计逻辑击键，多个物理按键组成的和弦不再逐个物理键累加。
+    - penalized_speed_enabled：错一罚五开关（ADR-147）。开启后速度
+      改用有效字数（已打字数 - 错字数 × 5，最低为 0）计算，默认关，
+      因开启会改变现有速度体验、旧分数不可比。
+    """
+
+    chord_mode_enabled: bool = False
+    penalized_speed_enabled: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.chord_mode_enabled, bool):
+            self.chord_mode_enabled = False
+        if not isinstance(self.penalized_speed_enabled, bool):
+            self.penalized_speed_enabled = False
+
+
+@dataclass
+class ScoreTextConfig:
+    """可复制成绩文本配置（ADR-148，fork a732bb1）。
+
+    enabled_optional_items：成绩文本中开启的可选项键，默认全部开启；
+    非法/重复键在 __post_init__ 中清洗掉。
+    slow_chars_limit：慢字词最多显示条数，默认 10，钳制 1–10。
+    """
+
+    enabled_optional_items: list[str] = field(
+        default_factory=lambda: list(SCORE_TEXT_OPTIONAL_KEYS)
+    )
+    slow_chars_limit: int = 10
+
+    def __post_init__(self) -> None:
+        allowed = set(SCORE_TEXT_OPTIONAL_KEYS)
+        seen: set[str] = set()
+        cleaned: list[str] = []
+        if isinstance(self.enabled_optional_items, list):
+            for item in self.enabled_optional_items:
+                if isinstance(item, str) and item in allowed and item not in seen:
+                    cleaned.append(item)
+                    seen.add(item)
+        else:
+            cleaned = list(SCORE_TEXT_OPTIONAL_KEYS)
+        self.enabled_optional_items = cleaned
+        self.slow_chars_limit = clamp_finite_int(self.slow_chars_limit, 1, 10, 10)
+
+
+@dataclass
+class WeakPracticeConfig:
+    """薄弱字练习生成参数（Phase 5-part5，见 ADR-124；种子见 ADR-125）。
+
+    与 QML 参数面板范围一致：字数 1–50、每字遍数 1–20、每行字数
+    5–100；__post_init__ 钳制到范围内，越界旧配置读回时不抛错、
+    不静默回默认值，而是贴到最近边界。种子 seed：-1 表示每次随机
+    （后端 Random(None)），>= 0 表示固定种子（同一种子同字集恒得
+    同一材料）；任何负值读回时统一归一为 -1，上限钳到 int64（ADR-708；Random
+    接受任意非负整数，QML 面板只开放 0–999999 的常用范围）。
+    加权遍数 weighted_repetitions（Phase 5-part9，见 ADR-128）：
+    False 为每字等遍数（默认），True 为按错误率加权遍数；非法类型
+    读回时回 False，不抛错。
+    """
+
+    char_count: int = 10
+    repetitions_per_char: int = 5
+    line_length: int = 20
+    seed: int = -1
+    weighted_repetitions: bool = False
+
+    def __post_init__(self) -> None:
+        self.char_count = clamp_finite_int(self.char_count, 1, 50, 10)
+        self.repetitions_per_char = clamp_finite_int(
+            self.repetitions_per_char, 1, 20, 5
+        )
+        self.line_length = clamp_finite_int(self.line_length, 5, 100, 20)
+        self.seed = finite_int(self.seed, -1)
+        if self.seed < 0:
+            self.seed = -1
+        self.seed = min(self.seed, 2**63 - 1)
 
 
 @dataclass
@@ -303,6 +558,9 @@ class RuntimeConfig:
     )
     ai: AiConfig = field(default_factory=AiConfig)
     text_session: TextSessionConfig = field(default_factory=TextSessionConfig)
+    typing: TypingConfig = field(default_factory=TypingConfig)
+    score_text: ScoreTextConfig = field(default_factory=ScoreTextConfig)
+    weak_practice: WeakPracticeConfig = field(default_factory=WeakPracticeConfig)
     ui: dict[str, Any] = field(
         default_factory=dict
     )  # UI 配置（主题/外观等），RinUI 通过桥写入
@@ -312,18 +570,50 @@ class RuntimeConfig:
     # ui 字段，RuntimeConfig 保存时若本标志为 False 则沿用磁盘值，避免用
     # 启动时快照覆盖运行期主题切换等变更。
     _ui_dirty: bool = field(default=False, repr=False, compare=False)
+    # 加载时（或上次成功保存时）本实例所见的配置 dict 快照，
+    # _save_to_file 三方合并的 baseline（ADR-678）。None 表示
+    # 无基线（新建默认配置首次落盘），整份写入。
+    _baseline_data: dict | None = field(default=None, repr=False, compare=False)
+    # ADR-684：上次 _save_to_file 是否失败待重试。内存状态本身即
+    # 暂存（baseline/_ui_dirty 失败时不推进，下次保存三方合并
+    # 仍正确），缺的只是退出前 flush 的触发标志。
+    _save_pending: bool = field(default=False, repr=False, compare=False)
+    # ADR-750：磁盘配置 schema_version 高于本版（降级运行 / 双机
+    # 同步一台已升级）时记下未来版本号，本实例只读降级——不迁移、
+    # 不写回、保存拒绝，绝不把新版配置降级改写销毁新字段。
+    _future_schema_version: int | None = field(default=None, repr=False, compare=False)
+
+    @classmethod
+    def _future_schema(cls, data: Any) -> int | None:
+        """磁盘配置的未来 schema_version（ADR-750），非未来返回 None。
+
+        只认真 int（bool 是 int 子类、True==1 不算；float/str 维持
+        既有迁移/清洗口径）。未来版配置的字段语义本版不懂，
+        迁移逻辑按 v1 处理会删条目、降版本号写回——实测远程
+        text_sources 条目与 registry 段被销毁。
+        """
+        if not isinstance(data, dict):
+            return None
+        version = data.get("schema_version")
+        if type(version) is int and version > cls.SCHEMA_VERSION:
+            return version
+        return None
 
     @classmethod
     def _needs_v1_migration(cls, data: Any) -> bool:
         """是否需要对配置执行 v1→v2 迁移。
 
-        - 非 dict / 缺 schema_version / schema_version 非当前版本 → 迁移
+        - 非 dict / 缺 schema_version / schema_version 低于当前版本 → 迁移
+        - schema_version 高于当前版本（未来版，ADR-750）→ 不迁移、
+          不写回，只读降级（见 _future_schema）
         - schema_version 已是 v2 但残留 v1 特征键（base_url/api_timeout/registry）
           → 迁移（自愈：被 _save_to_file 合并未知字段污染的历史配置）
         - 干净 v2 → False（幂等：不再触发）
         """
         if not isinstance(data, dict):
             return True
+        if cls._future_schema(data) is not None:
+            return False
         if data.get("schema_version") != cls.SCHEMA_VERSION:
             return True
         return any(k in data for k in cls.V1_LEGACY_KEYS)
@@ -335,9 +625,11 @@ class RuntimeConfig:
 
         if os.path.exists(config_path):
             try:
-                with open(config_path, encoding="utf-8") as f:
-                    data = json.load(f)
-            except (json.JSONDecodeError, OSError):
+                with open_regular_file(config_path, encoding="utf-8") as f:
+                    data = bounded_json_load(f)
+            except (json.JSONDecodeError, FileTooLargeError, UnicodeDecodeError):
+                # ADR-673：先隔离损坏原件，再写默认配置，不销毁可修复数据
+                quarantine_corrupt_file(config_path)
                 log_error(f"[RuntimeConfig] 配置文件损坏，使用默认配置: {config_path}")
                 config = cls(_config_path=config_path)
                 config._ensure_builtin_default_repo()
@@ -345,7 +637,38 @@ class RuntimeConfig:
                 config._ensure_valid_text_source_default()
                 config._save_to_file()
                 return config
+            except OSError:
+                log_error(
+                    f"[RuntimeConfig] 配置文件不可读，使用默认配置: {config_path}"
+                )
+                config = cls(_config_path=config_path)
+                config._ensure_builtin_default_repo()
+                config._ensure_builtin_default_text_sources()
+                config._ensure_valid_text_source_default()
+                return config
 
+            if not isinstance(data, dict):
+                quarantine_corrupt_file(config_path)  # ADR-673 形状非法
+            future = cls._future_schema(data)
+            if future is not None:
+                # ADR-750：未来版配置只读降级——已知字段尽力加载，
+                # 不迁移、不清理、不播种写回，文件逐字不动；本会话
+                # 设置改动不落盘（_save_to_file 拒绝），升级回新版
+                # 后原配置完好。内存补内置来源保证本会话可用。
+                log_error(
+                    f"[RuntimeConfig] 配置 schema_version={future} 高于本版 "
+                    f"{cls.SCHEMA_VERSION}，只读降级不改写: {config_path}"
+                )
+                config = cls._from_dict(data)
+                config._config_path = config_path
+                config._future_schema_version = future
+                config._baseline_data = copy.deepcopy(config._to_dict())
+                if not config.source_repos.repos:
+                    config._ensure_builtin_default_repo()
+                if not config.text_source_config.sources:
+                    config._ensure_builtin_default_text_sources()
+                config._ensure_valid_text_source_default()
+                return config
             if cls._needs_v1_migration(data):
                 # v1（缺 schema_version 或残留 v1 特征键）→ 幂等迁移并写回；
                 # 已是干净 v2 直接加载。
@@ -357,6 +680,18 @@ class RuntimeConfig:
 
                 config = cls._from_dict(data)
                 config._config_path = config_path  # 先绑定路径，后续 save 写入目标文件
+                # baseline 取规范化 _to_dict：未知字段不在其中，
+                # 保存时从磁盘保留，不会被误判为本实例删键（ADR-678）
+                config._baseline_data = copy.deepcopy(config._to_dict())
+                # ADR-708：清洗改掉的毒化值要写回自愈——baseline
+                # 记磁盘原值，合并才把清洗结果当本实例改动落盘，
+                # 而非当外部改动保留毒化值。
+                if "default_text_source_key" in data and not isinstance(
+                    data.get("default_text_source_key"), str
+                ):
+                    config._baseline_data["default_text_source_key"] = copy.deepcopy(
+                        data.get("default_text_source_key")
+                    )
                 seeded_text_sources = config._ensure_builtin_default_text_sources()
                 default_changed = config._ensure_valid_text_source_default()
                 if had_repos and not config.source_repos.repos:
@@ -375,6 +710,13 @@ class RuntimeConfig:
 
             config = cls._from_dict(data)
             config._config_path = config_path
+            config._baseline_data = copy.deepcopy(config._to_dict())
+            if "default_text_source_key" in data and not isinstance(
+                data.get("default_text_source_key"), str
+            ):
+                config._baseline_data["default_text_source_key"] = copy.deepcopy(
+                    data.get("default_text_source_key")
+                )
             # 占位订阅清理：每次加载都执行（不依赖 v1→v2 schema 迁移）。
             # 干净 v2 配置残留的 example.org 占位同样需要清理（2026-08-13 实测：
             # 配置被旧版 _save_to_file 合并未知字段污染后，仅凭 schema_version
@@ -395,7 +737,12 @@ class RuntimeConfig:
                 # 外层 dict 非空但所有条目均非法时，不能静默进入无来源空白页。
                 seeded_text_sources = config._ensure_builtin_default_text_sources()
             default_changed = config._ensure_valid_text_source_default()
-            if seeded_text_sources or default_changed:
+            # ADR-708：default_key 毒化被清洗时即使无其他变更也
+            # 落盘自愈，不让毒化值在文件里驻留。
+            poison_cleaned = "default_text_source_key" in data and not isinstance(
+                data.get("default_text_source_key"), str
+            )
+            if seeded_text_sources or default_changed or poison_cleaned:
                 config._save_to_file()
             return config
 
@@ -520,17 +867,24 @@ class RuntimeConfig:
             font_cfg_path = user_config_dir() / "font_config.json"
             if not font_cfg_path.exists():
                 return
-            font_cfg = json.loads(font_cfg_path.read_text(encoding="utf-8"))
+            font_cfg = bounded_json_loads(
+                read_text_limited(font_cfg_path, MAX_LOCAL_JSON_BYTES)
+            )
         except (OSError, json.JSONDecodeError):
             return
-        reader_font_path = font_cfg.get("reader_font_path")
-        if not isinstance(reader_font_path, str) or not reader_font_path:
+        # ADR-712：font_config.json 顶层非 dict（list/str/数字/bool）
+        # 此前 .get 裸崩 AttributeError 穿透 v1 迁移打崩启动；
+        # reader_font_path 走路径身份清洗（超界拒绝不截断）。
+        if not isinstance(font_cfg, dict):
+            return
+        reader_font_path = clean_local_path(font_cfg.get("reader_font_path"))
+        if not reader_font_path:
             return
         ui = data.get("ui")
         if not isinstance(ui, dict):
             ui = {}
-        if ui.get("reader_font_path"):
-            return  # ui.reader_font_path 已存在，不覆盖
+        if clean_local_path(ui.get("reader_font_path")):
+            return  # ui.reader_font_path 已有合法值，不覆盖
         ui["reader_font_path"] = reader_font_path
         data["ui"] = ui
 
@@ -538,29 +892,14 @@ class RuntimeConfig:
     def _write_migrated(config_path: str, data: dict) -> None:
         """迁移后的 v2 配置写回磁盘（文件锁 + 原子写，复用 _save_to_file 思路）。"""
         target_path = Path(config_path)
-        tmp_path = target_path.with_name(target_path.name + ".tmp")
         try:
-            target_path.parent.mkdir(parents=True, exist_ok=True)
-            with target_path.open("a+", encoding="utf-8") as f:
-                try:
-                    if fcntl is not None:
-                        fcntl.lockf(f.fileno(), fcntl.LOCK_EX)
-                except (OSError, AttributeError):
-                    pass  # 非 Unix 平台或锁不可用时降级
-                with tmp_path.open("w", encoding="utf-8") as tmp:
-                    json.dump(data, tmp, ensure_ascii=False, indent=4)
-                    tmp.write("\n")
-                    tmp.flush()
-                    os.fsync(tmp.fileno())
-                f.close()
-                os.replace(tmp_path, target_path)
+            target_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            text = json.dumps(data, ensure_ascii=False, indent=4) + "\n"
+            with _config_lock(target_path) as resolved:
+                staged = stage_bytes(resolved, text.encode("utf-8"), mode=0o600)
+                commit_staged(staged, resolved, mode=0o600)
         except Exception as e:
             log_error(f"[RuntimeConfig] 迁移后写回配置失败：{e}")
-            try:
-                if tmp_path.exists():
-                    tmp_path.unlink()
-            except OSError:
-                pass
 
     def _ensure_builtin_default_repo(self) -> None:
         if self.source_repos.repos:
@@ -651,12 +990,40 @@ class RuntimeConfig:
             cls._ensure_config_sections(target)
             return str(target)
 
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with target.open("w", encoding="utf-8") as f:
-            json.dump(
-                cls._fresh_with_builtin()._to_dict(), f, ensure_ascii=False, indent=4
+        # ADR-749：配置根不可写（只读文件系统/磁盘满/权限）时
+        # 首次启动不得裸崩——降级为内存默认配置（load_from_file
+        # 对缺失文件本就走默认），保存走既有 _save_pending 重试，
+        # 环境恢复后下次保存自然落盘。
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            atomic_write_text(
+                target,
+                json.dumps(
+                    cls._fresh_with_builtin()._to_dict(),
+                    ensure_ascii=False,
+                    indent=4,
+                ),
+                mode=0o600,
+            )
+        except OSError as exc:
+            log_error(
+                f"[RuntimeConfig] 用户配置不可写，使用内存默认配置: {target} ({exc})"
             )
         return str(target)
+
+    @staticmethod
+    def _replace_config_text(target: Path, text: str) -> None:
+        """持锁原子替换配置文本（ADR-656）。
+
+        此前两处先 ``open("w")`` 截断目标再加锁——锁形同虚设，
+        并发读者看到空文件、写一半崩溃配置即丢（下次启动按
+        损坏处理、回退默认）。改为旁路锁文件持锁（ADR-678）
+        → staged 唯一临时文件写好 fsync → commit 原子 replace，
+        锁一直持有到 replace 落盘。
+        """
+        with _config_lock(target) as resolved:
+            staged = stage_bytes(resolved, text.encode("utf-8"), mode=0o600)
+            commit_staged(staged, resolved, mode=0o600)
 
     @classmethod
     def _ensure_config_sections(cls, target: Path) -> None:
@@ -668,22 +1035,28 @@ class RuntimeConfig:
         concurrent write conflicts.
         """
         try:
-            data = json.loads(target.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
+            data = bounded_json_loads(read_text_limited(target, MAX_LOCAL_JSON_BYTES))
+        except (json.JSONDecodeError, FileTooLargeError, UnicodeDecodeError):
+            quarantine_corrupt_file(target)  # ADR-673
             log_error(f"[RuntimeConfig] 配置文件损坏，重新生成: {target}")
             data = cls._fresh_with_builtin()._to_dict()
             try:
-                with target.open("w", encoding="utf-8") as f:
-                    try:
-                        if fcntl is not None:
-                            fcntl.lockf(f.fileno(), fcntl.LOCK_EX)
-                    except (OSError, AttributeError):
-                        pass
-                    json.dump(data, f, ensure_ascii=False, indent=4)
+                cls._replace_config_text(
+                    target, json.dumps(data, ensure_ascii=False, indent=4)
+                )
             except OSError:
                 log_error(f"[RuntimeConfig] 写入配置文件失败：{target}")
             return
+        except OSError:
+            log_error(f"[RuntimeConfig] 配置文件不可读，跳过补全: {target}")
+            return
 
+        if not isinstance(data, dict):
+            quarantine_corrupt_file(target)  # ADR-673 形状非法
+        if cls._future_schema(data) is not None:
+            # ADR-750：未来版配置不补段、不迁移，逐字不动。
+            log_error(f"[RuntimeConfig] 配置为未来 schema_version，跳过补全: {target}")
+            return
         if cls._needs_v1_migration(data):
             data = cls._migrate_legacy_v1(data if isinstance(data, dict) else {})
 
@@ -732,13 +1105,9 @@ class RuntimeConfig:
 
         if changed:
             try:
-                with target.open("w", encoding="utf-8") as f:
-                    try:
-                        if fcntl is not None:
-                            fcntl.lockf(f.fileno(), fcntl.LOCK_EX)
-                    except (OSError, AttributeError):
-                        pass
-                    json.dump(data, f, ensure_ascii=False, indent=4)
+                cls._replace_config_text(
+                    target, json.dumps(data, ensure_ascii=False, indent=4)
+                )
             except OSError:
                 log_error(f"[RuntimeConfig] 合并配置字段失败：{target}")
 
@@ -751,18 +1120,30 @@ class RuntimeConfig:
         default_key = ""
 
         for key, source_data in sources_data.items():
-            if not isinstance(source_data, dict):
+            if len(sources) >= _MAX_LIST_ITEMS:
+                break
+            if (
+                not isinstance(key, str)
+                or not key
+                or len(key) > _MAX_LABEL_CHARS
+                or not isinstance(source_data, dict)
+            ):
                 continue
+            label = source_data.get("label", key)
             sources[key] = TextSourceEntry.from_dict(
                 key=key,
-                label=source_data.get("label", key),
+                label=label if isinstance(label, str) and label else key,
                 data=source_data,
             )
             if not default_key:
                 default_key = key
 
+        raw_default_key = data.get("default_text_source_key", default_key)
         text_source_config = TextSourceConfig(
-            default_key=data.get("default_text_source_key", default_key),
+            default_key=raw_default_key
+            if isinstance(raw_default_key, str)
+            and len(raw_default_key) <= _MAX_LABEL_CHARS
+            else default_key,
             sources=sources,
         )
         wenlai_data = data.get("wenlai", {})
@@ -778,7 +1159,7 @@ class RuntimeConfig:
             difficulty_level=cls._safe_int(wenlai_data.get("difficulty_level"), 0),
             category=cls._safe_str(wenlai_data.get("category"), ""),
             segment_mode=cls._safe_str(wenlai_data.get("segment_mode"), "manual"),
-            strict_length=bool(wenlai_data.get("strict_length", False)),
+            strict_length=cls._safe_bool(wenlai_data.get("strict_length"), False),
             username=cls._safe_str(wenlai_data.get("username"), ""),
             display_name=cls._safe_str(wenlai_data.get("display_name"), ""),
             user_id=cls._safe_int(wenlai_data.get("user_id"), 0),
@@ -855,6 +1236,43 @@ class RuntimeConfig:
             ),
         )
 
+        typing_data = data.get("typing", {})
+        if not isinstance(typing_data, dict):
+            typing_data = {}
+        typing_cfg = TypingConfig(
+            chord_mode_enabled=cls._safe_bool(
+                typing_data.get("chord_mode_enabled"), False
+            ),
+            penalized_speed_enabled=cls._safe_bool(
+                typing_data.get("penalized_speed_enabled"), False
+            ),
+        )
+
+        score_text_data = data.get("score_text", {})
+        if not isinstance(score_text_data, dict):
+            score_text_data = {}
+        score_text = ScoreTextConfig(
+            enabled_optional_items=score_text_data.get(
+                "enabled_optional_items", list(SCORE_TEXT_OPTIONAL_KEYS)
+            ),
+            slow_chars_limit=cls._safe_int(score_text_data.get("slow_chars_limit"), 10),
+        )
+
+        wp_data = data.get("weak_practice", {})
+        if not isinstance(wp_data, dict):
+            wp_data = {}
+        weak_practice = WeakPracticeConfig(
+            char_count=cls._safe_int(wp_data.get("char_count"), 10),
+            repetitions_per_char=cls._safe_int(wp_data.get("repetitions_per_char"), 5),
+            line_length=cls._safe_int(wp_data.get("line_length"), 20),
+            seed=cls._safe_int(wp_data.get("seed"), -1),
+            weighted_repetitions=(
+                wp_data.get("weighted_repetitions")
+                if isinstance(wp_data.get("weighted_repetitions"), bool)
+                else False
+            ),
+        )
+
         ai_data = data.get("ai", {})
         if not isinstance(ai_data, dict):
             ai_data = {}
@@ -867,19 +1285,21 @@ class RuntimeConfig:
             max_chars=cls._safe_int(ai_data.get("max_chars"), 300),
         )
 
-        ui_data = data.get("ui", {})
-        if not isinstance(ui_data, dict):
-            ui_data = {}
+        # ADR-712/713：ui 未知键有界保留（前向兼容），毒化键
+        # 丢弃自愈，合法值逐字不变（clean_ui_section 单点）。
+        ui_data = clean_ui_section(data.get("ui", {}))
 
         raw_blocked = data.get("blocked_content_hashes")
         blocked_content_hashes = (
-            [h for h in raw_blocked if isinstance(h, str) and h]
+            [h for h in raw_blocked if isinstance(h, str) and h and len(h) <= 256][
+                :10_000
+            ]
             if isinstance(raw_blocked, list)
             else []
         )
         return cls(
-            typing_history_max_records=cls._safe_int(
-                data.get("typing_history_max_records"), 2000
+            typing_history_max_records=clamp_finite_int(
+                data.get("typing_history_max_records"), 100, 100_000, 2000
             ),
             blocked_content_hashes=blocked_content_hashes,
             text_source_config=text_source_config,
@@ -890,6 +1310,9 @@ class RuntimeConfig:
             source_refresh_overrides=source_refresh_overrides,
             ai=ai,
             text_session=text_session,
+            typing=typing_cfg,
+            score_text=score_text,
+            weak_practice=weak_practice,
             ui=ui_data,
         )
 
@@ -916,9 +1339,11 @@ class RuntimeConfig:
                     ),
                     etag=cls._safe_str(item.get("etag"), ""),
                     added_at=cls._safe_str(item.get("added_at"), ""),
+                    pinned_ref=cls._safe_str(item.get("pinned_ref"), ""),
                     last_snapshot_hash=cls._safe_str(
                         item.get("last_snapshot_hash"), ""
                     ),
+                    ipfs_cid=cls._safe_str(item.get("ipfs_cid"), ""),
                 )
             )
         return SourceReposConfig(repos=repos)
@@ -934,12 +1359,9 @@ class RuntimeConfig:
 
     @staticmethod
     def _safe_int(value, default: int = 0) -> int:
-        if value is None or value == "":
-            return default
-        try:
-            return int(value)
-        except (TypeError, ValueError):
-            return default
+        # ADR-660：非有限数（NaN/Infinity/1e999）回 default，
+        # int(inf) 的 OverflowError 不再崩启动。
+        return finite_int(value, default)
 
     @staticmethod
     def _safe_str(value, default: str = "", *, allow_empty: bool = True) -> str:
@@ -960,6 +1382,9 @@ class RuntimeConfig:
             if v in ("false", "0", "no", ""):
                 return False
             return default
+        if isinstance(value, float) and not math.isfinite(value):
+            # ADR-660：NaN != 0 恒真会把损坏值读成 True，非有限回 default。
+            return default
         if isinstance(value, (int, float)):
             return value != 0
         return default
@@ -971,12 +1396,8 @@ class RuntimeConfig:
         直接 int() 会截断浮点（如 30.5 → 30），本方法保留精度；
         非数字类型/非法字符串回退 default。
         """
-        if value is None or value == "":
-            return default
-        try:
-            return float(value)
-        except (TypeError, ValueError):
-            return default
+        # ADR-660：NaN/Infinity/超大 int 回 default，不毒化 timeout 等字段。
+        return finite_float(value, default)
 
     @property
     def default_text_source_key(self) -> str:
@@ -1068,13 +1489,23 @@ class RuntimeConfig:
         self._save_to_file()
         return True
 
-    def add_source_repo(self, url: str, *, added_at: str = "") -> SourceRepoEntry:
-        """添加一条源仓库订阅并持久化。"""
+    def add_source_repo(
+        self, url: str, *, added_at: str = "", ipfs_cid: str = ""
+    ) -> SourceRepoEntry:
+        """添加一条源仓库订阅并持久化。
+
+        ADR-464：``ipfs_cid`` 为订阅时从注册表 hub 携带的目录 CID（发现页
+        适配器从注册表缓存查得）；非法值由 ``SourceRepoEntry`` 校验落空串。
+        去重路径：同 url 已存在时改为启用，且传入合法 CID 与已存不同时
+        更新已存 CID（发现页重订阅即刷新 CID）。
+        """
         url = url.strip().rstrip("/") if url else ""
         # 去重：同 url 不重复添加，改为启用
         for repo in self.source_repos.repos:
             if repo.url == url:
                 repo.enabled = True
+                if ipfs_cid and is_valid_ipfs_cid(ipfs_cid):
+                    repo.ipfs_cid = ipfs_cid
                 self._save_to_file()
                 return repo
         from datetime import datetime, timezone
@@ -1084,10 +1515,34 @@ class RuntimeConfig:
             enabled=True,
             trust_state="unverified",
             added_at=added_at or datetime.now(timezone.utc).isoformat(),
+            ipfs_cid=ipfs_cid,
         )
         self.source_repos.repos.append(entry)
         self._save_to_file()
         return entry
+
+    def set_source_repo_ipfs_cid(self, url: str, cid: str) -> bool:
+        """设置/清除一条订阅携带的注册表 IPFS CID 并持久化（ADR-464）。
+
+        - ``cid`` 为空串 → 清除已存 CID；
+        - ``cid`` 非法（见 ``ott_sdk.normalize.is_valid_ipfs_cid``）→ 拒绝，
+          不写盘，返回 False；
+        - 订阅不存在 → 拒绝，返回 False；
+        - 与已存相同 → 不写盘，返回 True。
+        调用方：注册表索引刷新后，订阅的 hub 声明了更新的 CID 时同步。
+        """
+        url = url.strip().rstrip("/") if url else ""
+        cid = cid.strip() if isinstance(cid, str) else ""
+        if cid and not is_valid_ipfs_cid(cid):
+            return False
+        for repo in self.source_repos.repos:
+            if repo.url == url:
+                if repo.ipfs_cid == cid:
+                    return True
+                repo.ipfs_cid = cid
+                self._save_to_file()
+                return True
+        return False
 
     def remove_source_repo(self, url: str) -> bool:
         """移除一条源仓库订阅并持久化。"""
@@ -1107,6 +1562,34 @@ class RuntimeConfig:
                 repo.enabled = enabled
                 self._save_to_file()
                 return
+
+    def set_source_repo_pinned_ref(self, url: str, ref: str) -> bool:
+        """设置/清除一条订阅的 tag 钉扎并持久化（D2，ADR-416）。
+
+        - ref 为空串 → 清除钉扎（恢复跟随订阅 URL 自带的 ref）；
+        - ref 非法（见 ott_sdk.pinning.is_valid_repo_ref）→ 拒绝，不写盘；
+        - URL 不是 raw.githubusercontent.com 形态（钉扎不可改写其 ref
+          段，见 ott_sdk.pinning.pinned_manifest_url）→ 拒绝，不写盘；
+        - 订阅不存在 → 拒绝。
+        成功返回 True。钉扎变更即换拉取地址：旧 etag 属于旧地址的
+        响应，清除以防对新地址误发条件请求；钉扎后的快照链按钉扎
+        地址独立计算（见 RepoManifestCache），不碰 last_snapshot_hash。
+        """
+        url = url.strip().rstrip("/") if url else ""
+        ref = ref.strip() if isinstance(ref, str) else ""
+        if ref and not is_valid_repo_ref(ref):
+            return False
+        for repo in self.source_repos.repos:
+            if repo.url == url:
+                if ref and pinned_manifest_url(url, ref) is None:
+                    return False
+                if repo.pinned_ref == ref:
+                    return True
+                repo.pinned_ref = ref
+                repo.etag = ""
+                self._save_to_file()
+                return True
+        return False
 
     def set_source_refresh_override(
         self, authority: str, mode: str, interval_seconds: int = 0
@@ -1153,14 +1636,20 @@ class RuntimeConfig:
     def confirm_source_repo_trust(self, url: str) -> None:
         """用户显式确认信任订阅（TOFU pending → verified）。
 
-        保留已固定的公钥；无固定公钥的订阅不改变状态（confirm 仅针对
-        pending 且有 pinned_pubkey 的条目生效）。
+        转移决策委托 ott_sdk.trust（Phase 3b-part2）；本方法只剩
+        持久化与日志薄壳。保留已固定的公钥；无固定公钥的订阅不
+        改变状态（confirm 仅针对 pending 且有 pinned_pubkey 的
+        条目生效）。
         """
         url = url.strip().rstrip("/") if url else ""
         for repo in self.source_repos.repos:
             if repo.url == url:
-                if repo.trust_state == "pending" and repo.pinned_pubkey:
-                    repo.trust_state = "verified"
+                decision = decide_user_confirm(
+                    current_state=repo.trust_state,
+                    pinned_pubkey=repo.pinned_pubkey,
+                )
+                if decision.changed:
+                    repo.trust_state = decision.next_state
                     self._save_to_file()
                     log_info(f"[RuntimeConfig] 用户确认信任订阅: {url}")
                 return
@@ -1168,15 +1657,20 @@ class RuntimeConfig:
     def reject_source_repo_trust(self, url: str) -> None:
         """用户显式拒绝信任订阅（pending → unverified，清空固定公钥）。
 
-        不删除订阅：清空 pinned_pubkey 后，下次刷新会重新评估并再次
-        进入 pending，等待用户重新决策。
+        转移决策委托 ott_sdk.trust（Phase 3b-part2）；本方法只剩
+        持久化与日志薄壳。不删除订阅：清空 pinned_pubkey 后，下次
+        刷新会重新评估并再次进入 pending，等待用户重新决策。
         """
         url = url.strip().rstrip("/") if url else ""
         for repo in self.source_repos.repos:
             if repo.url == url:
-                if repo.trust_state == "pending":
-                    repo.trust_state = "unverified"
-                    repo.pinned_pubkey = ""
+                decision = decide_user_reject(
+                    current_state=repo.trust_state,
+                    pinned_pubkey=repo.pinned_pubkey,
+                )
+                if decision.changed:
+                    repo.trust_state = decision.next_state
+                    repo.pinned_pubkey = decision.next_pinned_pubkey
                     self._save_to_file()
                     log_info(f"[RuntimeConfig] 用户拒绝信任订阅: {url}")
                 return
@@ -1202,83 +1696,117 @@ class RuntimeConfig:
                 self._save_to_file()
                 return
 
-    def _save_to_file(self) -> None:
+    def _save_to_file(self) -> bool:
         """将当前配置持久化到 config.json。
 
-        - 以 _to_dict() 为基写入，确保所有已知字段一致
-        - 合并已存在文件中 _to_dict() 不识别的未知字段（前向兼容）
-        - 使用文件锁（fcntl.lockf）保护"读-合并-写"临界区
-        - 原子写：先写同目录临时文件（flush + fsync），再 os.replace
-          原子替换，崩溃/序列化异常不会损坏原 config.json
-        - ui 字段冲突处理：见 _ui_dirty 注释
+        - 有 baseline（加载 / 上次保存快照）时三方合并：只写
+          本实例改过的键，他方（另一进程 / RinUI 直写）期间
+          的修改保留（ADR-678，ui 旧特例并入通用口径，
+          _ui_dirty 仍强制以本实例 ui 为准）；无 baseline 时
+          整份写入并合并未知字段（前向兼容）
+        - 旁路锁文件持锁至 replace 落盘（ADR-678），临界区内
+          读现有文件再合并
+        - 原子写：staged 唯一临时文件 + commit replace，崩溃 /
+          序列化异常不会损坏原 config.json
         """
         target_path = (
             Path(self._config_path) if self._config_path else user_config_path()
         )
-        tmp_path = target_path.with_name(target_path.name + ".tmp")
+        if self._future_schema_version is not None:
+            # ADR-750：未来版配置只读——本会话改动不落盘，记待落盘
+            # 使文件被换回本版 schema 时 flush 能补写；守卫每次
+            # 重查，绝不降级覆盖。
+            self._save_pending = True
+            log_error(
+                "[RuntimeConfig] 配置为未来 schema_version="
+                f"{self._future_schema_version}，拒绝降级覆盖: {target_path}"
+            )
+            return False
         try:
             new_data = self._to_dict()
-
-            target_path.parent.mkdir(parents=True, exist_ok=True)
-
-            # 文件锁：防止 RinUI AppUIConfigManager 等并发写入冲突。
-            # 必须在锁内读取现有文件，否则读取和替换之间仍有 lost-update 窗口。
-            with target_path.open("a+", encoding="utf-8") as f:
-                try:
-                    if fcntl is not None:
-                        fcntl.lockf(f.fileno(), fcntl.LOCK_EX)
-                except (OSError, AttributeError):
-                    pass  # 非 Unix 平台或锁不可用时降级
-
-                f.seek(0)
-                try:
-                    existing = json.load(f)
-                    if not isinstance(existing, dict):
+            target_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            with _config_lock(target_path) as resolved:
+                existing: dict = {}
+                if resolved.exists() and resolved.stat().st_size > 0:
+                    try:
+                        with open_regular_file(resolved, encoding="utf-8") as f:
+                            loaded = bounded_json_load(f)
+                        if isinstance(loaded, dict):
+                            existing = loaded
+                        else:
+                            quarantine_corrupt_file(resolved)  # ADR-673
+                    except (
+                        json.JSONDecodeError,
+                        FileTooLargeError,
+                        UnicodeDecodeError,
+                    ):
+                        # ADR-673：运行期被外部改坏的配置先隔离再覆盖
+                        quarantine_corrupt_file(resolved)
+                    except OSError:
                         existing = {}
-                except (json.JSONDecodeError, OSError):
-                    existing = {}
 
-                # 合并已存在文件的未知字段（前向兼容）
-                for k, v in existing.items():
-                    if k not in new_data:
-                        new_data[k] = v
+                future = self._future_schema(existing)
+                if future is not None:
+                    # ADR-750：运行期磁盘配置被换成未来版（双机同步
+                    # 另一台已升级）——同样拒绝覆盖并转只读。
+                    self._future_schema_version = future
+                    self._save_pending = True
+                    log_error(
+                        "[RuntimeConfig] 磁盘配置已是未来 schema_version="
+                        f"{future}，拒绝降级覆盖: {target_path}"
+                    )
+                    return False
 
-                # ui 字段冲突修复：本实例未通过 update_ui_config 修改过 ui
-                # （_ui_dirty=False）时，沿用磁盘上现有 ui 值，避免用启动时
-                # 快照覆盖 AppUIConfigManager 运行期直写的主题切换等变更；
-                # 磁盘无 ui 键时回退 self.ui。_ui_dirty=True 时用 self.ui
-                # 并重置标志（本次保存已消费该修改）。
-                if not self._ui_dirty:
-                    if "ui" in existing:
-                        new_data["ui"] = existing["ui"]
+                if self._baseline_data is None:
+                    merged = dict(new_data)
+                    for k, v in existing.items():
+                        if k not in merged:
+                            merged[k] = v
+                    if not self._ui_dirty and "ui" in existing:
+                        merged["ui"] = existing["ui"]
                 else:
-                    self._ui_dirty = False
+                    merged = _merge_changed(existing, self._baseline_data, new_data)
+                    assert isinstance(merged, dict)
+                    if self._ui_dirty:
+                        merged["ui"] = new_data["ui"]
 
-                # 原子写：临时文件 + os.replace。os.replace 必须在持锁范围内
-                # 执行（否则释放锁到 replace 之间存在 lost-update 竞态窗口），
-                # 但 Windows 不允许替换仍被打开的文件——因此先关闭 f 句柄
-                # 再 replace（with 块退出时重复 close 是幂等的）。
-                with tmp_path.open("w", encoding="utf-8") as tmp:
-                    json.dump(new_data, tmp, ensure_ascii=False, indent=4)
-                    tmp.write("\n")
-                    tmp.flush()
-                    os.fsync(tmp.fileno())
+                # ADR-713：落盘前 ui 段同口径清洗——磁盘上被
+                # 手改毒化的未知键不再经合并原样写回驻留。
+                if "ui" in merged:
+                    merged["ui"] = clean_ui_section(merged["ui"])
 
-                f.close()
-                os.replace(tmp_path, target_path)
+                text = json.dumps(merged, ensure_ascii=False, indent=4) + "\n"
+                staged = stage_bytes(resolved, text.encode("utf-8"), mode=0o600)
+                commit_staged(staged, resolved, mode=0o600)
                 self._config_path = str(target_path)
+                self._baseline_data = copy.deepcopy(new_data)
+                self._ui_dirty = False
+                self._save_pending = False
+                return True
         except Exception as e:
+            # ADR-684：记待落盘，退出前 flush_pending 重试；此前
+            # 只记日志，最后一次改动失败且无下次保存即随进程丢。
+            self._save_pending = True
             log_error(f"[RuntimeConfig] 持久化配置失败：{e}")
-            try:
-                if tmp_path.exists():
-                    tmp_path.unlink()
-            except OSError:
-                pass
+            return False
+
+    def flush_pending(self) -> bool:
+        """重试失败的配置落盘（ADR-684）；无待落盘视为已落盘。"""
+        if not self._save_pending:
+            return True
+        return self._save_to_file()
 
     def reload(self) -> None:
         path = Path(self._config_path) if self._config_path else None
         if path and path.exists():
-            data = json.loads(path.read_text(encoding="utf-8"))
+            try:
+                data = bounded_json_loads(read_text_limited(path, MAX_LOCAL_JSON_BYTES))
+            except (json.JSONDecodeError, OSError):
+                # 损坏（含深嵌套，ADR-661）时保留现值，不让刷新打崩调用方
+                log_error(f"[RuntimeConfig] 配置文件损坏，保留当前配置: {path}")
+                return
+            # ADR-750：reload 到未来版配置同样转只读，保存拒绝。
+            self._future_schema_version = self._future_schema(data)
             updated = self._from_dict(data)
             self.typing_history_max_records = updated.typing_history_max_records
             self.blocked_content_hashes = updated.blocked_content_hashes
@@ -1290,14 +1818,37 @@ class RuntimeConfig:
             self.source_refresh_overrides = updated.source_refresh_overrides
             self.ai = updated.ai
             self.text_session = updated.text_session
+            self.typing = updated.typing
+            self.weak_practice = updated.weak_practice
             self.ui = updated.ui
+            self._baseline_data = copy.deepcopy(self._to_dict())
+            # ADR-684：reload 以磁盘为准，未落盘改动随之放弃，
+            # 待落盘标志与 ui 脏标志一并清（否则 flush 会把
+            # reload 后的状态当待重试再写一遍、ui 强制覆盖他方）。
+            self._save_pending = False
+            self._ui_dirty = False
 
     def update_ui_config(self, **kwargs: Any) -> None:
         """更新 UI 配置字段并持久化。
 
         用法: runtime_config.update_ui_config(reader_font_path="/path")
         """
+        # ADR-712：写入侧同口径——reader_font_path 毒化值
+        # （非 str/超长）清为空串，不落盘驻留；空串为合法清除。
+        if "reader_font_path" in kwargs:
+            kwargs["reader_font_path"] = clean_local_path(kwargs["reader_font_path"])
+        # ADR-713：其余写入键同口径——毒化未知值不入内存/落盘。
+        kwargs = {
+            key: value
+            for key, value in kwargs.items()
+            if key == "reader_font_path" or clean_bounded_json_value(value) is not None
+        }
         self.ui.update(kwargs)
+        self.ui = clean_ui_section(self.ui) | (
+            {"reader_font_path": kwargs["reader_font_path"]}
+            if "reader_font_path" in kwargs
+            else {}
+        )
         self._ui_dirty = True
         self._save_to_file()
 
@@ -1341,11 +1892,13 @@ class RuntimeConfig:
                     "refresh_ttl_seconds": repo.refresh_ttl_seconds,
                     **({"etag": repo.etag} if repo.etag else {}),
                     **({"added_at": repo.added_at} if repo.added_at else {}),
+                    **({"pinned_ref": repo.pinned_ref} if repo.pinned_ref else {}),
                     **(
                         {"last_snapshot_hash": repo.last_snapshot_hash}
                         if repo.last_snapshot_hash
                         else {}
                     ),
+                    **({"ipfs_cid": repo.ipfs_cid} if repo.ipfs_cid else {}),
                 }
                 for repo in self.source_repos.repos
             ],
@@ -1372,6 +1925,21 @@ class RuntimeConfig:
             "text_session": {
                 "small_file_threshold": self.text_session.small_file_threshold,
                 "full_shuffle_threshold": self.text_session.full_shuffle_threshold,
+            },
+            "typing": {
+                "chord_mode_enabled": self.typing.chord_mode_enabled,
+                "penalized_speed_enabled": self.typing.penalized_speed_enabled,
+            },
+            "score_text": {
+                "enabled_optional_items": list(self.score_text.enabled_optional_items),
+                "slow_chars_limit": self.score_text.slow_chars_limit,
+            },
+            "weak_practice": {
+                "char_count": self.weak_practice.char_count,
+                "repetitions_per_char": self.weak_practice.repetitions_per_char,
+                "line_length": self.weak_practice.line_length,
+                "seed": self.weak_practice.seed,
+                "weighted_repetitions": self.weak_practice.weighted_repetitions,
             },
             "ui": self.ui,
         }
@@ -1443,5 +2011,87 @@ class RuntimeConfig:
 
     def update_typing_history_max_records(self, max_records: int) -> None:
         """更新打字历史最大保留条数并持久化。"""
-        self.typing_history_max_records = max(100, min(int(max_records), 100000))
+        self.typing_history_max_records = clamp_finite_int(
+            max_records, 100, 100000, self.typing_history_max_records
+        )
+        self._save_to_file()
+
+    def update_typing_config(
+        self,
+        *,
+        chord_mode_enabled: bool | None = None,
+        penalized_speed_enabled: bool | None = None,
+    ) -> None:
+        """更新打字统计配置并持久化到 config.json（typing 段，ADR-145/147）。"""
+        if chord_mode_enabled is not None:
+            self.typing.chord_mode_enabled = bool(chord_mode_enabled)
+        if penalized_speed_enabled is not None:
+            self.typing.penalized_speed_enabled = bool(penalized_speed_enabled)
+        self._save_to_file()
+
+    def update_score_text_config(
+        self,
+        *,
+        enabled_optional_items: list[str] | None = None,
+        slow_chars_limit: int | None = None,
+    ) -> None:
+        """更新成绩文本配置并持久化到 config.json（score_text 段，ADR-148）。"""
+        next_config = ScoreTextConfig(
+            enabled_optional_items=self.score_text.enabled_optional_items
+            if enabled_optional_items is None
+            else enabled_optional_items,
+            slow_chars_limit=self.score_text.slow_chars_limit
+            if slow_chars_limit is None
+            else slow_chars_limit,
+        )
+        self.score_text = next_config
+        self._save_to_file()
+
+    def update_weak_practice_config(
+        self,
+        *,
+        char_count: int | None = None,
+        repetitions_per_char: int | None = None,
+        line_length: int | None = None,
+        seed: int | None = None,
+        weighted_repetitions: bool | None = None,
+    ) -> None:
+        """更新薄弱字练习生成参数并持久化（Phase 5-part5，见 ADR-124；种子见 ADR-125）。
+
+        未传字段保持现值；越界值由 WeakPracticeConfig 钳制到 QML
+        面板范围；与现值相等时不写盘——QML 参数变更处理器在读回
+        与初始绑定时也会触发写调用，无变化不写可避免启动时多余写盘。
+        种子语义：None 表示不传（保持现值），-1 表示每次随机，
+        >= 0 表示固定种子；负值经 WeakPracticeConfig 归一为 -1。
+        加权语义与种子同款：None 保持现值，True / False 写回对应值。
+        """
+        current = self.weak_practice
+        updated = WeakPracticeConfig(
+            char_count=(
+                self._safe_int(char_count, current.char_count)
+                if char_count is not None
+                else current.char_count
+            ),
+            repetitions_per_char=(
+                self._safe_int(repetitions_per_char, current.repetitions_per_char)
+                if repetitions_per_char is not None
+                else current.repetitions_per_char
+            ),
+            line_length=(
+                self._safe_int(line_length, current.line_length)
+                if line_length is not None
+                else current.line_length
+            ),
+            seed=(
+                self._safe_int(seed, current.seed) if seed is not None else current.seed
+            ),
+            weighted_repetitions=(
+                weighted_repetitions
+                if weighted_repetitions is not None
+                else current.weighted_repetitions
+            ),
+        )
+        if updated == current:
+            return
+        self.weak_practice = updated
         self._save_to_file()

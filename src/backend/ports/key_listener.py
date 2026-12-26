@@ -2,11 +2,34 @@
 
 定义全局键盘事件的抽象接口，供集成层实现。
 主要用于 Wayland 平台下 evdev 监听退格/击键事件。
+
+实现类：
+- integration.global_key_listener.GlobalKeyListener: Wayland evdev 实现
+- integration.mac_key_listener.MacKeyListener: macOS 实现
+
+平台分工（见 ADR-019）：全局监听器只在 QML 按键路径不可靠的平台启用
+（Wayland / macOS）；Windows 与 Linux X11 上 QML Keys 可用，故工厂返回
+None 走 QML 路径——此时再挂全局钩子会使同一物理键经两条路重复计数。
+无论哪条路，最终都汇入 TypingAdapter 同一组方法（handlePressed /
+handleBackspace / recordPunctKey），计量口径天然统一。
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any, Protocol
+
+
+class KeyPressedSignal(Protocol):
+    """按键信号的结构面（ADR-644）。
+
+    实现类以 Qt ``Signal(int, str)`` 满足本协议；ports 层不引 Qt，
+    只声明承接方（Bridge）实际用到的 ``connect`` 一面。
+    """
+
+    def connect(self, slot: Callable[[int, str], None]) -> None:
+        """连接按键槽：(按键码, 设备名)。"""
+        ...
 
 
 class KeyListener(Protocol):
@@ -14,7 +37,11 @@ class KeyListener(Protocol):
 
     实现类：
     - integration.global_key_listener.GlobalKeyListener: Wayland evdev 实现
+    - integration.mac_key_listener.MacKeyListener: macOS 实现
     """
+
+    #: 按键事件信号 (按键码, 设备名)；Bridge 经此承接两实现（工厂二选一）。
+    keyPressed: KeyPressedSignal
 
     def start(self) -> None:
         """启动监听。"""

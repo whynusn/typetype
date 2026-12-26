@@ -2,7 +2,8 @@
 
 复刻 main.py 的最小启动面：QApplication（offscreen）+ RinUIWindow
 （engine + ThemeManager + 导入路径）+ 上下文属性（appBridge mock /
-resourceBaseUrl / qmlDebug）。与真实 app 的差异只有：无 Bridge 实例
+resourceBaseUrl / qmlDebug / systemFixedFontFamily）。与真实 app
+的差异只有：无 Bridge 实例
 （换 mock）、无事件循环。
 """
 
@@ -63,7 +64,10 @@ class OffscreenHarness:
         else:
             self.app = QApplication.instance()
 
-        from src.backend.config.font_setup import setup_quick_controls_style
+        from src.backend.config.font_setup import (
+            setup_quick_controls_style,
+            system_fixed_font_family,
+        )
 
         setup_quick_controls_style()
 
@@ -79,6 +83,12 @@ class OffscreenHarness:
             "ThemeManager", self._rin_window.theme_manager
         )
         self.engine.rootContext().setContextProperty("qmlDebug", False)
+        # ADR-889：与 main.py 同口径注入真实系统等宽族名；漏注入时
+        # QML 回退通用名 monospace，macOS 场景刷字体别名警告
+        # （ADR-786 只修了真实 app，探针装配未跟上，CI 实测）。
+        self.engine.rootContext().setContextProperty(
+            "systemFixedFontFamily", system_fixed_font_family()
+        )
         self.engine.rootContext().setContextProperty(
             "resourceBaseUrl",
             QUrl.fromLocalFile(str(self.repo_root / "resources") + "/").toString(),
