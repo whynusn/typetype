@@ -1049,6 +1049,7 @@
 | 1030 | [TPTP 定理证明问题 .tptp 导入](./1030-tptp-import.md) | 2026-12-26 | accepted |
 | 1031 | [TLA+ 规约 .tla 导入](./1031-tla-import.md) | 2026-12-26 | accepted |
 | 1032 | [Alloy 规约 .als 导入](./1032-als-import.md) | 2026-12-26 | accepted |
+| 1033 | [Promela 规约 .pml 导入](./1033-pml-import.md) | 2026-12-27 | accepted |
 
 ---
 

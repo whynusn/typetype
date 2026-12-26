@@ -2091,6 +2091,13 @@ TLA_SUFFIXES = (".tla",)
 # 未知顶层单元/声明形不符/没有声明整份拒绝，不做模型
 # 查找、不跟 open。只认专用扩展名 .als。
 ALS_SUFFIXES = (".als",)
+# Promela 规约后缀（ADR-1033）：.pml 是 SPIN 模型检查
+# 器的 Promela 规约文件（mtype/typedef/chan/声明/
+# proctype/init/never/ltl/inline 顶层单元）。判定一律
+# name.lower().endswith；未知顶层单元/声明形不符/没有
+# 进程整份拒绝，不调 SPIN、不跟 #include。只认专用
+# 扩展名 .pml。
+PML_SUFFIXES = (".pml",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3251,6 +3258,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1032：夹内 Alloy 规约同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_als(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(PML_SUFFIXES):
+                # ADR-1033：夹内 Promela 规约同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_pml(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -58297,6 +58310,480 @@ def _expand_als(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "ALS", _als_lines(document))
 
 
+# ---- Promela 规约展开（ADR-1033） ----
+_MAX_PML_LINES = 100_000
+_MAX_PML_TEXT_CHARS = 16_000_000
+_PML_IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
+_PML_BASIC_TYPES = {"bit", "bool", "byte", "short", "int", "pid", "unsigned"}
+_PML_KEYWORDS = {
+    "active",
+    "assert",
+    "atomic",
+    "bit",
+    "bool",
+    "break",
+    "byte",
+    "chan",
+    "d_step",
+    "do",
+    "else",
+    "empty",
+    "enabled",
+    "eval",
+    "false",
+    "fi",
+    "for",
+    "full",
+    "goto",
+    "hidden",
+    "if",
+    "in",
+    "init",
+    "inline",
+    "int",
+    "len",
+    "local",
+    "ltl",
+    "mtype",
+    "nempty",
+    "never",
+    "nfull",
+    "od",
+    "of",
+    "pc_value",
+    "pid",
+    "printf",
+    "priority",
+    "proctype",
+    "provided",
+    "run",
+    "select",
+    "short",
+    "show",
+    "skip",
+    "timeout",
+    "trace",
+    "true",
+    "typedef",
+    "unless",
+    "unsigned",
+    "xr",
+    "xs",
+}
+
+
+def _pml_lines(document: Path) -> list[str]:
+    """一份 Promela 规约 → 单元行（坏回空）。
+
+    .pml 是 SPIN 模型检查器的 Promela 规约文件：mtype/
+    typedef/chan/变量声明、proctype/init/never/ltl/inline
+    单元与 #define 预处理行，/* */ 与 // 注释，printf 等
+    处有字符串字面量。抽取口径：各顶层单元逐条折成一行并
+    带中文类别标签，只渲染不调 SPIN、不展开宏、不跟
+    #include 读外部文件（出现即整份拒绝）。编码走
+    decode_local_text 单点；文件封顶 64MiB，行/字数封顶
+    同 Alloy 规约。未知顶层单元、声明形不符、括号/注释/
+    字符串不闭合、没有任何 proctype/init/never/ltl/inline
+    整份拒绝。只认专用扩展名 .pml。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_PML_LINES or len(text) > _MAX_PML_TEXT_CHARS:
+        return []
+
+    # 去注释（保留行结构与字符串）：/* */ 块注释、// 行注释。
+    # cleaned 保留字符串原文供渲染；masked 把字符串内容抹空
+    # （等长），解析与括号对账走 masked，渲染按同一偏移取
+    # cleaned 切片。
+    cleaned_chars: list[str] = []
+    masked_chars: list[str] = []
+    pos = 0
+    while pos < len(text):
+        if text.startswith("/*", pos):
+            close = text.find("*/", pos + 2)
+            if close < 0:
+                return []
+            segment = text[pos : close + 2]
+            blank = "".join("\n" if char == "\n" else " " for char in segment)
+            cleaned_chars.append(blank)
+            masked_chars.append(blank)
+            pos = close + 2
+            continue
+        if text.startswith("//", pos):
+            close = text.find("\n", pos)
+            if close < 0:
+                close = len(text)
+            blank = " " * (close - pos)
+            cleaned_chars.append(blank)
+            masked_chars.append(blank)
+            pos = close
+            continue
+        if text[pos] == '"':
+            close = pos + 1
+            while close < len(text) and text[close] not in '"\n':
+                if text[close] == "\\":
+                    close += 1
+                close += 1
+            if close >= len(text) or text[close] != '"':
+                return []
+            segment = text[pos : close + 1]
+            cleaned_chars.append(segment)
+            masked_chars.append('"' + " " * (len(segment) - 2) + '"')
+            pos = close + 1
+            continue
+        cleaned_chars.append(text[pos])
+        masked_chars.append(text[pos])
+        pos += 1
+    cleaned = "".join(cleaned_chars)
+    body = "".join(masked_chars)
+
+    # 括号对账（字符串已抹空，不干扰）。
+    pairs = {")": "(", "]": "[", "}": "{"}
+    stack: list[str] = []
+    for char in body:
+        if char in "([{":
+            stack.append(char)
+            if len(stack) > 512:
+                return []
+        elif char in ")]}":
+            if not stack or stack.pop() != pairs[char]:
+                return []
+    if stack:
+        return []
+
+    def split_top(items: str, sep: str = ",") -> list[str] | None:
+        parts: list[str] = []
+        current = ""
+        level = 0
+        for char in items:
+            if char in "([{":
+                level += 1
+            elif char in ")]}":
+                level -= 1
+            if char == sep and level == 0:
+                parts.append(current.strip())
+                current = ""
+            else:
+                current += char
+        parts.append(current.strip())
+        if any(not part for part in parts):
+            return None
+        return parts
+
+    def expr_ok(expr: str) -> bool:
+        expr = expr.strip()
+        if not expr:
+            return False
+        if re.match(r"^(\||,|:|\.|\)|\]|\}|;|->|::|=(?!=))", expr):
+            return False
+        if re.search(r"(\||,|:|\.|->|\(|\[|\{|\+|-|\*|/|=(?!=)|<|>|&&|\|\|)$", expr):
+            return False
+        return not re.search(r"\b(and|or|not|in|of|unless)$", expr)
+
+    def var_list_ok(items: str) -> bool:
+        # 变量表：名[[大小]][= 初值] 逐条对账（逗号分隔）。
+        parts = split_top(items)
+        if parts is None:
+            return False
+        for part in parts:
+            match = re.fullmatch(
+                rf"({_PML_IDENT})(\s*\[\s*\d+\s*\])?(\s*:\s*\d+)?(\s*=\s*(.+))?",
+                part,
+                re.S,
+            )
+            if not match or match.group(1) in _PML_KEYWORDS:
+                return False
+            if match.group(5) is not None and not expr_ok(match.group(5)):
+                return False
+        return True
+
+    def decl_ok(decl: str) -> bool:
+        # 一条声明：[hidden/show/local] 类型 变量表。
+        match = re.fullmatch(
+            rf"(?:(?:hidden|show|local)\s+)?({_PML_IDENT})\s+(.+)",
+            decl.strip(),
+            re.S,
+        )
+        if not match:
+            return False
+        type_name = match.group(1)
+        if (
+            type_name in _PML_KEYWORDS
+            and type_name not in _PML_BASIC_TYPES
+            and type_name not in {"chan", "mtype"}
+        ):
+            return False
+        return var_list_ok(match.group(2))
+
+    def params_ok(params: str) -> bool:
+        # proctype 参数表：声明以 ; 分隔（空表合法）。
+        if not params.strip():
+            return True
+        parts = split_top(params, ";")
+        if parts is None:
+            return False
+        for part in parts:
+            if part.startswith("chan "):
+                if not var_list_ok(part[5:]):
+                    return False
+            elif not decl_ok(part):
+                return False
+        return True
+
+    def brace_end(start: int) -> int:
+        # start 指向 {，返回配对 } 的下一位置（括号已对账，必存在）。
+        level = 0
+        probe = start
+        while probe < len(body):
+            if body[probe] == "{":
+                level += 1
+            elif body[probe] == "}":
+                level -= 1
+                if level == 0:
+                    return probe + 1
+            probe += 1
+        return len(body)
+
+    def statement_end(start: int) -> int:
+        # 从 start 找顶层 ; 的下一位置；遇顶层 { 或文末回 -1。
+        level = 0
+        probe = start
+        while probe < len(body):
+            char = body[probe]
+            if char in "([{":
+                level += 1
+            elif char in ")]}":
+                level -= 1
+            elif char == ";" and level == 0:
+                return probe + 1
+            probe += 1
+        return -1
+
+    unit_start_re = re.compile(
+        r"#|(?:active(?:\s*\[\s*\d+\s*\])?\s+)?proctype\b"
+        r"|init\b|never\b|ltl\b|inline\b|typedef\b|mtype\b|chan\b"
+        r"|(?:hidden|show|local)\b"
+        r"|(?:bit|bool|byte|short|int|pid|unsigned)\b"
+    )
+
+    units: list[tuple[str, str]] = []
+    typedef_names: set[str] = set()
+    pos = 0
+    while True:
+        while pos < len(body) and body[pos].isspace():
+            pos += 1
+        if pos >= len(body):
+            break
+        match = unit_start_re.match(body, pos)
+        if not match:
+            # typedef 定义的类型名作顶层声明类型：形如 Msg m;
+            decl_match = re.match(rf"({_PML_IDENT})\s+", body[pos:])
+            if not decl_match or decl_match.group(1) not in typedef_names:
+                return []
+            end = statement_end(pos)
+            if end < 0 or not decl_ok(body[pos : end - 1]):
+                return []
+            units.append(("声明", cleaned[pos:end].strip()))
+            pos = end
+            continue
+        head = match.group(0)
+        if head == "#":
+            line_end = body.find("\n", pos)
+            if line_end < 0:
+                line_end = len(body)
+            line = body[pos:line_end].strip()
+            decl = re.fullmatch(
+                rf"#\s*(?:define\s+({_PML_IDENT})(?:\([^)]*\))?(?:\s+.+)?"
+                rf"|undef\s+({_PML_IDENT}))",
+                line,
+            )
+            if not decl:
+                return []
+            name = decl.group(1) or decl.group(2)
+            if name in _PML_KEYWORDS:
+                return []
+            units.append(("定义", cleaned[pos:line_end].strip()))
+            pos = line_end
+            continue
+        if head.rstrip().endswith("proctype") or head in {
+            "init",
+            "never",
+            "ltl",
+            "inline",
+            "typedef",
+        }:
+            brace = body.find("{", pos)
+            if brace < 0:
+                return []
+            head_text = re.sub(r"\s+", " ", body[pos:brace]).strip()
+            close = brace_end(brace)
+            inner = body[brace + 1 : close - 1]
+            if head.rstrip().endswith("proctype"):
+                decl = re.fullmatch(
+                    rf"(?:active(?:\s*\[\s*\d+\s*\])?\s+)?proctype\s+"
+                    rf"({_PML_IDENT})\s*\((.*)\)"
+                    rf"(?:\s+priority\s+\d+)?"
+                    rf"(?:\s+provided\s+\(.+\))?",
+                    head_text,
+                    re.S,
+                )
+                if not decl or decl.group(1) in _PML_KEYWORDS:
+                    return []
+                if not params_ok(decl.group(2)) or not expr_ok(inner):
+                    return []
+                label = "进程"
+            elif head == "init":
+                decl = re.fullmatch(r"init(?:\s+priority\s+\d+)?", head_text)
+                if not decl or not expr_ok(inner):
+                    return []
+                label = "初始进程"
+            elif head == "never":
+                if head_text != "never" or not expr_ok(inner):
+                    return []
+                label = "永不"
+            elif head == "ltl":
+                decl = re.fullmatch(rf"ltl(?:\s+({_PML_IDENT}))?", head_text)
+                if not decl or decl.group(1) in _PML_KEYWORDS:
+                    return []
+                if not expr_ok(inner):
+                    return []
+                label = "时序性质"
+            elif head == "inline":
+                decl = re.fullmatch(
+                    rf"inline\s+({_PML_IDENT})\s*\(([^)]*)\)", head_text
+                )
+                if not decl or decl.group(1) in _PML_KEYWORDS:
+                    return []
+                params = decl.group(2).strip()
+                if params:
+                    names = split_top(params)
+                    if names is None or any(
+                        not re.fullmatch(_PML_IDENT, name) or name in _PML_KEYWORDS
+                        for name in names
+                    ):
+                        return []
+                if not expr_ok(inner):
+                    return []
+                label = "内联"
+            else:  # typedef
+                decl = re.fullmatch(rf"typedef\s+({_PML_IDENT})", head_text)
+                if not decl or decl.group(1) in _PML_KEYWORDS:
+                    return []
+                typedef_names.add(decl.group(1))
+                fields = [field.strip() for field in inner.split(";") if field.strip()]
+                if not fields or any(not decl_ok(field) for field in fields):
+                    return []
+                label = "类型定义"
+            end = close
+            probe = end
+            while probe < len(body) and body[probe].isspace():
+                probe += 1
+            if probe < len(body) and body[probe] == ";":
+                end = probe + 1
+            units.append((label, cleaned[pos:end].strip()))
+            pos = end
+            continue
+        if head == "mtype":
+            brace = body.find("{", pos)
+            semi = body.find(";", pos)
+            if brace >= 0 and (semi < 0 or brace < semi):
+                head_text = re.sub(r"\s+", " ", body[pos:brace]).strip()
+                decl = re.fullmatch(rf"mtype(?:\s*:\s*({_PML_IDENT}))?\s*=", head_text)
+                if not decl or decl.group(1) in _PML_KEYWORDS:
+                    return []
+                close = brace_end(brace)
+                members = split_top(body[brace + 1 : close - 1].strip())
+                if members is None or any(
+                    not re.fullmatch(_PML_IDENT, member) or member in _PML_KEYWORDS
+                    for member in members
+                ):
+                    return []
+                end = close
+                probe = end
+                while probe < len(body) and body[probe].isspace():
+                    probe += 1
+                if probe < len(body) and body[probe] == ";":
+                    end = probe + 1
+                units.append(("消息类型", cleaned[pos:end].strip()))
+                pos = end
+                continue
+            end = statement_end(pos)
+            if end < 0 or not var_list_ok(body[pos + len("mtype") : end - 1]):
+                return []
+            units.append(("声明", cleaned[pos:end].strip()))
+            pos = end
+            continue
+        if head == "chan":
+            end = statement_end(pos)
+            if end < 0:
+                return []
+            decl_text = body[pos : end - 1].strip()
+            decl = re.fullmatch(
+                rf"chan\s+({_PML_IDENT})(\s*\[\s*\d+\s*\])?"
+                rf"(?:\s*=\s*\[\s*\d+\s*\]\s+of\s*\{{(.+)\}})?",
+                decl_text,
+                re.S,
+            )
+            if not decl or decl.group(1) in _PML_KEYWORDS:
+                return []
+            if decl.group(3) is not None:
+                types = split_top(decl.group(3).strip())
+                if types is None or any(
+                    not re.fullmatch(_PML_IDENT, type_name)
+                    or (
+                        type_name in _PML_KEYWORDS
+                        and type_name not in _PML_BASIC_TYPES
+                        and type_name != "mtype"
+                    )
+                    for type_name in types
+                ):
+                    return []
+            units.append(("通道", cleaned[pos:end].strip()))
+            pos = end
+            continue
+        # 基本类型 / hidden/show/local 顶层声明，以 ; 收尾。
+        end = statement_end(pos)
+        if end < 0 or not decl_ok(body[pos : end - 1]):
+            return []
+        units.append(("声明", cleaned[pos:end].strip()))
+        pos = end
+
+    content_labels = {"进程", "初始进程", "永不", "时序性质", "内联"}
+    if not any(label in content_labels for label, _ in units):
+        return []
+    lines = ["Promela 规约"]
+    for label, unit in units:
+        joined = re.sub(r"\s+", " ", unit).strip()
+        lines.append(f"{label} {joined}")
+    if len(lines) > _MAX_PML_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_PML_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_pml(document: Path) -> list[tuple[str, str]]:
+    """展开 Promela 规约 → [(text, URL)]。
+
+    与 Alloy 规约同缓存口径（ADR-1033）：单元抽成单个纯
+    文本 .txt 进 typetype-import-pml 缓存；坏文件/没有进
+    程回 []，调用方按空包承接。只读本地文件，不调 SPIN、
+    不跟 #include。行/字数封顶同 Alloy 规约。
+    """
+    if not document.name.lower().endswith(PML_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-pml")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "PML", _pml_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -59982,6 +60469,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_als(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(PML_SUFFIXES):
+            # ADR-1033：Promela 规约抽成单个文本进文本组（占原文件
+            # 在队列中的位置）；不存在的无从展开、不按后缀照收
+            # （同 Alloy 规约）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_pml(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
