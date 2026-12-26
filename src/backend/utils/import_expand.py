@@ -1947,6 +1947,18 @@ RIF_SUFFIXES = (".rif",)
 # 未知构造整份拒绝。只认专
 # 用扩展名 .ofn。
 OFN_SUFFIXES = (".ofn",)
+# OBO 本体后缀（ADR-1020）：
+# .obo 是 OBO 格式本体
+# （format-version 头 +
+# [Term]/[Typedef]/
+# [Instance] 段，tag: 值
+# 行）。判定一律
+# name.lower().endswith；
+# 没有 format-version、没
+# 有段、段形不对、未知
+# tag 整份拒绝。只认专用
+# 扩展名 .obo。
+OBO_SUFFIXES = (".obo",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3005,6 +3017,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 开，抽出的正文占原
                 # 文件位置。
                 for member_kind, member_url in _expand_ofn(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(OBO_SUFFIXES):
+                # ADR-1020：夹内 OBO
+                # 本体同顶层口径展
+                # 开，抽出的正文占原
+                # 文件位置。
+                for member_kind, member_url in _expand_obo(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -51854,6 +51874,431 @@ def _expand_ofn(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "OWL", _ofn_lines(document))
 
 
+_MAX_OBO_LINES = 100_000
+_MAX_OBO_TEXT_CHARS = 16_000_000
+
+_OBO_HEADER_TAGS = {
+    "format-version",
+    "data-version",
+    "date",
+    "saved-by",
+    "auto-generated-by",
+    "import",
+    "subsetdef",
+    "synonymtypedef",
+    "default-namespace",
+    "namespace-id-rule",
+    "idspace",
+    "default-relationship-id-prefix",
+    "treat-xrefs-as-equivalent",
+    "treat-xrefs-as-genus-differentia",
+    "treat-xrefs-as-is_a",
+    "treat-xrefs-as-has-subclass",
+    "treat-xrefs-as-reverse-genus-differentia",
+    "remark",
+    "ontology",
+    "name",
+    "property_value",
+    "owl-axioms",
+    "unreserved",
+    "logical-definition-view-relation",
+    "expand_assertion_to",
+    "expand_expression_to",
+}
+_OBO_COMMON_TAGS = {
+    "id",
+    "is_anonymous",
+    "name",
+    "namespace",
+    "alt_id",
+    "def",
+    "comment",
+    "subset",
+    "synonym",
+    "xref",
+    "builtin",
+    "property_value",
+    "is_a",
+    "intersection_of",
+    "union_of",
+    "equivalent_to",
+    "disjoint_from",
+    "relationship",
+    "created_by",
+    "creation_date",
+    "is_obsolete",
+    "replaced_by",
+    "consider",
+}
+_OBO_TYPEDEF_TAGS = _OBO_COMMON_TAGS | {
+    "domain",
+    "range",
+    "inverse_of",
+    "transitive_over",
+    "equivalent_to_chain",
+    "disjoint_over",
+    "holds_over_chain",
+    "is_cyclic",
+    "is_reflexive",
+    "is_symmetric",
+    "is_anti_symmetric",
+    "is_transitive",
+    "is_functional",
+    "is_inverse_functional",
+    "is_metadata_tag",
+    "is_class_level",
+    "expand_assertion_to",
+    "expand_expression_to",
+}
+_OBO_INSTANCE_TAGS = _OBO_COMMON_TAGS | {"instance_of"}
+_OBO_STANZA_TAGS = {
+    "Term": _OBO_COMMON_TAGS,
+    "Typedef": _OBO_TYPEDEF_TAGS,
+    "Instance": _OBO_INSTANCE_TAGS,
+}
+_OBO_STANZA_LABELS = {"Term": "术语", "Typedef": "关系", "Instance": "实例"}
+_OBO_BOOL_WORDS = {
+    "is_obsolete": "已废弃",
+    "is_transitive": "传递关系",
+    "is_symmetric": "对称关系",
+    "is_reflexive": "自反关系",
+    "is_anti_symmetric": "反对称关系",
+    "is_cyclic": "可成环",
+    "is_functional": "函数性关系",
+    "is_inverse_functional": "逆函数性关系",
+    "is_metadata_tag": "元数据标签",
+    "is_class_level": "类级关系",
+    "builtin": "内置",
+}
+_OBO_SYNONYM_SCOPES = {
+    "EXACT": "精确",
+    "BROAD": "宽泛",
+    "NARROW": "狭窄",
+    "RELATED": "相关",
+}
+
+
+def _obo_lines(document: Path) -> list[str]:
+    """一份 OBO 本体 → 术语行（坏回空）。
+
+    .obo 是 OBO 格式本体
+    （format-version 头 +
+    [Term]/[Typedef]/
+    [Instance] 段，段内
+    id/name/def/synonym/
+    is_a/relationship 等
+    tag: 值行，行尾 ! 注释
+    载上位术语名）。抽取口
+    径：本体/导入/备注先
+    行，每段渲染术语名与编
+    号、定义、同义词、注
+    释、上位与关系行；版本
+    /日期/作者/命名空间等
+    非文本不进正文。编码走
+    decode_local_text 单点；
+    文件封顶 64MiB，行/字数
+    封顶同 OWL 本体。没有
+    format-version、没有
+    段、段缺 id 或名称与定
+    义、未知 tag/段、引号
+    不闭合整份拒绝，不跟随
+    import、不联网拉取。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+
+    class Bad(Exception):
+        pass
+
+    lines: list[str] = ["OBO 本体"]
+    state = {"total": len(lines[0]), "stanzas": 0}
+
+    def add(line: str) -> None:
+        line = " ".join(line.split())
+        if not line:
+            return
+        if len(lines) >= _MAX_OBO_LINES:
+            raise Bad
+        if state["total"] + len(line) > _MAX_OBO_TEXT_CHARS:
+            raise Bad
+        lines.append(line)
+        state["total"] += len(line)
+
+    def quoted(value: str) -> tuple[str, str]:
+        if not value.startswith('"'):
+            raise Bad
+        buf: list[str] = []
+        pos = 1
+        while pos < len(value):
+            char = value[pos]
+            if char == '"':
+                return "".join(buf), value[pos + 1 :].strip()
+            if char == chr(92) and pos + 1 < len(value):
+                nxt = value[pos + 1]
+                buf.append({"n": "\n", "t": "\t"}.get(nxt, nxt))
+                pos += 2
+                continue
+            buf.append(char)
+            pos += 1
+        raise Bad
+
+    def plain(value: str) -> tuple[str, str]:
+        # 去行尾修饰符 {..} 与 ! 注释，注释即目标名。
+        label = ""
+        if " ! " in value:
+            value, label = value.split(" ! ", 1)
+            label = label.strip()
+        while " {" in value and value.rstrip().endswith("}"):
+            value = value[: value.index(" {")].strip()
+        return value.strip(), label
+
+    def target(value: str) -> str:
+        main, label = plain(value)
+        parts = main.split()
+        if len(parts) != 1:
+            raise Bad
+        return f"{label}（{parts[0]}）" if label else parts[0]
+
+    def property_line(value: str) -> None:
+        main, _label = plain(value)
+        parts = main.split(None, 1)
+        if len(parts) != 2:
+            raise Bad
+        prop, rest = parts
+        if rest.startswith('"'):
+            shown, _tail = quoted(rest)
+        else:
+            shown = rest.split()[0]
+        add(f"属性 {prop}：{shown}")
+
+    stanza: dict | None = None
+    seen_ids: set[str] = set()
+    header_done = False
+    saw_version = False
+
+    def close_stanza() -> None:
+        if stanza is None:
+            return
+        if not stanza["id"]:
+            raise Bad
+        if not (stanza["name"] or stanza["def"] or stanza["instance_of"]):
+            raise Bad
+        if stanza["id"] in seen_ids:
+            raise Bad
+        seen_ids.add(stanza["id"])
+        label = _OBO_STANZA_LABELS[stanza["kind"]]
+        if stanza["name"]:
+            add(f"{label} {stanza['name']}（{stanza['id']}）")
+        else:
+            add(f"{label} {stanza['id']}")
+        for line in stanza["lines"]:
+            add(line)
+        state["stanzas"] += 1
+
+    try:
+        for raw in text.splitlines():
+            line = raw.strip()
+            if not line:
+                continue
+            if line.startswith("["):
+                if line not in ("[Term]", "[Typedef]", "[Instance]"):
+                    raise Bad
+                close_stanza()
+                header_done = True
+                kind = line[1:-1]
+                stanza = {
+                    "kind": kind,
+                    "id": "",
+                    "name": "",
+                    "def": False,
+                    "instance_of": False,
+                    "lines": [],
+                }
+                continue
+            if ": " not in line:
+                raise Bad
+            tag, value = line.split(": ", 1)
+            value = value.strip()
+            if not tag or not value or any(c.isspace() for c in tag):
+                raise Bad
+            if not header_done:
+                if tag not in _OBO_HEADER_TAGS:
+                    raise Bad
+                if tag == "format-version":
+                    if not plain(value)[0].startswith("1."):
+                        raise Bad
+                    saw_version = True
+                elif tag == "ontology":
+                    add(f"本体 {plain(value)[0]}")
+                elif tag == "name":
+                    add(f"名称 {plain(value)[0]}")
+                elif tag == "import":
+                    add(f"导入 {plain(value)[0]}")
+                elif tag == "remark":
+                    add(f"备注 {plain(value)[0]}")
+                elif tag == "default-namespace":
+                    add(f"默认命名空间 {plain(value)[0]}")
+                elif tag in ("subsetdef", "synonymtypedef"):
+                    parts = value.split(None, 1)
+                    if len(parts) != 2:
+                        raise Bad
+                    shown, _tail = quoted(parts[1].strip())
+                    word = "子集" if tag == "subsetdef" else "同义词类型"
+                    add(f"{word} {parts[0]}：{shown}")
+                elif tag == "property_value":
+                    property_line(value)
+                continue
+            assert stanza is not None
+            if tag not in _OBO_STANZA_TAGS[stanza["kind"]]:
+                raise Bad
+            out = stanza["lines"]
+            if tag == "id":
+                main, _label = plain(value)
+                if stanza["id"] or len(main.split()) != 1:
+                    raise Bad
+                stanza["id"] = main
+            elif tag == "name":
+                if stanza["name"]:
+                    raise Bad
+                stanza["name"] = plain(value)[0]
+                if not stanza["name"]:
+                    raise Bad
+            elif tag == "def":
+                shown, _tail = quoted(value)
+                if not shown.strip():
+                    raise Bad
+                stanza["def"] = True
+                out.append(f"定义：{shown}")
+            elif tag == "synonym":
+                shown, tail = quoted(value)
+                if not shown.strip():
+                    raise Bad
+                scope = ""
+                for word in tail.split():
+                    if word in _OBO_SYNONYM_SCOPES:
+                        scope = _OBO_SYNONYM_SCOPES[word]
+                        break
+                out.append(
+                    f"同义词（{scope}）：{shown}" if scope else f"同义词：{shown}"
+                )
+            elif tag == "comment":
+                out.append(f"注释：{plain(value)[0]}")
+            elif tag == "is_a":
+                out.append(f"是 {target(value)} 的子类")
+            elif tag == "relationship":
+                main, label = plain(value)
+                parts = main.split()
+                if len(parts) != 2:
+                    raise Bad
+                shown = f"{label}（{parts[1]}）" if label else parts[1]
+                out.append(f"{parts[0]} {shown}")
+            elif tag in ("intersection_of", "union_of"):
+                main, label = plain(value)
+                parts = main.split()
+                if len(parts) == 1:
+                    shown = f"{label}（{parts[0]}）" if label else parts[0]
+                    out.append(
+                        f"{'交集' if tag == 'intersection_of' else '并集'}：{shown}"
+                    )
+                elif len(parts) == 2:
+                    shown = f"{label}（{parts[1]}）" if label else parts[1]
+                    word = "交集" if tag == "intersection_of" else "并集"
+                    out.append(f"{word}：{parts[0]} {shown}")
+                else:
+                    raise Bad
+            elif tag == "disjoint_from":
+                out.append(f"与 {target(value)} 互不相交")
+            elif tag == "equivalent_to":
+                out.append(f"等价于 {target(value)}")
+            elif tag == "instance_of":
+                stanza["instance_of"] = True
+                out.append(f"是 {target(value)} 的实例")
+            elif tag == "domain":
+                out.append(f"定义域 {target(value)}")
+            elif tag == "range":
+                out.append(f"值域 {target(value)}")
+            elif tag == "inverse_of":
+                out.append(f"逆关系 {target(value)}")
+            elif tag == "transitive_over":
+                out.append(f"经 {target(value)} 传递")
+            elif tag == "disjoint_over":
+                out.append(f"在 {target(value)} 上互不相交")
+            elif tag in ("equivalent_to_chain", "holds_over_chain"):
+                main, _label = plain(value)
+                parts = main.split()
+                if len(parts) != 2:
+                    raise Bad
+                word = "等价链" if tag == "equivalent_to_chain" else "链上成立"
+                out.append(f"{word}：{parts[0]} ∘ {parts[1]}")
+            elif tag == "xref":
+                main, _label = plain(value)
+                parts = main.split(None, 1)
+                if len(parts) == 2 and parts[1].startswith('"'):
+                    shown, _tail = quoted(parts[1])
+                    out.append(f"交叉引用：{parts[0]} {shown}")
+                elif len(parts) == 1:
+                    out.append(f"交叉引用：{parts[0]}")
+                else:
+                    raise Bad
+            elif tag == "subset":
+                main, _label = plain(value)
+                if len(main.split()) != 1:
+                    raise Bad
+                out.append(f"子集：{main}")
+            elif tag == "replaced_by":
+                out.append(f"替代为 {target(value)}")
+            elif tag == "consider":
+                out.append(f"考虑 {target(value)}")
+            elif tag == "property_value":
+                before = len(lines)
+                property_line(value)
+                out.extend(lines[before:])
+                del lines[before:]
+            elif tag in _OBO_BOOL_WORDS:
+                main, _label = plain(value)
+                if main not in ("true", "false"):
+                    raise Bad
+                if main == "true":
+                    out.append(_OBO_BOOL_WORDS[tag])
+            elif tag in ("is_anonymous", "is_cyclic"):
+                if plain(value)[0] not in ("true", "false"):
+                    raise Bad
+            # namespace/alt_id/created_by/creation_date 等
+            # 分类与编辑元数据不进正文。
+        close_stanza()
+    except Bad:
+        return []
+    if not saw_version or not state["stanzas"] or len(lines) < 2:
+        return []
+    return lines
+
+
+def _expand_obo(document: Path) -> list[tuple[str, str]]:
+    """展开 OBO 本体 → [(text, URL)]。
+
+    与 OWL 本体同缓存口径
+    （ADR-1020）：术语与关
+    系抽成单个纯文本 .txt
+    进 typetype-import-obo
+    缓存；坏文件/没有术语
+    段回 []，调用方按空包
+    承接。只读本地文件。行/
+    字数封顶同 OWL 本体。
+    """
+    if not document.name.lower().endswith(OBO_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-obo")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "OBO", _obo_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -53387,6 +53832,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_ofn(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(OBO_SUFFIXES):
+            # ADR-1020：OBO 本体
+            # 抽成单个文本进文本组
+            # （占原文件在队列中的
+            # 位置）；不存在的无从
+            # 展开、不按后缀照收
+            # （同 OWL 本体）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_obo(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
