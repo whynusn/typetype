@@ -2004,6 +2004,16 @@ OWX_SUFFIXES = (".owx",)
 # 份拒绝，不执行规则。
 # 只认专用扩展名 .clp。
 CLP_SUFFIXES = (".clp",)
+# Drools 规则后缀（ADR-1025）：
+# .drl 是 Drools 规则引擎
+# 规则文件（package/
+# import/declare/rule
+# 等顶层构造）。判定一律
+# name.lower().endswith；
+# 未知构造/缺 when/then
+# /重名整份拒绝，不执行。
+# 只认专用扩展名 .drl。
+DRL_SUFFIXES = (".drl",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3102,6 +3112,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 开，抽出的正文占原
                 # 文件位置。
                 for member_kind, member_url in _expand_clp(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(DRL_SUFFIXES):
+                # ADR-1025：夹内 Drools
+                # 规则同顶层口径展
+                # 开，抽出的正文占原
+                # 文件位置。
+                for member_kind, member_url in _expand_drl(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -54946,6 +54964,639 @@ def _expand_clp(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "CLP", _clp_lines(document))
 
 
+# ---- Drools 规则展开（ADR-1025） ----
+_MAX_DRL_LINES = 100_000
+_MAX_DRL_TEXT_CHARS = 16_000_000
+_MAX_DRL_TOKENS = 2_000_000
+_MAX_DRL_DEPTH = 64
+_DRL_RULE_ATTRIBUTES = {
+    "salience",
+    "no-loop",
+    "lock-on-active",
+    "agenda-group",
+    "activation-group",
+    "ruleflow-group",
+    "auto-focus",
+    "dialect",
+    "enabled",
+    "date-effective",
+    "date-expires",
+    "timer",
+    "duration",
+    "calendars",
+    "bind",
+}
+_DRL_ATTRIBUTE_LABELS = {
+    "salience": "优先级",
+    "no-loop": "防循环",
+    "lock-on-active": "激活锁定",
+    "agenda-group": "议程组",
+    "activation-group": "激活组",
+    "ruleflow-group": "规则流组",
+    "auto-focus": "自动聚焦",
+    "dialect": "方言",
+    "enabled": "启用",
+    "date-effective": "生效日期",
+    "date-expires": "失效日期",
+    "timer": "定时",
+    "duration": "持续",
+    "calendars": "日历",
+    "bind": "绑定",
+}
+
+
+def _drl_lines(document: Path) -> list[str]:
+    """一份 Drools 规则 → 构造行（坏回空）。
+
+    .drl 是 Drools 规则引擎
+    的规则文件：package/
+    import/global/declare/
+    function/query/rule 顶
+    层构造，// 与 /* */ 注
+    释、字符串、$变量。抽
+    取口径：包/导入/全局变
+    量/声明类型字段/函数/
+    查询模式/规则属性与
+    when 条件、then 动作逐
+    条渲染，动作只渲染不执
+    行、不跟随 import 拉文
+    件。编码走
+    decode_local_text 单点；
+    文件封顶 64MiB，行/字数
+    封顶同 CLIPS 规则。没有
+    规则类构造、未知顶层构
+    造或规则属性、when/then
+    两侧为空、括号/引号不闭
+    合、同类构造重名整份拒
+    绝，不执行任何规则。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_DRL_LINES or len(text) > _MAX_DRL_TEXT_CHARS:
+        return []
+
+    class Bad(Exception):
+        pass
+
+    # 分词：标识符/字符串/数字/符号；注释跳过。
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    size = len(text)
+    multi = (
+        "==",
+        "!=",
+        ">=",
+        "<=",
+        "&&",
+        "||",
+        "->",
+        "=>",
+        "::",
+        "++",
+        "--",
+        "+=",
+        "-=",
+        "*=",
+        "/=",
+        "..",
+        "?.",
+        "?:",
+        "<<",
+        ">>",
+    )
+    while pos < size:
+        char = text[pos]
+        if char in " \t\r\n\f\v":
+            pos += 1
+            continue
+        if text.startswith("//", pos):
+            end = text.find("\n", pos)
+            pos = size if end < 0 else end
+            continue
+        if text.startswith("/*", pos):
+            end = text.find("*/", pos + 2)
+            if end < 0:
+                return []
+            pos = end + 2
+            continue
+        if char in "\"'":
+            quote = char
+            end = pos + 1
+            buf = []
+            while end < size and text[end] != quote:
+                if text[end] == "\n":
+                    return []
+                if text[end] == "\\" and end + 1 < size:
+                    esc = text[end + 1]
+                    buf.append({"n": "\n", "t": "\t", "r": "\r"}.get(esc, esc))
+                    end += 2
+                else:
+                    buf.append(text[end])
+                    end += 1
+            if end >= size:
+                return []
+            tokens.append(("string", "".join(buf)))
+            pos = end + 1
+            continue
+        if char.isalpha() or char in "_$":
+            end = pos + 1
+            while end < size and (text[end].isalnum() or text[end] in "_$"):
+                end += 1
+            # 连字符属性名（agenda-group 等）整体成词。
+            while (
+                end + 1 < size
+                and text[end] == "-"
+                and (text[end + 1].isalpha() or text[end + 1] == "_")
+                and text[pos:end]
+                in {
+                    "agenda",
+                    "activation",
+                    "ruleflow",
+                    "no",
+                    "lock",
+                    "auto",
+                    "date",
+                    "entry",
+                    "lock-on",
+                }
+            ):
+                end += 1
+                while end < size and (text[end].isalnum() or text[end] in "_$"):
+                    end += 1
+            tokens.append(("ident", text[pos:end]))
+            pos = end
+            continue
+        if char.isdigit():
+            end = pos + 1
+            while end < size and (text[end].isalnum() or text[end] in "._"):
+                if text[end] == "." and end + 1 < size and text[end + 1] == ".":
+                    break
+                end += 1
+            tokens.append(("number", text[pos:end]))
+            pos = end
+            continue
+        matched = next((m for m in multi if text.startswith(m, pos)), None)
+        if matched:
+            tokens.append(("symbol", matched))
+            pos += len(matched)
+            continue
+        if char in "()[]{}<>,;:.=+-*/%!&|?@#~^":
+            tokens.append(("symbol", char))
+            pos += 1
+            continue
+        return []
+    if len(tokens) > _MAX_DRL_TOKENS or not tokens:
+        return []
+
+    index = 0
+
+    def peek(offset: int = 0) -> tuple[str, str]:
+        at = index + offset
+        return tokens[at] if at < len(tokens) else ("", "")
+
+    def take() -> tuple[str, str]:
+        nonlocal index
+        if index >= len(tokens):
+            raise Bad
+        token = tokens[index]
+        index += 1
+        return token
+
+    def expect(value: str) -> None:
+        if take()[1] != value:
+            raise Bad
+
+    def render(items: list[tuple[str, str]]) -> str:
+        out = ""
+        for _kind, value in items:
+            if _kind == "string":
+                value = '"' + value + '"'
+            if not out:
+                out = value
+            elif value in {",", ";", ")", "]", ".", "?.", "::"}:
+                out += value
+            elif out.endswith(("(", "[", ".", "?.", "::", "@", "#", "!")):
+                out += value
+            elif value == "(" and (out[-1].isalnum() or out[-1] in "_$]"):
+                out += value
+            elif value == "[" and (out[-1].isalnum() or out[-1] in "_$)"):
+                out += value
+            else:
+                out += " " + value
+        return out
+
+    def collect_until(stops: set[str]) -> list[tuple[str, str]]:
+        """收词到顶层 stop 词（不消费），括号须配平。"""
+        items: list[tuple[str, str]] = []
+        depth = 0
+        while index < len(tokens):
+            kind, value = peek()
+            if depth == 0 and kind == "ident" and value in stops:
+                return items
+            if value in {"(", "[", "{"}:
+                depth += 1
+                if depth > _MAX_DRL_DEPTH:
+                    raise Bad
+            elif value in {")", "]", "}"}:
+                depth -= 1
+                if depth < 0:
+                    raise Bad
+            items.append(take())
+        raise Bad
+
+    def collect_balanced(opening: str, closing: str) -> list[tuple[str, str]]:
+        expect(opening)
+        items: list[tuple[str, str]] = []
+        depth = 1
+        while index < len(tokens):
+            token = take()
+            if token[1] == opening:
+                depth += 1
+                if depth > _MAX_DRL_DEPTH:
+                    raise Bad
+            elif token[1] == closing:
+                depth -= 1
+                if depth == 0:
+                    return items
+            items.append(token)
+        raise Bad
+
+    def dotted_path() -> str:
+        kind, value = take()
+        if kind != "ident":
+            raise Bad
+        parts = [value]
+        while peek()[1] == ".":
+            take()
+            kind, value = take()
+            if kind == "ident" or value == "*":
+                parts.append(value)
+            else:
+                raise Bad
+            if value == "*":
+                break
+        return ".".join(parts)
+
+    def annotations() -> list[str]:
+        notes = []
+        while peek()[1] == "@":
+            take()
+            kind, name = take()
+            if kind != "ident":
+                raise Bad
+            note = "@" + name
+            if peek()[1] == "(":
+                note += "(" + render(collect_balanced("(", ")")) + ")"
+            notes.append(note)
+        return notes
+
+    def name_token() -> str:
+        kind, value = take()
+        if kind not in {"ident", "string"} or not value.strip():
+            raise Bad
+        return value
+
+    lines = ["Drools 规则"]
+    constructs = 0
+    seen: dict[str, set[str]] = {
+        "rule": set(),
+        "query": set(),
+        "function": set(),
+        "declare": set(),
+    }
+    package_seen = False
+    try:
+        while index < len(tokens):
+            notes = annotations()
+            kind, head = take()
+            if kind != "ident":
+                raise Bad
+            if head == "package":
+                if package_seen or constructs or notes:
+                    raise Bad
+                package_seen = True
+                lines.append("包 " + dotted_path())
+                if peek()[1] == ";":
+                    take()
+            elif head == "import":
+                if notes:
+                    raise Bad
+                prefix = ""
+                if peek()[1] in {"function", "static"}:
+                    prefix = take()[1] + " "
+                lines.append("导入 " + prefix + dotted_path())
+                if peek()[1] == ";":
+                    take()
+            elif head == "unit":
+                if notes:
+                    raise Bad
+                lines.append("单元 " + dotted_path())
+                if peek()[1] == ";":
+                    take()
+            elif head == "global":
+                if notes:
+                    raise Bad
+                type_name = dotted_path()
+                # 泛型类型 List<String> 续收。
+                if peek()[1] == "<":
+                    depth = 0
+                    generic = []
+                    while index < len(tokens):
+                        token = take()
+                        generic.append(token)
+                        if token[1] == "<":
+                            depth += 1
+                        elif token[1] == ">":
+                            depth -= 1
+                            if depth == 0:
+                                break
+                    else:
+                        raise Bad
+                    type_name += render(generic)
+                var_kind, var_name = take()
+                if var_kind != "ident":
+                    raise Bad
+                if peek()[1] == ";":
+                    take()
+                lines.append(f"全局变量 {var_name}：{type_name}")
+            elif head == "declare":
+                declare_kind = ""
+                if peek()[1] in {"trait", "entry-point", "window", "enum"}:
+                    declare_kind = take()[1]
+                name = name_token()
+                if name in seen["declare"]:
+                    raise Bad
+                seen["declare"].add(name)
+                extends = ""
+                if peek()[1] == "extends":
+                    take()
+                    extends = "（继承 " + dotted_path() + "）"
+                body = collect_until({"end"})
+                expect("end")
+                if not body and not notes:
+                    raise Bad
+                # 字段逐个对账：名 : 类型 [= 默认] 或注解/枚举常量。
+                fields: list[str] = []
+                at = 0
+                pending: list[str] = []
+                type_notes: list[str] = []
+                while at < len(body):
+                    token = body[at]
+                    if token[1] == "@":
+                        if at + 1 >= len(body) or body[at + 1][0] != "ident":
+                            raise Bad
+                        note = "@" + body[at + 1][1]
+                        at += 2
+                        if at < len(body) and body[at][1] == "(":
+                            depth = 1
+                            inner = []
+                            at += 1
+                            while at < len(body) and depth:
+                                if body[at][1] == "(":
+                                    depth += 1
+                                elif body[at][1] == ")":
+                                    depth -= 1
+                                    if depth == 0:
+                                        break
+                                inner.append(body[at])
+                                at += 1
+                            if depth:
+                                raise Bad
+                            at += 1
+                            note += "(" + render(inner) + ")"
+                        if note.startswith(
+                            ("@role", "@timestamp", "@duration", "@expires")
+                        ):
+                            type_notes.append(note)
+                        else:
+                            pending.append(note)
+                        continue
+                    if token[1] in {";", ","}:
+                        at += 1
+                        continue
+                    if token[0] != "ident":
+                        raise Bad
+                    field_name = token[1]
+                    at += 1
+                    if declare_kind == "enum" and (
+                        at >= len(body) or body[at][1] in {",", ";"}
+                    ):
+                        fields.append(field_name)
+                        continue
+                    if at >= len(body) or body[at][1] != ":":
+                        raise Bad
+                    at += 1
+                    type_tokens = []
+                    depth = 0
+                    while at < len(body):
+                        value = body[at][1]
+                        if depth == 0 and (
+                            value in {";", "=", "@"}
+                            or (
+                                body[at][0] == "ident"
+                                and at + 1 < len(body)
+                                and body[at + 1][1] == ":"
+                            )
+                        ):
+                            break
+                        if value in {"<", "(", "["}:
+                            depth += 1
+                        elif value in {">", ")", "]"}:
+                            depth -= 1
+                            if depth < 0:
+                                raise Bad
+                        type_tokens.append(body[at])
+                        at += 1
+                    if not type_tokens:
+                        raise Bad
+                    field = f"{field_name}：{render(type_tokens)}"
+                    if at < len(body) and body[at][1] == "=":
+                        at += 1
+                        default = []
+                        depth = 0
+                        while at < len(body):
+                            value = body[at][1]
+                            if depth == 0 and (
+                                value in {";", "@"}
+                                or (
+                                    body[at][0] == "ident"
+                                    and at + 1 < len(body)
+                                    and body[at + 1][1] == ":"
+                                )
+                            ):
+                                break
+                            if value in {"(", "[", "{"}:
+                                depth += 1
+                            elif value in {")", "]", "}"}:
+                                depth -= 1
+                            default.append(body[at])
+                            at += 1
+                        if not default:
+                            raise Bad
+                        field += " = " + render(default)
+                    if pending:
+                        field += "（" + " ".join(pending) + "）"
+                        pending = []
+                    fields.append(field)
+                if pending:
+                    fields.append(" ".join(pending))
+                if not fields:
+                    raise Bad
+                label = {
+                    "trait": "特征",
+                    "entry-point": "入口点",
+                    "window": "窗口",
+                    "enum": "枚举",
+                }.get(declare_kind, "类型")
+                line = f"{label} {name}{extends}：" + "；".join(fields)
+                if type_notes:
+                    line += "（" + " ".join(type_notes) + "）"
+                if notes:
+                    line += "（" + " ".join(notes) + "）"
+                lines.append(line)
+                constructs += 1
+            elif head == "function":
+                return_type = dotted_path()
+                if peek()[1] == "<":
+                    depth = 0
+                    generic = []
+                    while index < len(tokens):
+                        token = take()
+                        generic.append(token)
+                        if token[1] == "<":
+                            depth += 1
+                        elif token[1] == ">":
+                            depth -= 1
+                            if depth == 0:
+                                break
+                    else:
+                        raise Bad
+                    return_type += render(generic)
+                if peek()[1] == "[":
+                    collect_balanced("[", "]")
+                    return_type += "[]"
+                name = name_token()
+                if name in seen["function"]:
+                    raise Bad
+                seen["function"].add(name)
+                params = collect_balanced("(", ")")
+                body = collect_balanced("{", "}")
+                if not body:
+                    raise Bad
+                line = f"函数 {name}（{render(params)}）"
+                line += f"：{return_type}；{render(body)}"
+                if notes:
+                    line += "（" + " ".join(notes) + "）"
+                lines.append(line)
+                constructs += 1
+            elif head == "query":
+                name = name_token()
+                if name in seen["query"]:
+                    raise Bad
+                seen["query"].add(name)
+                params: list[tuple[str, str]] = []
+                if peek()[1] == "(":
+                    params = collect_balanced("(", ")")
+                body = collect_until({"end"})
+                expect("end")
+                if not body:
+                    raise Bad
+                line = f"查询 {name}"
+                if params:
+                    line += f"（{render(params)}）"
+                line += "：" + render(body)
+                if notes:
+                    line += "（" + " ".join(notes) + "）"
+                lines.append(line)
+                constructs += 1
+            elif head == "rule":
+                name = name_token()
+                if name in seen["rule"]:
+                    raise Bad
+                seen["rule"].add(name)
+                extends = ""
+                if peek()[1] == "extends":
+                    take()
+                    extends = "（继承 " + name_token() + "）"
+                attributes: list[str] = []
+                seen_attrs: set[str] = set()
+                while peek()[1] != "when":
+                    attr_kind, attr = take()
+                    if attr_kind != "ident" or attr not in _DRL_RULE_ATTRIBUTES:
+                        raise Bad
+                    if attr in seen_attrs:
+                        raise Bad
+                    seen_attrs.add(attr)
+                    value = ""
+                    if peek()[1] == "(":
+                        value = render(collect_balanced("(", ")"))
+                    elif peek()[0] in {"string", "number"} or (
+                        peek()[0] == "ident"
+                        and peek()[1] not in _DRL_RULE_ATTRIBUTES
+                        and peek()[1] != "when"
+                    ):
+                        value = take()[1]
+                    elif peek()[1] == "-":
+                        take()
+                        num_kind, num = take()
+                        if num_kind != "number":
+                            raise Bad
+                        value = "-" + num
+                    label = _DRL_ATTRIBUTE_LABELS[attr]
+                    attributes.append(label + (" " + value if value else ""))
+                expect("when")
+                lhs = collect_until({"then"})
+                expect("then")
+                rhs = collect_until({"end"})
+                expect("end")
+                if not lhs or not rhs:
+                    raise Bad
+                line = f"规则 {name}{extends}"
+                if attributes:
+                    line += "（" + "；".join(attributes) + "）"
+                line += f"：若 {render(lhs)}，则 {render(rhs)}"
+                if notes:
+                    line += "（" + " ".join(notes) + "）"
+                lines.append(line)
+                constructs += 1
+            else:
+                raise Bad
+    except Bad:
+        return []
+    if constructs == 0 or len(lines) > _MAX_DRL_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_DRL_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_drl(document: Path) -> list[tuple[str, str]]:
+    """展开 Drools 规则 → [(text, URL)]。
+
+    与 CLIPS 规则同缓存口径
+    （ADR-1025）：构造抽成单
+    个纯文本 .txt 进
+    typetype-import-drl 缓
+    存；坏文件/没有构造回
+    []，调用方按空包承接。
+    只读本地文件，不执行规
+    则。行/字数封顶同 CLIPS
+    规则。
+    """
+    if not document.name.lower().endswith(DRL_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-drl")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "DRL", _drl_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -56539,6 +57190,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_clp(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(DRL_SUFFIXES):
+            # ADR-1025：Drools 规则
+            # 抽成单个文本进文本组
+            # （占原文件在队列中的
+            # 位置）；不存在的无从
+            # 展开、不按后缀照收
+            # （同 CLIPS 规则）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_drl(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
