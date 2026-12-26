@@ -2112,6 +2112,12 @@ SMV_SUFFIXES = (".smv",)
 # 不符/没有模型类型或模块整份拒绝，不调 PRISM。
 # 只认专用扩展名 .prism（.pm 歧义不认）。
 PRISM_SUFFIXES = (".prism",)
+# mCRL2 规约后缀（ADR-1036）：.mcrl2 是 mCRL2 进程
+# 代数工具集的规约文件（sort/cons/map/var/eqn +
+# act/glob/proc/init）。判定一律
+# name.lower().endswith；未知段/声明方程进程形不符/
+# 没有进程整份拒绝，不调 mCRL2。只认 .mcrl2。
+MCRL2_SUFFIXES = (".mcrl2",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3290,6 +3296,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1035：夹内 PRISM 模型同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_prism(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(MCRL2_SUFFIXES):
+                # ADR-1036：夹内 mCRL2 规约同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_mcrl2(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -59703,6 +59715,402 @@ def _expand_prism(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "PRISM", _prism_lines(document))
 
 
+# ---- mCRL2 规约展开（ADR-1036） ----
+_MAX_MCRL2_LINES = 100_000
+_MAX_MCRL2_TEXT_CHARS = 16_000_000
+_MCRL2_IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
+_MCRL2_SECTIONS = {"sort", "cons", "map", "var", "eqn", "act", "glob", "proc", "init"}
+_MCRL2_RESERVED = _MCRL2_SECTIONS | {
+    "struct",
+    "delta",
+    "tau",
+    "sum",
+    "block",
+    "allow",
+    "hide",
+    "rename",
+    "comm",
+    "true",
+    "false",
+    "lambda",
+    "forall",
+    "exists",
+    "whr",
+    "end",
+    "div",
+    "mod",
+    "in",
+    "val",
+    "delay",
+    "yaled",
+}
+
+
+def _mcrl2_lines(document: Path) -> list[str]:
+    """一份 mCRL2 规约 → 单元行（坏回空）。
+
+    .mcrl2 是 mCRL2 进程代数工具集的规约文件：sort/
+    cons/map/var/eqn 数据段、act 动作段、glob 全局
+    变量段、proc 进程段、init 初始进程，% 行注释。
+    抽取口径：各条目逐条折成一行并带中文类别标签，
+    只渲染不调 mCRL2、不求值。编码走 decode_local_text
+    单点；文件封顶 64MiB，行/字数封顶同 PRISM 模型。
+    未知段、声明/方程/进程形不符、括号不闭合、没有
+    进程段也没有 init、init 不在末尾或重复整份拒绝。
+    只认专用扩展名 .mcrl2。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_MCRL2_LINES or len(text) > _MAX_MCRL2_TEXT_CHARS:
+        return []
+
+    # 去 % 行注释（保留行结构供折行渲染）。
+    cleaned: list[str] = []
+    for line in text.split("\n"):
+        cut = line.find("%")
+        cleaned.append(line if cut < 0 else line[:cut])
+    body = "\n".join(cleaned)
+    if '"' in body or "\\" in body:
+        return []
+
+    pairs = {")": "(", "]": "[", "}": "{"}
+    stack: list[str] = []
+    for char in body:
+        if char in "([{":
+            stack.append(char)
+            if len(stack) > 512:
+                return []
+        elif char in ")]}":
+            if not stack or stack.pop() != pairs[char]:
+                return []
+    if stack:
+        return []
+
+    def split_top(items: str, sep: str) -> list[str] | None:
+        parts: list[str] = []
+        current = ""
+        level = 0
+        index = 0
+        while index < len(items):
+            if level == 0 and items.startswith(sep, index):
+                parts.append(current.strip())
+                current = ""
+                index += len(sep)
+                continue
+            char = items[index]
+            if char in "([{":
+                level += 1
+            elif char in ")]}":
+                level -= 1
+            current += char
+            index += 1
+        parts.append(current.strip())
+        if any(not part for part in parts):
+            return None
+        return parts
+
+    def split_first_eq(items: str) -> tuple[str, str] | None:
+        level = 0
+        index = 0
+        while index < len(items):
+            char = items[index]
+            if char in "([{":
+                level += 1
+            elif char in ")]}":
+                level -= 1
+            elif char == "=" and level == 0:
+                prev = items[index - 1] if index else ""
+                nxt = items[index + 1] if index + 1 < len(items) else ""
+                if prev in "<>!=" or nxt in "=>":
+                    index += 1
+                    continue
+                left, right = items[:index].strip(), items[index + 1 :].strip()
+                if not left or not right:
+                    return None
+                return left, right
+            index += 1
+        return None
+
+    def expr_ok(expr: str) -> bool:
+        expr = expr.strip()
+        if not expr:
+            return False
+        if re.search(r"[\"'\\`$~;]", expr):
+            return False
+        if re.search(r"\b(sort|cons|map|var|eqn|act|glob|proc|init|struct)\b", expr):
+            return False
+        if ".." in expr or ",," in expr or re.search(r"\(\s*\)", expr):
+            return False
+        if re.match(
+            r"^(\|\||&&|<>|<<|>>|\|>|<|\||&|,|:|\)|\]|}|=>|=(?!=)|"
+            r"\+|\*|/|\.|@|#)",
+            expr,
+        ):
+            return False
+        if re.search(
+            r"(->|<>|<<|>>|\|\||&&|==|!=|<=|>=|\|>|<|\||\+\+|"
+            r"\||&|,|:|=>|\(|\[|\{|\+|-|\*|/|=|<|>|\.|@|!|#)$",
+            expr,
+        ):
+            return False
+        return True
+
+    def type_ok(type_expr: str) -> bool:
+        type_expr = type_expr.strip()
+        if not type_expr or re.search(r"[\"'\\`$~;=@]", type_expr):
+            return False
+        if re.search(r"\b(sort|cons|map|var|eqn|act|glob|proc|init)\b", type_expr):
+            return False
+        struct = re.match(r"struct\s+(.+)", type_expr, re.S)
+        if struct:
+            ctors = split_top(struct.group(1).strip(), "|")
+            if ctors is None:
+                return False
+            for ctor in ctors:
+                decl = re.fullmatch(
+                    rf"({_MCRL2_IDENT})(?:\s*\((.+)\))?"
+                    rf"(?:\s*\?\s*({_MCRL2_IDENT}))?",
+                    ctor,
+                    re.S,
+                )
+                if not decl or decl.group(1) in _MCRL2_RESERVED:
+                    return False
+                if decl.group(3) is not None and decl.group(3) in _MCRL2_RESERVED:
+                    return False
+                if decl.group(2) is not None:
+                    projs = split_top(decl.group(2).strip(), ",")
+                    if projs is None:
+                        return False
+                    for proj in projs:
+                        field = re.fullmatch(
+                            rf"({_MCRL2_IDENT})\s*:\s*(.+)", proj, re.S
+                        )
+                        if (
+                            not field
+                            or field.group(1) in _MCRL2_RESERVED
+                            or not type_ok(field.group(2))
+                        ):
+                            return False
+            return True
+        if re.search(r"\bstruct\b", type_expr):
+            return False
+        arrows = split_top(type_expr, "->")
+        if arrows is None:
+            return False
+        for arrow in arrows:
+            hashes = split_top(arrow, "#")
+            if hashes is None:
+                return False
+            for atom in hashes:
+                if atom.startswith("(") and atom.endswith(")"):
+                    if not type_ok(atom[1:-1]):
+                        return False
+                    continue
+                decl = re.fullmatch(rf"({_MCRL2_IDENT})(?:\s*\((.+)\))?", atom, re.S)
+                if not decl or decl.group(1) in _MCRL2_RESERVED:
+                    return False
+                if decl.group(2) is not None:
+                    args = split_top(decl.group(2).strip(), ",")
+                    if args is None or any(not type_ok(arg) for arg in args):
+                        return False
+        return True
+
+    def names_ok(names: str) -> bool:
+        parts = split_top(names.strip(), ",")
+        return parts is not None and all(
+            re.fullmatch(_MCRL2_IDENT, part) and part not in _MCRL2_RESERVED
+            for part in parts
+        )
+
+    def typed_decl_ok(entry: str, type_required: bool) -> bool:
+        colon = split_top(entry, ":")
+        if colon is None or len(colon) > 2:
+            return False
+        if len(colon) == 1:
+            return not type_required and names_ok(colon[0])
+        return names_ok(colon[0]) and type_ok(colon[1])
+
+    def sort_ok(entry: str) -> bool:
+        sides = split_first_eq(entry)
+        if sides is None:
+            return names_ok(entry)
+        return names_ok(sides[0]) and type_ok(sides[1])
+
+    def eqn_ok(entry: str) -> bool:
+        sides = split_first_eq(entry)
+        if sides is None:
+            return False
+        lhs, rhs = sides
+        cond = split_top(lhs, "->")
+        if cond is None or len(cond) > 2 or any(not expr_ok(part) for part in cond):
+            return False
+        if not re.match(rf"(?:{_MCRL2_IDENT}|\d|\()", cond[-1]):
+            return False
+        return expr_ok(rhs)
+
+    def proc_ok(entry: str) -> bool:
+        sides = split_first_eq(entry)
+        if sides is None or not expr_ok(sides[1]):
+            return False
+        head = re.fullmatch(rf"({_MCRL2_IDENT})(?:\s*\((.+)\))?", sides[0], re.S)
+        if not head or head.group(1) in _MCRL2_RESERVED:
+            return False
+        if head.group(2) is None:
+            return True
+        segments = split_top(head.group(2).strip(), ",")
+        if segments is None:
+            return False
+        pending = 0
+        for segment in segments:
+            if ":" in segment:
+                if not typed_decl_ok(segment, True):
+                    return False
+                pending = 0
+            else:
+                if not names_ok(segment):
+                    return False
+                pending += 1
+        return pending == 0
+
+    def statement_end(start: int) -> int:
+        level = 0
+        probe = start
+        while probe < len(body):
+            char = body[probe]
+            if char in "([{":
+                level += 1
+            elif char in ")]}":
+                level -= 1
+            elif char == ";" and level == 0:
+                return probe + 1
+            probe += 1
+        return -1
+
+    def peek_word(at: int) -> str:
+        match = re.match(r"[A-Za-z_][A-Za-z0-9_]*", body[at:])
+        return match.group(0) if match else ""
+
+    def skip_space(at: int) -> int:
+        while at < len(body) and body[at].isspace():
+            at += 1
+        return at
+
+    labels = {
+        "sort": "类型",
+        "cons": "构造子",
+        "map": "映射",
+        "var": "变量",
+        "eqn": "方程",
+        "act": "动作",
+        "glob": "全局变量",
+        "proc": "进程",
+        "init": "初始进程",
+    }
+    units: list[tuple[str, str]] = []
+    proc_count = 0
+    init_seen = False
+    pos = skip_space(0)
+    while pos < len(body):
+        word = peek_word(pos)
+        if word not in _MCRL2_SECTIONS or init_seen:
+            return []
+        pos += len(word)
+        entries = 0
+        while True:
+            pos = skip_space(pos)
+            if pos >= len(body):
+                break
+            if peek_word(pos) in _MCRL2_SECTIONS:
+                # eqn 段内的 var 声明与独立 var 段同形：前瞻
+                # 下一条，方程形才算 eqn 内声明，类型声明形
+                # 算新 var 段。
+                inner_var = False
+                if word == "eqn" and peek_word(pos) == "var":
+                    first_end = statement_end(pos)
+                    if first_end > 0:
+                        after = skip_space(first_end)
+                        if (
+                            after < len(body)
+                            and peek_word(after) not in _MCRL2_SECTIONS
+                        ):
+                            second_end = statement_end(after)
+                            if second_end > 0 and eqn_ok(
+                                body[after : second_end - 1].strip()
+                            ):
+                                inner_var = True
+                if not inner_var:
+                    break
+            end = statement_end(pos)
+            if end < 0:
+                return []
+            entry = body[pos : end - 1].strip()
+            label = labels[word]
+            if word == "sort":
+                ok = sort_ok(entry)
+            elif word in {"cons", "map", "var", "glob"}:
+                ok = typed_decl_ok(entry, True)
+            elif word == "act":
+                ok = typed_decl_ok(entry, False)
+            elif word == "eqn":
+                inner = re.match(r"var\s+(.+)", entry, re.S)
+                if inner:
+                    ok = typed_decl_ok(inner.group(1), True)
+                    label = "变量"
+                else:
+                    ok = eqn_ok(entry)
+            elif word == "proc":
+                ok = proc_ok(entry)
+            else:
+                ok = expr_ok(entry)
+            if not ok:
+                return []
+            units.append((label, f"{word} {entry};"))
+            entries += 1
+            pos = end
+            if word == "init":
+                break
+        if entries == 0:
+            return []
+        if word == "proc":
+            proc_count += entries
+        if word == "init":
+            init_seen = True
+        pos = skip_space(pos)
+    if proc_count == 0 and not init_seen:
+        return []
+    lines = ["mCRL2 规约"]
+    for label, unit in units:
+        joined = re.sub(r"\s+", " ", unit).strip()
+        lines.append(f"{label} {joined}")
+    if len(lines) > _MAX_MCRL2_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_MCRL2_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_mcrl2(document: Path) -> list[tuple[str, str]]:
+    """展开 mCRL2 规约 → [(text, URL)]。
+
+    与 PRISM 模型同缓存口径（ADR-1036）：条目抽成单个
+    纯文本 .txt 进 typetype-import-mcrl2 缓存；坏文件/
+    没有进程回 []，调用方按空包承接。只读本地文件，
+    不调 mCRL2。行/字数封顶同 PRISM 模型。
+    """
+    if not document.name.lower().endswith(MCRL2_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-mcrl2")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "mCRL2", _mcrl2_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -61415,6 +61823,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_prism(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(MCRL2_SUFFIXES):
+            # ADR-1036：mCRL2 规约抽成单个文本进文本组（占原文件
+            # 在队列中的位置）；不存在的无从展开、不按后缀照收
+            # （同 PRISM 模型）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_mcrl2(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

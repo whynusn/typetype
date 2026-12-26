@@ -1052,6 +1052,7 @@
 | 1033 | [Promela 规约 .pml 导入](./1033-pml-import.md) | 2026-12-27 | accepted |
 | 1034 | [NuSMV 模型 .smv 导入](./1034-smv-import.md) | 2026-12-27 | accepted |
 | 1035 | [PRISM 模型 .prism 导入](./1035-prism-import.md) | 2026-12-27 | accepted |
+| 1036 | [mCRL2 规约 .mcrl2 导入](./1036-mcrl2-import.md) | 2026-12-27 | accepted |
 
 ---
 
