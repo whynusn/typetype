@@ -1039,6 +1039,7 @@
 | 1020 | [OBO 本体 .obo 导入](./1020-obo-import.md) | 2026-12-26 | accepted |
 | 1021 | [ShEx 形状 .shex 导入](./1021-shex-import.md) | 2026-12-26 | accepted |
 | 1022 | [Manchester 本体 .omn 导入](./1022-omn-import.md) | 2026-12-26 | accepted |
+| 1023 | [OWL/XML 本体 .owx 导入](./1023-owx-import.md) | 2026-12-26 | accepted |
 
 ---
 

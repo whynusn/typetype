@@ -306,7 +306,8 @@ def test_text_dialog_omn_expands_and_filter_lists_it(tmp_path):
     bridge.openTextFileDialog()
 
     assert (
-        "*.n3 *.rif *.ofn *.obo *.shex *.omn *.txt.gz" in (_FakeFileDialog.filters[0])
+        "*.n3 *.rif *.ofn *.obo *.shex *.omn *.owx *.txt.gz"
+        in (_FakeFileDialog.filters[0])
     )
     assert [Path(file_url_to_path(u) or u).name for u in previews] == ["clinic.txt"]
     assert Bridge._dialog_import_paths([str(path)], "font") == []

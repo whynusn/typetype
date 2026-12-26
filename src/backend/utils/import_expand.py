@@ -1983,6 +1983,17 @@ SHEX_SUFFIXES = (".shex",)
 # 造整份拒绝。只认专用扩
 # 展名 .omn。
 OMN_SUFFIXES = (".omn",)
+# OWL/XML 本体后缀（ADR-1023）：
+# .owx 是 OWL 2 的 OWL/XML
+# 语法（根 Ontology、Prefix/
+# Import/Annotation 先行、
+# Declaration 与公理元素）。
+# 判定一律 name.lower()
+# .endswith；命名空间/元素
+# 序/前缀未声明/未知构造整
+# 份拒绝。只认专用扩展名
+# .owx。
+OWX_SUFFIXES = (".owx",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3065,6 +3076,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 开，抽出的正文占原
                 # 文件位置。
                 for member_kind, member_url in _expand_omn(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(OWX_SUFFIXES):
+                # ADR-1023：夹内 OWL/XML
+                # 本体同顶层口径展
+                # 开，抽出的正文占原
+                # 文件位置。
+                for member_kind, member_url in _expand_owx(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -53581,6 +53600,747 @@ def _expand_omn(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "OMN", _omn_lines(document))
 
 
+# ---- OWL/XML 本体展开（ADR-1023） ----
+_MAX_OWX_LINES = 100_000
+_MAX_OWX_TEXT_CHARS = 16_000_000
+_MAX_OWX_ELEMENTS = 2_000_000
+_MAX_OWX_DEPTH = 64
+_OWX_NS = "{http://www.w3.org/2002/07/owl#}"
+_OWX_BUILTIN_PREFIXES = {"rdf", "rdfs", "owl", "xsd"}
+_OWX_ENTITY_KINDS = {
+    "Class": "类",
+    "Datatype": "数据类型",
+    "ObjectProperty": "对象属性",
+    "DataProperty": "数据属性",
+    "AnnotationProperty": "标注属性",
+    "NamedIndividual": "个体",
+}
+_OWX_CHARACTERISTICS = {
+    "FunctionalObjectProperty": "函数性对象属性",
+    "InverseFunctionalObjectProperty": "逆函数性对象属性",
+    "ReflexiveObjectProperty": "自反对象属性",
+    "IrreflexiveObjectProperty": "非自反对象属性",
+    "SymmetricObjectProperty": "对称对象属性",
+    "AsymmetricObjectProperty": "非对称对象属性",
+    "TransitiveObjectProperty": "传递对象属性",
+    "FunctionalDataProperty": "函数性数据属性",
+}
+_OWX_FACETS = {
+    "length": "长度 {}",
+    "minLength": "最短 {}",
+    "maxLength": "最长 {}",
+    "pattern": "模式「{}」",
+    "minInclusive": "不小于 {}",
+    "minExclusive": "大于 {}",
+    "maxInclusive": "不大于 {}",
+    "maxExclusive": "小于 {}",
+    "totalDigits": "总位数 {}",
+    "fractionDigits": "小数位 {}",
+    "langRange": "语言「{}」",
+}
+_OWX_CLASS_EXPRS = {
+    "Class",
+    "ObjectIntersectionOf",
+    "ObjectUnionOf",
+    "ObjectComplementOf",
+    "ObjectOneOf",
+    "ObjectSomeValuesFrom",
+    "ObjectAllValuesFrom",
+    "ObjectHasValue",
+    "ObjectHasSelf",
+    "ObjectMinCardinality",
+    "ObjectMaxCardinality",
+    "ObjectExactCardinality",
+    "DataSomeValuesFrom",
+    "DataAllValuesFrom",
+    "DataHasValue",
+    "DataMinCardinality",
+    "DataMaxCardinality",
+    "DataExactCardinality",
+}
+_OWX_DATA_RANGES = {
+    "Datatype",
+    "DataIntersectionOf",
+    "DataUnionOf",
+    "DataComplementOf",
+    "DataOneOf",
+    "DatatypeRestriction",
+}
+_OWX_AXIOMS = {
+    "Declaration",
+    "SubClassOf",
+    "EquivalentClasses",
+    "DisjointClasses",
+    "DisjointUnion",
+    "SubObjectPropertyOf",
+    "EquivalentObjectProperties",
+    "DisjointObjectProperties",
+    "InverseObjectProperties",
+    "ObjectPropertyDomain",
+    "ObjectPropertyRange",
+    "SubDataPropertyOf",
+    "EquivalentDataProperties",
+    "DisjointDataProperties",
+    "DataPropertyDomain",
+    "DataPropertyRange",
+    "DatatypeDefinition",
+    "HasKey",
+    "SameIndividual",
+    "DifferentIndividuals",
+    "ClassAssertion",
+    "ObjectPropertyAssertion",
+    "NegativeObjectPropertyAssertion",
+    "DataPropertyAssertion",
+    "NegativeDataPropertyAssertion",
+    "AnnotationAssertion",
+    "SubAnnotationPropertyOf",
+    "AnnotationPropertyDomain",
+    "AnnotationPropertyRange",
+} | set(_OWX_CHARACTERISTICS)
+
+
+def _owx_lines(document: Path) -> list[str]:
+    """一份 OWL/XML 本体 → 声明与公理行（坏回空）。
+
+    .owx 是 OWL 2 的 OWL/XML
+    语法专用扩展名（根
+    Ontology 在 owl 命名空间，
+    Prefix/Import/Annotation
+    先行，其后 Declaration
+    与 SubClassOf 等公理元素，
+    实体以 IRI/abbreviatedIRI
+    互指）。与 .owl 的宽松
+    OWL/XML 形不同，这里严格
+    对账：命名空间、元素序、
+    前缀声明、表达式元数、
+    未知元素/属性整份拒绝；
+    类/数据表达式、属性链、
+    键、数据类型面、肯定与
+    否定断言、标注逐行出，
+    不跟随 Import、不联网。
+    文件封顶 64MiB、带
+    ENTITY 拒绝；行/字数/
+    元素/深度封顶。没有声明
+    与公理整份拒绝。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None or root.tag != _OWX_NS + "Ontology":
+        return []
+    if (
+        set(root.attrib)
+        - {"ontologyIRI", "versionIRI"}
+        - {
+            "{http://www.w3.org/XML/1998/namespace}base",
+            "{http://www.w3.org/XML/1998/namespace}lang",
+        }
+    ):
+        return []
+    # 深度与元素数先迭代封顶，递归渲染才安全。
+    count = 0
+    stack = [(root, 0)]
+    while stack:
+        element, depth = stack.pop()
+        count += 1
+        if count > _MAX_OWX_ELEMENTS or depth > _MAX_OWX_DEPTH:
+            return []
+        if not isinstance(element.tag, str) or not element.tag.startswith(_OWX_NS):
+            return []
+        stack.extend((child, depth + 1) for child in element)
+
+    prefixes: set[str] = set()
+    lines: list[str] = ["OWL/XML 本体"]
+    total = len(lines[0])
+
+    def add(line: str) -> bool:
+        nonlocal total
+        if len(lines) >= _MAX_OWX_LINES or total + len(line) > _MAX_OWX_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        return True
+
+    def tag(element: ElementTree.Element) -> str:
+        return element.tag[len(_OWX_NS) :]
+
+    def blank(element: ElementTree.Element) -> bool:
+        return not (element.text or "").strip() and all(
+            not (child.tail or "").strip() for child in element
+        )
+
+    def check_abbreviated(value: str) -> str | None:
+        if ":" not in value:
+            return None
+        prefix, local = value.split(":", 1)
+        if not local or any(char.isspace() for char in value):
+            return None
+        if prefix in prefixes or prefix in _OWX_BUILTIN_PREFIXES:
+            return value
+        return None
+
+    def entity_name(element: ElementTree.Element, kinds: set[str]) -> str | None:
+        if tag(element) not in kinds or len(element) or not blank(element):
+            return None
+        if set(element.attrib) == {"IRI"}:
+            value = element.attrib["IRI"].strip()
+            if value and not any(char.isspace() for char in value):
+                return value
+            return None
+        if set(element.attrib) == {"abbreviatedIRI"}:
+            return check_abbreviated(element.attrib["abbreviatedIRI"].strip())
+        return None
+
+    def literal(element: ElementTree.Element) -> str | None:
+        if tag(element) != "Literal" or len(element):
+            return None
+        if set(element.attrib) - {
+            "datatypeIRI",
+            "{http://www.w3.org/XML/1998/namespace}lang",
+        }:
+            return None
+        datatype = element.attrib.get("datatypeIRI", "").strip()
+        if datatype and "://" not in datatype and check_abbreviated(datatype) is None:
+            return None
+        return _docbook_clean(element.text or "") or "（空）"
+
+    def individual(element: ElementTree.Element) -> str | None:
+        if tag(element) == "AnonymousIndividual":
+            if len(element) or not blank(element):
+                return None
+            if set(element.attrib) != {"nodeID"}:
+                return None
+            node = element.attrib["nodeID"].strip()
+            return f"_:{node}" if node else None
+        return entity_name(element, {"NamedIndividual"})
+
+    def iri_value(element: ElementTree.Element) -> str | None:
+        if len(element) or set(element.attrib):
+            return None
+        value = (element.text or "").strip()
+        if tag(element) == "IRI":
+            if value and not any(char.isspace() for char in value):
+                return value
+            return None
+        if tag(element) == "AbbreviatedIRI":
+            return check_abbreviated(value)
+        return None
+
+    def annotation_value(element: ElementTree.Element) -> str | None:
+        if tag(element) == "Literal":
+            return literal(element)
+        if tag(element) in {"IRI", "AbbreviatedIRI"}:
+            return iri_value(element)
+        if tag(element) == "AnonymousIndividual":
+            return individual(element)
+        return None
+
+    def annotation_lines(element: ElementTree.Element) -> list[str] | None:
+        # Annotation := {Annotation} AnnotationProperty AnnotationValue
+        if tag(element) != "Annotation" or set(element.attrib) or not blank(element):
+            return None
+        children = list(element)
+        nested: list[str] = []
+        while children and tag(children[0]) == "Annotation":
+            piece = annotation_lines(children.pop(0))
+            if piece is None:
+                return None
+            nested.extend(piece)
+        if len(children) != 2:
+            return None
+        prop = entity_name(children[0], {"AnnotationProperty"})
+        value = annotation_value(children[1])
+        if prop is None or value is None:
+            return None
+        return [*nested, f"标注 {prop}：{value}"]
+
+    def object_property(element: ElementTree.Element) -> str | None:
+        if tag(element) == "ObjectInverseOf":
+            if set(element.attrib) or not blank(element) or len(element) != 1:
+                return None
+            inner = entity_name(element[0], {"ObjectProperty"})
+            return f"逆 {inner}" if inner else None
+        return entity_name(element, {"ObjectProperty"})
+
+    def data_range(element: ElementTree.Element, depth: int) -> str | None:
+        if depth > _MAX_OWX_DEPTH or tag(element) not in _OWX_DATA_RANGES:
+            return None
+        name = tag(element)
+        if name == "Datatype":
+            return entity_name(element, {"Datatype"})
+        if set(element.attrib) or not blank(element):
+            return None
+        children = list(element)
+        if name in {"DataIntersectionOf", "DataUnionOf"}:
+            if len(children) < 2:
+                return None
+            parts = [data_range(child, depth + 1) for child in children]
+            if any(part is None for part in parts):
+                return None
+            joiner = " 且 " if name == "DataIntersectionOf" else " 或 "
+            return joiner.join(part for part in parts if part)
+        if name == "DataComplementOf":
+            if len(children) != 1:
+                return None
+            inner = data_range(children[0], depth + 1)
+            return f"非 {inner}" if inner else None
+        if name == "DataOneOf":
+            if not children:
+                return None
+            parts = [literal(child) for child in children]
+            if any(part is None for part in parts):
+                return None
+            return "取自 {" + "、".join(part for part in parts if part) + "}"
+        # DatatypeRestriction := Datatype {FacetRestriction}
+        if len(children) < 2:
+            return None
+        base = entity_name(children[0], {"Datatype"})
+        if base is None:
+            return None
+        facets: list[str] = []
+        for child in children[1:]:
+            if tag(child) != "FacetRestriction" or not blank(child):
+                return None
+            if set(child.attrib) != {"facet"} or len(child) != 1:
+                return None
+            facet = child.attrib["facet"].strip()
+            local = facet.rsplit("#", 1)[-1].rsplit(":", 1)[-1]
+            if local not in _OWX_FACETS:
+                return None
+            if "://" not in facet and check_abbreviated(facet) is None:
+                return None
+            value = literal(child[0])
+            if value is None:
+                return None
+            facets.append(_OWX_FACETS[local].format(value))
+        return f"{base}（{'，'.join(facets)}）"
+
+    def class_expr(element: ElementTree.Element, depth: int) -> str | None:
+        if depth > _MAX_OWX_DEPTH or tag(element) not in _OWX_CLASS_EXPRS:
+            return None
+        name = tag(element)
+        if name == "Class":
+            return entity_name(element, {"Class"})
+        if not blank(element):
+            return None
+        children = list(element)
+        if name in {"ObjectIntersectionOf", "ObjectUnionOf"}:
+            if set(element.attrib) or len(children) < 2:
+                return None
+            parts = [class_expr(child, depth + 1) for child in children]
+            if any(part is None for part in parts):
+                return None
+            joiner = " 且 " if name == "ObjectIntersectionOf" else " 或 "
+            return joiner.join(part for part in parts if part)
+        if name == "ObjectComplementOf":
+            if set(element.attrib) or len(children) != 1:
+                return None
+            inner = class_expr(children[0], depth + 1)
+            return f"非 {inner}" if inner else None
+        if name == "ObjectOneOf":
+            if set(element.attrib) or not children:
+                return None
+            parts = [individual(child) for child in children]
+            if any(part is None for part in parts):
+                return None
+            return "取自 {" + "、".join(part for part in parts if part) + "}"
+        if name.startswith("Object"):
+            if name in {
+                "ObjectMinCardinality",
+                "ObjectMaxCardinality",
+                "ObjectExactCardinality",
+            }:
+                if set(element.attrib) != {"cardinality"}:
+                    return None
+                cardinality = element.attrib["cardinality"].strip()
+                if not cardinality.isdigit():
+                    return None
+                if len(children) not in {1, 2}:
+                    return None
+                prop = object_property(children[0])
+                if prop is None:
+                    return None
+                word = {
+                    "ObjectMinCardinality": "至少",
+                    "ObjectMaxCardinality": "至多",
+                    "ObjectExactCardinality": "恰好",
+                }[name]
+                if len(children) == 1:
+                    return f"{prop} {word} {cardinality} 个"
+                filler = class_expr(children[1], depth + 1)
+                return f"{prop} {word} {cardinality} 个 {filler}" if filler else None
+            if set(element.attrib):
+                return None
+            if name == "ObjectHasSelf":
+                if len(children) != 1:
+                    return None
+                prop = object_property(children[0])
+                return f"{prop} 自指" if prop else None
+            if len(children) != 2:
+                return None
+            prop = object_property(children[0])
+            if prop is None:
+                return None
+            if name == "ObjectHasValue":
+                filler = individual(children[1])
+                return f"{prop} 取值 {filler}" if filler else None
+            filler = class_expr(children[1], depth + 1)
+            if filler is None:
+                return None
+            word = "存在" if name == "ObjectSomeValuesFrom" else "仅限"
+            return f"{prop} {word} {filler}"
+        # Data* 限制：一个或多个 DataProperty + 数据范围/字面量。
+        if name in {
+            "DataMinCardinality",
+            "DataMaxCardinality",
+            "DataExactCardinality",
+        }:
+            if set(element.attrib) != {"cardinality"}:
+                return None
+            cardinality = element.attrib["cardinality"].strip()
+            if not cardinality.isdigit() or len(children) not in {1, 2}:
+                return None
+            prop = entity_name(children[0], {"DataProperty"})
+            if prop is None:
+                return None
+            word = {
+                "DataMinCardinality": "至少",
+                "DataMaxCardinality": "至多",
+                "DataExactCardinality": "恰好",
+            }[name]
+            if len(children) == 1:
+                return f"{prop} {word} {cardinality} 个"
+            filler = data_range(children[1], depth + 1)
+            return f"{prop} {word} {cardinality} 个 {filler}" if filler else None
+        if set(element.attrib) or len(children) < 2:
+            return None
+        props = [entity_name(child, {"DataProperty"}) for child in children[:-1]]
+        if any(prop is None for prop in props):
+            return None
+        joined = "、".join(prop for prop in props if prop)
+        if name == "DataHasValue":
+            if len(children) != 2:
+                return None
+            value = literal(children[1])
+            return f"{joined} 取值 {value}" if value else None
+        filler = data_range(children[-1], depth + 1)
+        if filler is None:
+            return None
+        word = "存在" if name == "DataSomeValuesFrom" else "仅限"
+        return f"{joined} {word} {filler}"
+
+    def axiom_line(element: ElementTree.Element) -> str | None:
+        name = tag(element)
+        if set(element.attrib) or not blank(element):
+            return None
+        children = list(element)
+        # 公理标注由调用方剥离，这里只剩本体子元素。
+        if name == "Declaration":
+            if len(children) != 1 or tag(children[0]) not in _OWX_ENTITY_KINDS:
+                return None
+            entity = entity_name(children[0], {tag(children[0])})
+            if entity is None:
+                return None
+            return f"{_OWX_ENTITY_KINDS[tag(children[0])]} {entity}"
+        if name == "SubClassOf":
+            if len(children) != 2:
+                return None
+            parts = [class_expr(child, 0) for child in children]
+            if any(part is None for part in parts):
+                return None
+            return f"{parts[0]} 上位类 {parts[1]}"
+        if name in {"EquivalentClasses", "DisjointClasses"}:
+            if len(children) < 2:
+                return None
+            parts = [class_expr(child, 0) for child in children]
+            if any(part is None for part in parts):
+                return None
+            if name == "EquivalentClasses":
+                return "等价类 " + " = ".join(part for part in parts if part)
+            return "互不相交 " + " ≠ ".join(part for part in parts if part)
+        if name == "DisjointUnion":
+            if len(children) < 3:
+                return None
+            head = entity_name(children[0], {"Class"})
+            parts = [class_expr(child, 0) for child in children[1:]]
+            if head is None or any(part is None for part in parts):
+                return None
+            return f"互不相交并集 {head} = " + "、".join(part for part in parts if part)
+        if name == "SubObjectPropertyOf":
+            if len(children) != 2:
+                return None
+            target = object_property(children[1])
+            if target is None:
+                return None
+            if tag(children[0]) == "ObjectPropertyChain":
+                chain = children[0]
+                if set(chain.attrib) or not blank(chain) or len(chain) < 2:
+                    return None
+                parts = [object_property(child) for child in chain]
+                if any(part is None for part in parts):
+                    return None
+                joined = " → ".join(part for part in parts if part)
+                return f"属性链 {joined} 上位 {target}"
+            source = object_property(children[0])
+            return f"{source} 上位对象属性 {target}" if source else None
+        if name in {
+            "EquivalentObjectProperties",
+            "DisjointObjectProperties",
+            "EquivalentDataProperties",
+            "DisjointDataProperties",
+        }:
+            if len(children) < 2:
+                return None
+            if "Object" in name:
+                parts = [object_property(child) for child in children]
+                kind = "对象属性"
+            else:
+                parts = [entity_name(child, {"DataProperty"}) for child in children]
+                kind = "数据属性"
+            if any(part is None for part in parts):
+                return None
+            if name.startswith("Equivalent"):
+                return f"等价{kind} " + " = ".join(part for part in parts if part)
+            return f"互不相交{kind} " + " ≠ ".join(part for part in parts if part)
+        if name == "InverseObjectProperties":
+            if len(children) != 2:
+                return None
+            parts = [object_property(child) for child in children]
+            if any(part is None for part in parts):
+                return None
+            return f"逆属性 {parts[0]} ↔ {parts[1]}"
+        if name in {
+            "ObjectPropertyDomain",
+            "ObjectPropertyRange",
+            "DataPropertyDomain",
+            "DataPropertyRange",
+        }:
+            if len(children) != 2:
+                return None
+            if name.startswith("Object"):
+                prop = object_property(children[0])
+                filler = class_expr(children[1], 0)
+            else:
+                prop = entity_name(children[0], {"DataProperty"})
+                filler = (
+                    class_expr(children[1], 0)
+                    if name == "DataPropertyDomain"
+                    else data_range(children[1], 0)
+                )
+            if prop is None or filler is None:
+                return None
+            word = "定义域" if name.endswith("Domain") else "值域"
+            return f"{prop} {word} {filler}"
+        if name == "SubDataPropertyOf":
+            if len(children) != 2:
+                return None
+            parts = [entity_name(child, {"DataProperty"}) for child in children]
+            if any(part is None for part in parts):
+                return None
+            return f"{parts[0]} 上位数据属性 {parts[1]}"
+        if name in _OWX_CHARACTERISTICS:
+            if len(children) != 1:
+                return None
+            if name == "FunctionalDataProperty":
+                prop = entity_name(children[0], {"DataProperty"})
+            else:
+                prop = object_property(children[0])
+            return f"{_OWX_CHARACTERISTICS[name]} {prop}" if prop else None
+        if name == "DatatypeDefinition":
+            if len(children) != 2:
+                return None
+            head = entity_name(children[0], {"Datatype"})
+            filler = data_range(children[1], 0)
+            if head is None or filler is None:
+                return None
+            return f"数据类型定义 {head} = {filler}"
+        if name == "HasKey":
+            if len(children) < 2:
+                return None
+            head = class_expr(children[0], 0)
+            if head is None:
+                return None
+            props: list[str] = []
+            for child in children[1:]:
+                prop = (
+                    object_property(child)
+                    if tag(child) in {"ObjectProperty", "ObjectInverseOf"}
+                    else entity_name(child, {"DataProperty"})
+                )
+                if prop is None:
+                    return None
+                props.append(prop)
+            return f"键属性 {head}：{'、'.join(props)}"
+        if name in {"SameIndividual", "DifferentIndividuals"}:
+            if len(children) < 2:
+                return None
+            parts = [individual(child) for child in children]
+            if any(part is None for part in parts):
+                return None
+            if name == "SameIndividual":
+                return "相同个体 " + " = ".join(part for part in parts if part)
+            return "不同个体 " + " ≠ ".join(part for part in parts if part)
+        if name == "ClassAssertion":
+            if len(children) != 2:
+                return None
+            expr = class_expr(children[0], 0)
+            who = individual(children[1])
+            if expr is None or who is None:
+                return None
+            return f"类型 {who}：{expr}"
+        if name in {
+            "ObjectPropertyAssertion",
+            "NegativeObjectPropertyAssertion",
+            "DataPropertyAssertion",
+            "NegativeDataPropertyAssertion",
+        }:
+            if len(children) != 3:
+                return None
+            subject = individual(children[1])
+            if subject is None:
+                return None
+            negative = "非 " if name.startswith("Negative") else ""
+            if "Object" in name:
+                prop = object_property(children[0])
+                value = individual(children[2])
+            else:
+                prop = entity_name(children[0], {"DataProperty"})
+                value = literal(children[2])
+            if prop is None or value is None:
+                return None
+            return f"事实 {negative}{subject} {prop} → {value}"
+        if name == "AnnotationAssertion":
+            if len(children) != 3:
+                return None
+            prop = entity_name(children[0], {"AnnotationProperty"})
+            subject = (
+                individual(children[1])
+                if tag(children[1]) == "AnonymousIndividual"
+                else iri_value(children[1])
+            )
+            value = annotation_value(children[2])
+            if prop is None or subject is None or value is None:
+                return None
+            return f"标注 {subject} {prop}：{value}"
+        if name == "SubAnnotationPropertyOf":
+            if len(children) != 2:
+                return None
+            parts = [entity_name(child, {"AnnotationProperty"}) for child in children]
+            if any(part is None for part in parts):
+                return None
+            return f"{parts[0]} 上位标注属性 {parts[1]}"
+        if name in {"AnnotationPropertyDomain", "AnnotationPropertyRange"}:
+            if len(children) != 2:
+                return None
+            prop = entity_name(children[0], {"AnnotationProperty"})
+            filler = iri_value(children[1])
+            if prop is None or filler is None:
+                return None
+            word = "定义域" if name.endswith("Domain") else "值域"
+            return f"{prop} {word} {filler}"
+        return None
+
+    ontology_iri = root.attrib.get("ontologyIRI", "").strip()
+    if ontology_iri:
+        if any(char.isspace() for char in ontology_iri):
+            return []
+        if not add(f"本体 {ontology_iri}"):
+            return []
+    phase = 0  # 0 Prefix / 1 Import / 2 Annotation / 3 公理
+    axioms = 0
+    for child in root:
+        name = tag(child)
+        if name == "Prefix":
+            if phase != 0 or len(child) or not blank(child):
+                return []
+            if set(child.attrib) != {"name", "fullIRI"}:
+                return []
+            prefix = child.attrib["name"].strip()
+            full = child.attrib["fullIRI"].strip()
+            if not prefix.endswith(":") or not full:
+                return []
+            key = prefix[:-1]
+            if key in prefixes or any(char.isspace() for char in prefix + full):
+                return []
+            prefixes.add(key)
+            continue
+        if name == "Import":
+            if phase > 1 or len(child) or set(child.attrib):
+                return []
+            phase = 1
+            target = (child.text or "").strip()
+            if not target or any(char.isspace() for char in target):
+                return []
+            if not add(f"导入 {target}"):
+                return lines if axioms else []
+            continue
+        if name == "Annotation":
+            if phase > 2:
+                return []
+            phase = 2
+            rendered = annotation_lines(child)
+            if rendered is None:
+                return []
+            for line in rendered:
+                if not add(line):
+                    return lines if axioms else []
+            continue
+        if name not in _OWX_AXIOMS:
+            return []
+        phase = 3
+        # 剥离公理标注（Annotation 必须打头）。
+        stripped = ElementTree.Element(child.tag, dict(child.attrib))
+        stripped.text = child.text
+        notes: list[str] = []
+        seen_body = False
+        for piece in child:
+            if tag(piece) == "Annotation" and not seen_body:
+                rendered = annotation_lines(piece)
+                if rendered is None:
+                    return []
+                notes.extend(rendered)
+            else:
+                seen_body = True
+                stripped.append(piece)
+        line = axiom_line(stripped)
+        if line is None:
+            return []
+        axioms += 1
+        if not add(line):
+            return lines
+        for note in notes:
+            if not add(note):
+                return lines
+    if not axioms or len(lines) < 2:
+        return []
+    return lines
+
+
+def _expand_owx(document: Path) -> list[tuple[str, str]]:
+    """展开 OWL/XML 本体 → [(text, URL)]。
+
+    与 Manchester 本体同缓存
+    口径（ADR-1023）：声明与
+    公理抽成单个纯文本 .txt
+    进 typetype-import-owx
+    缓存；坏文件/没有公理回
+    []，调用方按空包承接。
+    只读本地文件。行/字数
+    封顶同 Manchester 本体。
+    """
+    if not document.name.lower().endswith(OWX_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-owx")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "OWX", _owx_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -55150,6 +55910,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_omn(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(OWX_SUFFIXES):
+            # ADR-1023：OWL/XML 本体
+            # 抽成单个文本进文本组
+            # （占原文件在队列中的
+            # 位置）；不存在的无从
+            # 展开、不按后缀照收
+            # （同 Manchester 本体）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_owx(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
