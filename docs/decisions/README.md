@@ -1047,6 +1047,7 @@
 | 1028 | [ASP 回答集程序 .lp 导入](./1028-lp-import.md) | 2026-12-26 | accepted |
 | 1029 | [SMT-LIB 约束问题 .smt2 导入](./1029-smt2-import.md) | 2026-12-26 | accepted |
 | 1030 | [TPTP 定理证明问题 .tptp 导入](./1030-tptp-import.md) | 2026-12-26 | accepted |
+| 1031 | [TLA+ 规约 .tla 导入](./1031-tla-import.md) | 2026-12-26 | accepted |
 
 ---
 

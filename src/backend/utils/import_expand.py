@@ -2079,6 +2079,12 @@ SMT2_SUFFIXES = (".smt2",)
 # Prolog 同名冲突多，
 # 不认）。
 TPTP_SUFFIXES = (".tptp",)
+# TLA+ 规约后缀（ADR-1031）：.tla 是 TLA+ 形式化规约文件
+# （MODULE 头尾 + EXTENDS/常量/变量/定义/定理等单元）。
+# 判定一律 name.lower().endswith；没有模块头尾/未知顶层
+# 行/声明形不符/没有定义整份拒绝，不做模型检查、不跟
+# EXTENDS/INSTANCE。只认专用扩展名 .tla。
+TLA_SUFFIXES = (".tla",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3227,6 +3233,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 正文占原文件
                 # 位置。
                 for member_kind, member_url in _expand_tptp(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(TLA_SUFFIXES):
+                # ADR-1031：夹内 TLA+ 规约同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_tla(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -57599,6 +57611,311 @@ def _expand_tptp(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "TPTP", _tptp_lines(document))
 
 
+# ---- TLA+ 规约展开（ADR-1031） ----
+_MAX_TLA_LINES = 100_000
+_MAX_TLA_TEXT_CHARS = 16_000_000
+_TLA_KEYWORD_LABELS = {
+    "EXTENDS": "扩展",
+    "CONSTANTS": "常量",
+    "CONSTANT": "常量",
+    "VARIABLES": "变量",
+    "VARIABLE": "变量",
+    "ASSUME": "假定",
+    "AXIOM": "公理",
+    "THEOREM": "定理",
+    "LEMMA": "引理",
+    "PROPOSITION": "命题",
+    "COROLLARY": "推论",
+    "INSTANCE": "实例",
+    "RECURSIVE": "递归",
+    "USE": "使用",
+    "HIDE": "隐藏",
+}
+_TLA_IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
+
+
+def _tla_lines(document: Path) -> list[str]:
+    """一份 TLA+ 规约 → 单元行（坏回空）。
+
+    .tla 是 TLA+ 形式化规约文件：---- MODULE 名 ---- 头、
+    ==== 尾，中间是 EXTENDS / CONSTANTS / VARIABLES /
+    定义（名 == 表达式）/ ASSUME / THEOREM / INSTANCE 等
+    顶层单元，\\* 行注释与 (* *) 可嵌套块注释，字符串
+    "..."。抽取口径：各单元逐条折成一行并带中文类别标签，
+    只渲染不做模型检查、不调 TLC、不跟 EXTENDS/INSTANCE
+    去读外部模块。编码走 decode_local_text 单点；文件封顶
+    64MiB，行/字数封顶同 TPTP 问题。没有模块头尾、头尾
+    外有正文、未知顶层行、声明形不符、括号/字符串/注释
+    不闭合、没有任何定义/定理/假定整份拒绝。只认专用扩展
+    名 .tla。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_TLA_LINES or len(text) > _MAX_TLA_TEXT_CHARS:
+        return []
+
+    # 去注释（保留行结构与字符串）：\* 行注释、(* *) 嵌套块注释。
+    cleaned: list[str] = []
+    depth = 0
+    for raw in text.splitlines():
+        out = ""
+        pos = 0
+        while pos < len(raw):
+            if depth:
+                if raw.startswith("(*", pos):
+                    depth += 1
+                    pos += 2
+                elif raw.startswith("*)", pos):
+                    depth -= 1
+                    pos += 2
+                else:
+                    pos += 1
+                continue
+            if raw.startswith("\\*", pos):
+                break
+            if raw.startswith("(*", pos):
+                depth = 1
+                pos += 2
+                continue
+            char = raw[pos]
+            if char == '"':
+                end = pos + 1
+                closed = False
+                while end < len(raw):
+                    if raw[end] == "\\":
+                        end += 2
+                        continue
+                    if raw[end] == '"':
+                        closed = True
+                        end += 1
+                        break
+                    end += 1
+                if not closed:
+                    return []
+                out += raw[pos:end]
+                pos = end
+                continue
+            out += char
+            pos += 1
+        cleaned.append(out)
+    if depth:
+        return []
+
+    header_re = re.compile(rf"^\s*-{{4,}}\s*MODULE\s+({_TLA_IDENT})\s*-{{4,}}\s*$")
+    footer_re = re.compile(r"^\s*={4,}\s*$")
+    header_at = None
+    module_name = ""
+    footer_at = None
+    for index, line in enumerate(cleaned):
+        if header_at is None:
+            match = header_re.match(line)
+            if match:
+                header_at = index
+                module_name = match.group(1)
+            elif line.strip():
+                return []
+        elif footer_at is None:
+            if footer_re.match(line):
+                footer_at = index
+        elif line.strip():
+            return []
+    if header_at is None or footer_at is None:
+        return []
+    body = cleaned[header_at + 1 : footer_at]
+
+    # 括号对账（字符串已在去注释时验闭合，这里先抹掉字符串内容）。
+    scrubbed = re.sub(r'"(?:\\.|[^"\\])*"', '""', "\n".join(body))
+    pairs = {")": "(", "]": "[", "}": "{"}
+    stack: list[str] = []
+    angle = 0
+    pos = 0
+    while pos < len(scrubbed):
+        if scrubbed.startswith("<<", pos):
+            angle += 1
+            pos += 2
+            continue
+        if scrubbed.startswith(">>", pos):
+            angle -= 1
+            if angle < 0:
+                return []
+            pos += 2
+            continue
+        char = scrubbed[pos]
+        if char in "([{":
+            stack.append(char)
+            if len(stack) > 512:
+                return []
+        elif char in ")]}":
+            if not stack or stack.pop() != pairs[char]:
+                return []
+        pos += 1
+    if stack or angle:
+        return []
+
+    # 顶层单元切分：单元头在行首（无缩进），续行须缩进或以
+    # 运算符/证明步开头；---- 分隔线单独成界不渲染。
+    keyword_re = re.compile(
+        r"^(EXTENDS|CONSTANTS?|VARIABLES?|ASSUME|AXIOM|THEOREM|"
+        r"LEMMA|PROPOSITION|COROLLARY|INSTANCE|RECURSIVE|USE|HIDE)\b\s*(.*)$"
+    )
+    define_re = re.compile(
+        rf"^(?:{_TLA_IDENT}(?:\s*\([^()]*\))?|"
+        rf"(?:{_TLA_IDENT}|_)\s+(?:\\{_TLA_IDENT}|[^\w\s]+)\s+"
+        rf"(?:{_TLA_IDENT}|_)|"
+        rf"(?:\\{_TLA_IDENT}|[^\w\s]+)\s+(?:{_TLA_IDENT}|_)|"
+        rf"(?:{_TLA_IDENT}|_)\s+(?:\\{_TLA_IDENT}|[^\w\s]+))"
+        r"\s*==(?!=)\s*(.*)$"
+    )
+    units: list[tuple[str, list[str]]] = []
+    for line in body:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if re.fullmatch(r"-{4,}", stripped):
+            units.append(("separator", []))
+            continue
+        indented = line[:1] in {" ", "\t"}
+        local = False
+        head = stripped
+        if not indented and head.startswith("LOCAL "):
+            local = True
+            head = head[len("LOCAL ") :].lstrip()
+        if not indented:
+            match = keyword_re.match(head)
+            if match:
+                label = _TLA_KEYWORD_LABELS[match.group(1)]
+                if local:
+                    label = "本地" + label
+                units.append((label, [head]))
+                continue
+            if define_re.match(head):
+                units.append(("本地定义" if local else "定义", [head]))
+                continue
+            if local:
+                return []
+            # 证明续行（PROOF/BY/QED/<n> 步）挂在当前单元下。
+            if units and re.match(
+                r"^(PROOF|BY|OBVIOUS|OMITTED|QED)\b|^<\d+>", stripped
+            ):
+                units[-1][1].append(stripped)
+                continue
+            # 运算符开头的续行（/\ \/ [] 等对齐在行首的写法）。
+            if units and re.match(r"^(/\\|\\/|\[\]|<>|=>|<=>|~|CASE\b|\[\])", stripped):
+                units[-1][1].append(stripped)
+                continue
+            return []
+        if not units or units[-1][0] == "separator":
+            return []
+        units[-1][1].append(stripped)
+
+    def split_top(items: str) -> list[str] | None:
+        parts: list[str] = []
+        current = ""
+        level = 0
+        for char in items:
+            if char in "([{":
+                level += 1
+            elif char in ")]}":
+                level -= 1
+            if char == "," and level == 0:
+                parts.append(current.strip())
+                current = ""
+            else:
+                current += char
+        parts.append(current.strip())
+        if any(not part for part in parts):
+            return None
+        return parts
+
+    lines = [f"TLA+ 规约 {module_name}"]
+    content_units = 0
+    for label, parts in units:
+        if label == "separator":
+            continue
+        joined = " ".join(parts)
+        joined = re.sub(r"\s+", " ", joined).strip()
+        keyword = joined.split(" ", 1)[0]
+        rest = joined[len(keyword) :].strip()
+        base_label = label.removeprefix("本地")
+        if base_label in {"扩展", "常量", "变量", "递归"}:
+            names = split_top(rest)
+            if names is None:
+                return []
+            for name in names:
+                if re.fullmatch(rf"{_TLA_IDENT}(\s*\(\s*_(\s*,\s*_)*\s*\))?", name):
+                    continue
+                if base_label == "常量" and re.fullmatch(
+                    rf"_\s+(?:\\{_TLA_IDENT}|[^\w\s]+)\s+_", name
+                ):
+                    continue
+                return []
+        elif base_label == "实例":
+            match = re.fullmatch(rf"({_TLA_IDENT})(\s+WITH\s+.+)?", rest)
+            if not match:
+                return []
+            if match.group(2):
+                assigns = split_top(rest.split("WITH", 1)[1].strip())
+                if assigns is None or any(
+                    not re.match(rf"^{_TLA_IDENT}\s*<-", item) for item in assigns
+                ):
+                    return []
+        elif base_label in {"定义", "假定", "公理", "定理", "引理", "命题", "推论"}:
+            if base_label == "定义":
+                match = define_re.match(joined)
+                if not match or not match.group(1).strip():
+                    return []
+                expr = match.group(1).strip()
+            else:
+                if not rest:
+                    return []
+                expr = rest
+                named = re.match(rf"^{_TLA_IDENT}\s*==\s*(.+)$", rest)
+                if named:
+                    expr = named.group(1).strip()
+            if re.match(r"^(/\\|\\/|\[\]|<>|=>|<=>|,|\)|\]|})", expr) or re.search(
+                r"(/\\|\\/|\[\]|<>|=>|<=>|==|,|\()\s*$", expr
+            ):
+                # 定理的 PROOF 续行不算表达式尾；带证明时放宽尾检。
+                if "PROOF" not in joined and not re.search(r"<\d+>", joined):
+                    return []
+            content_units += 1
+        elif base_label in {"使用", "隐藏"}:
+            if not rest:
+                return []
+        else:
+            return []
+        lines.append(f"{label} {joined}")
+    if content_units == 0:
+        return []
+    if len(lines) > _MAX_TLA_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_TLA_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_tla(document: Path) -> list[tuple[str, str]]:
+    """展开 TLA+ 规约 → [(text, URL)]。
+
+    与 TPTP 问题同缓存口径（ADR-1031）：单元抽成单个纯
+    文本 .txt 进 typetype-import-tla 缓存；坏文件/没有定
+    义回 []，调用方按空包承接。只读本地文件，不做模型检
+    查、不跟 EXTENDS/INSTANCE。行/字数封顶同 TPTP 问题。
+    """
+    if not document.name.lower().endswith(TLA_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-tla")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "TLA", _tla_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -59266,6 +59583,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_tptp(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(TLA_SUFFIXES):
+            # ADR-1031：TLA+ 规约抽成单个文本进文本组（占原文件
+            # 在队列中的位置）；不存在的无从展开、不按后缀照收
+            # （同 TPTP 问题）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_tla(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
