@@ -1937,6 +1937,16 @@ N3_SUFFIXES = (".n3",)
 # 未知元素整份拒绝。只认专
 # 用扩展名 .rif。
 RIF_SUFFIXES = (".rif",)
+# OWL 函数语法后缀
+# （ADR-1019）：.ofn 是
+# OWL 2 函数语法（Prefix/
+# Ontology/Declaration/
+# 公理与断言）。判定一律
+# name.lower().endswith；没
+# 有 Ontology、没有公理、
+# 未知构造整份拒绝。只认专
+# 用扩展名 .ofn。
+OFN_SUFFIXES = (".ofn",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2987,6 +2997,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 开，抽出的正文占原
                 # 文件位置。
                 for member_kind, member_url in _expand_rif(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(OFN_SUFFIXES):
+                # ADR-1019：夹内 OWL
+                # 本体同顶层口径展
+                # 开，抽出的正文占原
+                # 文件位置。
+                for member_kind, member_url in _expand_ofn(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -51301,6 +51319,541 @@ def _expand_rif(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "RIF", _rif_lines(document))
 
 
+_MAX_OFN_LINES = 100_000
+_MAX_OFN_TEXT_CHARS = 16_000_000
+
+
+def _ofn_lines(document: Path) -> list[str]:
+    """一份 OWL 函数语法 → 本体行（坏回空）。
+
+    .ofn 是 OWL 2 函数语法
+    （Prefix 前缀声明、
+    Ontology 本体头、Import
+    导入、Declaration 声明、
+    SubClassOf/EquivalentClasses
+    等类公理、属性公理、个体
+    断言、AnnotationAssertion
+    标注断言；类表达式有交/并/
+    补、存在/全称限制、基数限
+    制）。抽取口径：导入逐行，
+    每条声明/公理/断言渲染成
+    一行可读关系，前缀声明不
+    进正文。编码走
+    decode_local_text 单点；
+    文件封顶 64MiB，行/字数
+    封顶同 RIF。没有 Ontology、
+    没有公理、构造子/公理形不
+    对、未知构造整份拒绝，不运
+    行推理引擎、不跟随 Import。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+
+    class Bad(Exception):
+        pass
+
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    size = len(text)
+    while pos < size:
+        char = text[pos]
+        if char.isspace():
+            pos += 1
+            continue
+        if char in "()":
+            tokens.append((char, char))
+            pos += 1
+            continue
+        if text.startswith(":=", pos):
+            tokens.append((":=", ":="))
+            pos += 2
+            continue
+        if text.startswith("^^", pos):
+            tokens.append(("^^", "^^"))
+            pos += 2
+            continue
+        if char == "<":
+            end = text.find(">", pos + 1)
+            if end < 0:
+                return []
+            iri = text[pos + 1 : end]
+            if not iri or any(c.isspace() for c in iri):
+                return []
+            tokens.append(("iri", iri))
+            pos = end + 1
+            continue
+        if char == '"':
+            if text.startswith('"""', pos):
+                end = text.find('"""', pos + 3)
+                if end < 0:
+                    return []
+                tokens.append(("str", text[pos + 3 : end]))
+                pos = end + 3
+                continue
+            buf: list[str] = []
+            pos += 1
+            closed = False
+            while pos < size:
+                char = text[pos]
+                if char == '"':
+                    closed = True
+                    pos += 1
+                    break
+                if char == "\n":
+                    return []
+                if char == chr(92) and pos + 1 < size:
+                    nxt = text[pos + 1]
+                    buf.append({"n": "\n", "t": "\t", "r": "\r"}.get(nxt, nxt))
+                    pos += 2
+                    continue
+                buf.append(char)
+                pos += 1
+            if not closed:
+                return []
+            tokens.append(("str", "".join(buf)))
+            continue
+        if char == "@":
+            end = pos + 1
+            while end < size and (text[end].isalpha() or text[end] == "-"):
+                end += 1
+            if end == pos + 1:
+                return []
+            tokens.append(("lang", text[pos + 1 : end]))
+            pos = end
+            continue
+        end = pos
+        while end < size:
+            if text[end].isspace() or text[end] in '()<>"':
+                break
+            if text.startswith(":=", end) or text.startswith("^^", end):
+                break
+            end += 1
+        word = text[pos:end]
+        if not word or "#" in word:
+            return []
+        tokens.append(("word", word))
+        pos = end
+    if not tokens or len(tokens) > 2_000_000:
+        return []
+
+    index = 0
+    nodes = 0
+
+    def parse_expr(depth: int):
+        nonlocal index, nodes
+        nodes += 1
+        if depth > 100 or nodes > 1_000_000 or index >= len(tokens):
+            raise Bad
+        kind, value = tokens[index]
+        if kind == "(":
+            index += 1
+            items = []
+            while index < len(tokens) and tokens[index][0] != ")":
+                items.append(parse_expr(depth + 1))
+            if index >= len(tokens):
+                raise Bad
+            index += 1
+            return ("list", items)
+        if kind == "iri":
+            index += 1
+            return ("iri", value)
+        if kind == "str":
+            index += 1
+            if index < len(tokens) and tokens[index][0] == "^^":
+                index += 1
+                if index >= len(tokens) or tokens[index][0] not in (
+                    "word",
+                    "iri",
+                ):
+                    raise Bad
+                index += 1
+            elif index < len(tokens) and tokens[index][0] == "lang":
+                index += 1
+            return ("lit", value)
+        if kind != "word":
+            raise Bad
+        index += 1
+        if (
+            index < len(tokens)
+            and tokens[index][0] == "("
+            and value[0].isalpha()
+            and value.isalnum()
+        ):
+            index += 1
+            args = []
+            while index < len(tokens) and tokens[index][0] != ")":
+                if tokens[index][0] == ":=":
+                    args.append((":=", ""))
+                    index += 1
+                    continue
+                args.append(parse_expr(depth + 1))
+            if index >= len(tokens):
+                raise Bad
+            index += 1
+            return ("node", value, args)
+        return ("atom", value)
+
+    def local_name(expr) -> str:
+        kind = expr[0]
+        if kind == "iri":
+            value = expr[1].rstrip("/#")
+            return value.rsplit("#", 1)[-1].rsplit("/", 1)[-1] or expr[1]
+        if kind == "lit":
+            return expr[1]
+        if kind != "atom":
+            raise Bad
+        value = expr[1]
+        if value.startswith("_:"):
+            return value[2:]
+        if ":" in value:
+            head, _, tail = value.partition(":")
+            if tail:
+                return tail
+            return head or value
+        return value
+
+    def render(expr, depth: int = 0) -> str:
+        if depth > 100:
+            raise Bad
+        if expr[0] in ("atom", "iri", "lit"):
+            return local_name(expr)
+        if expr[0] != "node":
+            raise Bad
+        name, args = expr[1], expr[2]
+        if name in (
+            "Class",
+            "ObjectProperty",
+            "DataProperty",
+            "AnnotationProperty",
+            "NamedIndividual",
+            "Datatype",
+        ):
+            if len(args) != 1:
+                raise Bad
+            return local_name(args[0])
+        if name in (
+            "ObjectIntersectionOf",
+            "ObjectUnionOf",
+            "DataIntersectionOf",
+            "DataUnionOf",
+        ):
+            if len(args) < 2:
+                raise Bad
+            joiner = " 且 " if "Intersection" in name else " 或 "
+            return "（" + joiner.join(render(a, depth + 1) for a in args) + "）"
+        if name in ("ObjectComplementOf", "DataComplementOf"):
+            if len(args) != 1:
+                raise Bad
+            return "非 " + render(args[0], depth + 1)
+        if name in ("ObjectOneOf", "DataOneOf"):
+            if not args:
+                raise Bad
+            return "{" + "、".join(render(a, depth + 1) for a in args) + "}"
+        if name in (
+            "ObjectSomeValuesFrom",
+            "ObjectAllValuesFrom",
+            "DataSomeValuesFrom",
+            "DataAllValuesFrom",
+        ):
+            if len(args) < 2:
+                raise Bad
+            props = "、".join(render(a, depth + 1) for a in args[:-1])
+            filler = render(args[-1], depth + 1)
+            if name.startswith("ObjectSome"):
+                return f"存在 {props} 指向 {filler}"
+            if name.startswith("ObjectAll"):
+                return f"所有 {props} 都指向 {filler}"
+            if name.startswith("DataSome"):
+                return f"存在 {props} 取值 {filler}"
+            return f"所有 {props} 都取值 {filler}"
+        if name in ("ObjectHasValue", "DataHasValue"):
+            if len(args) != 2:
+                raise Bad
+            return f"{render(args[0], depth + 1)} 为 {render(args[1], depth + 1)}"
+        if name == "ObjectHasSelf":
+            if len(args) != 1:
+                raise Bad
+            return f"{render(args[0], depth + 1)} 指向自身"
+        if name in (
+            "ObjectMinCardinality",
+            "ObjectMaxCardinality",
+            "ObjectExactCardinality",
+            "DataMinCardinality",
+            "DataMaxCardinality",
+            "DataExactCardinality",
+        ):
+            if len(args) not in (2, 3) or args[0][0] != "atom":
+                raise Bad
+            count = args[0][1]
+            if not count.isdigit():
+                raise Bad
+            label = "至少" if "Min" in name else "至多" if "Max" in name else "恰好"
+            prop = render(args[1], depth + 1)
+            if len(args) == 3:
+                return f"{label} {count} 个 {prop}（{render(args[2], depth + 1)}）"
+            return f"{label} {count} 个 {prop}"
+        if name == "DatatypeRestriction":
+            if len(args) < 3 or len(args) % 2 == 0:
+                raise Bad
+            facets = []
+            for i in range(1, len(args), 2):
+                facets.append(f"{local_name(args[i])} {render(args[i + 1], depth + 1)}")
+            return f"{local_name(args[0])}（{'；'.join(facets)}）"
+        if name == "ObjectInverseOf":
+            if len(args) != 1:
+                raise Bad
+            return f"{render(args[0], depth + 1)} 的逆"
+        if name == "ObjectPropertyChain":
+            if len(args) < 2:
+                raise Bad
+            return " ∘ ".join(render(a, depth + 1) for a in args)
+        if name == "Annotation":
+            if len(args) < 2:
+                raise Bad
+            return f"{render(args[-2], depth + 1)} {render(args[-1], depth + 1)}"
+        raise Bad
+
+    def axiom_line(expr) -> str:
+        if expr[0] != "node":
+            raise Bad
+        name, args = expr[1], list(expr[2])
+        notes = []
+        while args and args[0][0] == "node" and args[0][1] == "Annotation":
+            notes.append(render(args.pop(0)))
+        suffix = f"（标注 {'；'.join(notes)}）" if notes else ""
+        line = ""
+        if name == "Declaration":
+            if len(args) != 1 or args[0][0] != "node":
+                raise Bad
+            labels = {
+                "Class": "类",
+                "ObjectProperty": "对象属性",
+                "DataProperty": "数据属性",
+                "AnnotationProperty": "标注属性",
+                "NamedIndividual": "个体",
+                "Datatype": "数据类型",
+            }
+            if args[0][1] not in labels:
+                raise Bad
+            line = f"{labels[args[0][1]]} {render(args[0])}"
+        elif name == "SubClassOf":
+            if len(args) != 2:
+                raise Bad
+            line = f"{render(args[0])} 是 {render(args[1])} 的子类"
+        elif name in (
+            "EquivalentClasses",
+            "EquivalentObjectProperties",
+            "EquivalentDataProperties",
+        ):
+            if len(args) < 2:
+                raise Bad
+            rendered = [render(a) for a in args]
+            line = (
+                f"{rendered[0]} 与 {rendered[1]} 等价"
+                if len(rendered) == 2
+                else "等价：" + "、".join(rendered)
+            )
+        elif name in (
+            "DisjointClasses",
+            "DisjointObjectProperties",
+            "DisjointDataProperties",
+        ):
+            if len(args) < 2:
+                raise Bad
+            line = "互不相交：" + "、".join(render(a) for a in args)
+        elif name == "DisjointUnion":
+            if len(args) < 3:
+                raise Bad
+            rest = "、".join(render(a) for a in args[1:])
+            line = f"{render(args[0])} 是 {rest} 的不交并"
+        elif name in (
+            "SubObjectPropertyOf",
+            "SubDataPropertyOf",
+            "SubAnnotationPropertyOf",
+        ):
+            if len(args) != 2:
+                raise Bad
+            line = f"{render(args[0])} 是 {render(args[1])} 的子属性"
+        elif name == "InverseObjectProperties":
+            if len(args) != 2:
+                raise Bad
+            line = f"{render(args[0])} 与 {render(args[1])} 互逆"
+        elif name in (
+            "ObjectPropertyDomain",
+            "DataPropertyDomain",
+            "AnnotationPropertyDomain",
+        ):
+            if len(args) != 2:
+                raise Bad
+            line = f"{render(args[0])} 的定义域是 {render(args[1])}"
+        elif name in (
+            "ObjectPropertyRange",
+            "DataPropertyRange",
+            "AnnotationPropertyRange",
+        ):
+            if len(args) != 2:
+                raise Bad
+            line = f"{render(args[0])} 的值域是 {render(args[1])}"
+        elif name in (
+            "FunctionalObjectProperty",
+            "InverseFunctionalObjectProperty",
+            "ReflexiveObjectProperty",
+            "IrreflexiveObjectProperty",
+            "SymmetricObjectProperty",
+            "AsymmetricObjectProperty",
+            "TransitiveObjectProperty",
+            "FunctionalDataProperty",
+        ):
+            if len(args) != 1:
+                raise Bad
+            labels = {
+                "FunctionalObjectProperty": "函数性对象属性",
+                "InverseFunctionalObjectProperty": "逆函数性对象属性",
+                "ReflexiveObjectProperty": "自反对象属性",
+                "IrreflexiveObjectProperty": "非自反对象属性",
+                "SymmetricObjectProperty": "对称对象属性",
+                "AsymmetricObjectProperty": "非对称对象属性",
+                "TransitiveObjectProperty": "传递对象属性",
+                "FunctionalDataProperty": "函数性数据属性",
+            }
+            line = f"{render(args[0])} 是{labels[name]}"
+        elif name == "DatatypeDefinition":
+            if len(args) != 2:
+                raise Bad
+            line = f"数据类型 {render(args[0])} 定义为 {render(args[1])}"
+        elif name == "HasKey":
+            if len(args) != 3 or args[1][0] != "list" or args[2][0] != "list":
+                raise Bad
+            keys = [render(a) for a in args[1][1] + args[2][1]]
+            if not keys:
+                raise Bad
+            line = f"{render(args[0])} 的键：" + "、".join(keys)
+        elif name == "SameIndividual":
+            if len(args) < 2:
+                raise Bad
+            line = "同一：" + "、".join(render(a) for a in args)
+        elif name == "DifferentIndividuals":
+            if len(args) < 2:
+                raise Bad
+            line = "互不相同：" + "、".join(render(a) for a in args)
+        elif name == "ClassAssertion":
+            if len(args) != 2:
+                raise Bad
+            line = f"{render(args[1])} 是 {render(args[0])}"
+        elif name in ("ObjectPropertyAssertion", "DataPropertyAssertion"):
+            if len(args) != 3:
+                raise Bad
+            line = f"{render(args[1])} {render(args[0])} {render(args[2])}"
+        elif name in (
+            "NegativeObjectPropertyAssertion",
+            "NegativeDataPropertyAssertion",
+        ):
+            if len(args) != 3:
+                raise Bad
+            line = f"{render(args[1])} 没有 {render(args[0])} {render(args[2])}"
+        elif name == "AnnotationAssertion":
+            if len(args) != 3:
+                raise Bad
+            line = f"{render(args[1])} {render(args[0])} {render(args[2])}"
+        else:
+            raise Bad
+        return line + suffix
+
+    lines: list[str] = []
+    state = {"total": 0, "content": 0}
+
+    def add(line: str) -> None:
+        line = " ".join(line.split())
+        if not line:
+            return
+        if len(lines) >= _MAX_OFN_LINES:
+            return
+        if state["total"] + len(line) > _MAX_OFN_TEXT_CHARS:
+            return
+        state["total"] += len(line)
+        lines.append(line)
+
+    try:
+        add("OWL 本体")
+        ontology = None
+        while index < len(tokens):
+            expr = parse_expr(0)
+            if expr[0] != "node":
+                raise Bad
+            if expr[1] == "Prefix":
+                args = expr[2]
+                if ontology is not None:
+                    raise Bad
+                if len(args) == 2:
+                    marker, iri = args
+                    if marker[0] != ":=" or iri[0] != "iri":
+                        raise Bad
+                elif len(args) == 3:
+                    name_expr, marker, iri = args
+                    if name_expr[0] != "atom" or marker[0] != ":=":
+                        raise Bad
+                    if iri[0] != "iri":
+                        raise Bad
+                else:
+                    raise Bad
+                continue
+            if expr[1] == "Ontology" and ontology is None:
+                ontology = expr
+                continue
+            raise Bad
+        if ontology is None:
+            raise Bad
+        args = list(ontology[2])
+        iris = []
+        while args and args[0][0] == "iri" and len(iris) < 2:
+            iris.append(args.pop(0)[1])
+        if iris:
+            add(f"本体 {iris[0]}")
+        for arg in args:
+            if arg[0] != "node":
+                raise Bad
+            if arg[1] == "Import":
+                if len(arg[2]) != 1 or arg[2][0][0] != "iri":
+                    raise Bad
+                add(f"导入 {arg[2][0][1]}")
+            elif arg[1] == "Annotation":
+                add("标注 " + render(arg))
+            else:
+                add(axiom_line(arg))
+                state["content"] += 1
+    except Bad:
+        return []
+    if not state["content"] or len(lines) < 2:
+        return []
+    return lines
+
+
+def _expand_ofn(document: Path) -> list[tuple[str, str]]:
+    """展开 OWL 函数语法 → [(text, URL)]。
+
+    与 RIF 同缓存口径
+    （ADR-1019）：本体声明与
+    公理抽成单个纯文本 .txt
+    进 typetype-import-ofn
+    缓存；坏文件/没有公理回
+    []，调用方按空包承接。只
+    读本地文件。行/字数封顶
+    同 RIF。
+    """
+    if not document.name.lower().endswith(OFN_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-ofn")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "OWL", _ofn_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -52822,6 +53375,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_rif(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(OFN_SUFFIXES):
+            # ADR-1019：OWL 本体
+            # 抽成单个文本进文本组
+            # （占原文件在队列中的
+            # 位置）；不存在的无从
+            # 展开、不按后缀照收
+            # （同 RIF）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_ofn(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

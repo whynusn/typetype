@@ -1035,6 +1035,7 @@
 | 1016 | [InkML 数字墨迹 .inkml 导入](./1016-inkml-import.md) | 2026-12-26 | accepted |
 | 1017 | [Notation3 规则 .n3 导入](./1017-n3-import.md) | 2026-12-26 | accepted |
 | 1018 | [RIF 规则 .rif 导入](./1018-rif-import.md) | 2026-12-26 | accepted |
+| 1019 | [OWL 本体 .ofn 导入](./1019-ofn-import.md) | 2026-12-26 | accepted |
 
 ---
 
