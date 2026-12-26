@@ -1055,6 +1055,7 @@
 | 1036 | [mCRL2 规约 .mcrl2 导入](./1036-mcrl2-import.md) | 2026-12-27 | accepted |
 | 1037 | [CSP 规约 .csp 导入](./1037-csp-import.md) | 2026-12-27 | accepted |
 | 1038 | [Lean 证明 .lean 导入](./1038-lean-import.md) | 2026-12-27 | accepted |
+| 1039 | [Coq 证明 .v 导入](./1039-coq-import.md) | 2026-12-27 | accepted |
 
 ---
 

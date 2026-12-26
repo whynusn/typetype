@@ -2131,6 +2131,14 @@ CSP_SUFFIXES = (".csp",)
 # 没有定义/命名空间不配平整份拒绝，不调 Lean、
 # 不跟随 import。只认 .lean。
 LEAN_SUFFIXES = (".lean",)
+# Coq 证明后缀（ADR-1039）：.v 是 Coq 定理证明
+# 器的源文件（Require Import/Definition/
+# Theorem + Proof … Qed/Module 等以句点结尾
+# 的句子）。判定一律 name.lower().endswith；
+# 未知句子/声明形不符/定理无证明/没有定义/
+# 模块不配平整份拒绝，不调 Coq、不跟随
+# Require。只认 .v。
+COQ_SUFFIXES = (".v",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3327,6 +3335,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1038：夹内 Lean 证明同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_lean(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(COQ_SUFFIXES):
+                # ADR-1039：夹内 Coq 证明同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_coq(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -61071,6 +61085,619 @@ def _expand_lean(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Lean", _lean_lines(document))
 
 
+# ---- Coq 证明展开（ADR-1039） ----
+_MAX_COQ_LINES = 100_000
+_MAX_COQ_TEXT_CHARS = 16_000_000
+_COQ_IDENT = r"[^\W\d_][\w']*"
+_COQ_MODIFIERS = {
+    "Local",
+    "Global",
+    "Private",
+    "Polymorphic",
+    "Monomorphic",
+    "Cumulative",
+    "NonCumulative",
+    "Program",
+    "Fail",
+}
+_COQ_THEOREMS = {
+    "Theorem",
+    "Lemma",
+    "Corollary",
+    "Proposition",
+    "Example",
+    "Fact",
+    "Remark",
+}
+_COQ_NAMED = _COQ_THEOREMS | {
+    "Definition",
+    "Fixpoint",
+    "CoFixpoint",
+    "Inductive",
+    "CoInductive",
+    "Record",
+    "Structure",
+    "Class",
+    "Instance",
+    "Axiom",
+    "Conjecture",
+    "Coercion",
+    "Ltac",
+}
+_COQ_MULTI_NAMED = {
+    "Parameter",
+    "Parameters",
+    "Variable",
+    "Variables",
+    "Hypothesis",
+    "Hypotheses",
+}
+_COQ_DECL_WORDS = (
+    _COQ_NAMED
+    | _COQ_MULTI_NAMED
+    | {
+        "Require",
+        "Import",
+        "Export",
+        "Module",
+        "Section",
+        "End",
+        "Context",
+        "Notation",
+        "Infix",
+        "Reserved",
+        "Tactic",
+        "Hint",
+        "Set",
+        "Unset",
+        "Test",
+        "Open",
+        "Close",
+        "Bind",
+        "Delimit",
+        "Arguments",
+        "Universe",
+        "Universes",
+        "Constraint",
+        "Canonical",
+        "Existing",
+        "Scheme",
+        "Declare",
+        "Add",
+        "Generalizable",
+        "Implicit",
+        "Check",
+        "Print",
+        "Search",
+        "Locate",
+        "About",
+        "Eval",
+        "Compute",
+        "Goal",
+        "Next",
+    }
+)
+_COQ_KEYWORDS = (
+    _COQ_DECL_WORDS
+    | _COQ_MODIFIERS
+    | {
+        "Proof",
+        "Qed",
+        "Defined",
+        "Admitted",
+        "Abort",
+        "with",
+        "forall",
+        "exists",
+        "fun",
+        "match",
+        "end",
+        "let",
+        "in",
+        "if",
+        "then",
+        "else",
+        "as",
+        "at",
+        "level",
+        "scope",
+        "Type",
+        "Set",
+        "Prop",
+        "Sort",
+    }
+)
+
+
+def _coq_lines(document: Path) -> list[str]:
+    """一份 Coq 证明 → 单元行（坏回空）。
+
+    .v 是 Coq 定理证明器的源文件：Require
+    Import、Definition/Fixpoint/Inductive/
+    Record、Theorem/Lemma + Proof … Qed、
+    Module/Section … End 等以句点结尾的
+    vernacular 句子，(* *) 注释可嵌套。
+    各句子逐条折成一行并带中文类别标签，
+    证明内的策略句子逐条标「策略步骤」；只
+    渲染不调 Coq、不求值、不跟随 Require。
+    编码走 decode_local_text 单点；文件封顶
+    64MiB，行/字数封顶同 Lean 证明。未知
+    顶层句子、声明形不符、括号不闭合、定理
+    无证明、证明未收尾、Module/Section
+    不配平、没有定义、重名整份拒绝（同后缀
+    的 Verilog 形不在口径内、照样拒绝）。
+    只认 .v。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_COQ_LINES or len(text) > _MAX_COQ_TEXT_CHARS:
+        return []
+
+    # 去注释（(* *) 可嵌套），字符串内不认注释
+    # （"" 是字符串内的引号转义）；未闭合的注释
+    # 或字符串整份拒绝。
+    cleaned: list[str] = []
+    index = 0
+    block_depth = 0
+    in_string = False
+    while index < len(text):
+        pair = text[index : index + 2]
+        char = text[index]
+        if in_string:
+            cleaned.append(char)
+            if char == '"':
+                if text[index + 1 : index + 2] == '"':
+                    cleaned.append('"')
+                    index += 2
+                    continue
+                in_string = False
+            index += 1
+            continue
+        if block_depth:
+            if pair == "(*":
+                block_depth += 1
+                cleaned.append("  ")
+                index += 2
+                continue
+            if pair == "*)":
+                block_depth -= 1
+                cleaned.append("  ")
+                index += 2
+                continue
+            cleaned.append("\n" if char == "\n" else " ")
+            index += 1
+            continue
+        if pair == "(*":
+            block_depth = 1
+            cleaned.append("  ")
+            index += 2
+            continue
+        if char == '"':
+            in_string = True
+        cleaned.append(char)
+        index += 1
+    if block_depth or in_string:
+        return []
+    body = "".join(cleaned)
+
+    # 按句点切句子：句点后跟空白或文末才是句子
+    # 结尾（限定名里的点不跟空白）；字符串内的
+    # 点不算。文末留有无句点的残句整份拒绝。
+    sentences: list[str] = []
+    current: list[str] = []
+    quoted = False
+    pos = 0
+    while pos < len(body):
+        char = body[pos]
+        current.append(char)
+        if quoted:
+            if char == '"':
+                if body[pos + 1 : pos + 2] == '"':
+                    current.append('"')
+                    pos += 2
+                    continue
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char == "." and (pos + 1 >= len(body) or body[pos + 1].isspace()):
+            sentence = "".join(current).strip()
+            if sentence == ".":
+                return []
+            sentences.append(sentence)
+            current = []
+        pos += 1
+    if "".join(current).strip() or not sentences:
+        return []
+
+    def collapse(unit: str) -> str:
+        pieces: list[str] = []
+        in_quote = False
+        pending_space = False
+        at = 0
+        while at < len(unit):
+            char = unit[at]
+            if in_quote:
+                pieces.append(char)
+                if char == '"':
+                    if unit[at + 1 : at + 2] == '"':
+                        pieces.append('"')
+                        at += 2
+                        continue
+                    in_quote = False
+                at += 1
+                continue
+            if char.isspace():
+                pending_space = True
+                at += 1
+                continue
+            if pending_space and pieces:
+                pieces.append(" ")
+            pending_space = False
+            if char == '"':
+                in_quote = True
+            pieces.append(char)
+            at += 1
+        return "".join(pieces).strip()
+
+    def brackets_ok(unit: str) -> bool:
+        pairs = {")": "(", "]": "["}
+        stack: list[str] = []
+        in_quote = False
+        at = 0
+        while at < len(unit):
+            char = unit[at]
+            if in_quote:
+                if char == '"':
+                    if unit[at + 1 : at + 2] == '"':
+                        at += 2
+                        continue
+                    in_quote = False
+            elif char == '"':
+                in_quote = True
+            elif char in "([":
+                stack.append(char)
+                if len(stack) > 512:
+                    return False
+            elif char in ")]":
+                if not stack or stack.pop() != pairs[char]:
+                    return False
+            at += 1
+        return not stack and not in_quote
+
+    labels = {
+        "Require": "导入",
+        "Import": "导入",
+        "Export": "导出",
+        "Definition": "定义",
+        "Fixpoint": "不动点",
+        "CoFixpoint": "余不动点",
+        "Inductive": "归纳类型",
+        "CoInductive": "余归纳类型",
+        "Record": "记录",
+        "Structure": "记录",
+        "Class": "类型类",
+        "Instance": "实例",
+        "Theorem": "定理",
+        "Lemma": "引理",
+        "Corollary": "推论",
+        "Proposition": "命题",
+        "Example": "示例",
+        "Fact": "事实",
+        "Remark": "注记",
+        "Axiom": "公理",
+        "Conjecture": "猜想",
+        "Parameter": "参数",
+        "Parameters": "参数",
+        "Variable": "变量",
+        "Variables": "变量",
+        "Hypothesis": "假设",
+        "Hypotheses": "假设",
+        "Context": "上下文",
+        "Module": "模块",
+        "Section": "节",
+        "End": "结束",
+        "Notation": "记号",
+        "Infix": "中缀记号",
+        "Reserved": "记号",
+        "Tactic": "策略记号",
+        "Ltac": "策略",
+        "Hint": "提示",
+        "Set": "选项",
+        "Unset": "选项",
+        "Test": "选项",
+        "Open": "作用域",
+        "Close": "作用域",
+        "Bind": "作用域",
+        "Delimit": "作用域",
+        "Arguments": "参数声明",
+        "Universe": "宇宙层级",
+        "Universes": "宇宙层级",
+        "Constraint": "宇宙约束",
+        "Canonical": "规范结构",
+        "Coercion": "强制转换",
+        "Existing": "已有实例",
+        "Scheme": "归纳方案",
+        "Declare": "声明",
+        "Add": "追加声明",
+        "Generalizable": "可泛化变量",
+        "Implicit": "隐式参数",
+        "Check": "查询",
+        "Print": "查询",
+        "Search": "查询",
+        "Locate": "查询",
+        "About": "查询",
+        "Eval": "求值",
+        "Compute": "求值",
+        "Goal": "目标",
+        "Next": "义务",
+        "Proof": "证明",
+        "Qed": "证毕",
+        "Defined": "证毕",
+        "Admitted": "承认",
+        "Abort": "放弃",
+    }
+    units: list[tuple[str, str]] = []
+    declared: set[str] = set()
+    scopes: list[tuple[str, str]] = []
+    definition_count = 0
+    in_proof = False
+    pending_proof = False  # 定理已陈述、还没 Proof
+    pending_assign = False  # 陈述里带 :=（可直接收尾）
+    brace_depth = 0
+    for sentence in sentences:
+        unit = sentence[:-1].strip()  # 去句末句点
+        if not brackets_ok(unit):
+            return []
+        # 花括号跨句子配平（证明聚焦 { } 跨策略
+        # 句子），字符串内不算。
+        in_quote = False
+        at = 0
+        while at < len(unit):
+            char = unit[at]
+            if in_quote:
+                if char == '"':
+                    if unit[at + 1 : at + 2] == '"':
+                        at += 2
+                        continue
+                    in_quote = False
+            elif char == '"':
+                in_quote = True
+            elif char == "{":
+                brace_depth += 1
+            elif char == "}":
+                brace_depth -= 1
+                if brace_depth < 0:
+                    return []
+            at += 1
+        rest = unit
+        # 属性 #[...] 与修饰词可叠在声明词前。
+        while True:
+            if rest.startswith("#["):
+                close = rest.find("]")
+                if close < 0:
+                    return []
+                rest = rest[close + 1 :].strip()
+                continue
+            word_match = re.match(rf"({_COQ_IDENT})\b", rest)
+            if word_match and word_match.group(1) in _COQ_MODIFIERS:
+                rest = rest[len(word_match.group(1)) :].strip()
+                continue
+            break
+        word_match = re.match(rf"({_COQ_IDENT})\b", rest)
+        word = word_match.group(1) if word_match else ""
+        if in_proof:
+            # 策略句子：剥掉句首聚焦符（- + * { }），
+            # 收尾词退出证明；证明里再开声明说明
+            # Qed 漏了，整份拒绝。
+            probe = rest
+            while probe[:1] in {"-", "+", "*", "{", "}"}:
+                probe = probe[1:].strip()
+            probe_match = re.match(rf"({_COQ_IDENT})\b", probe)
+            probe_word = probe_match.group(1) if probe_match else ""
+            if probe_word in {"Qed", "Defined", "Admitted", "Abort"}:
+                if probe[len(probe_word) :].strip():
+                    return []
+                in_proof = False
+                units.append((labels[probe_word], unit))
+                continue
+            if probe_word in _COQ_DECL_WORDS or probe_word == "Proof":
+                return []
+            if not probe:
+                return []
+            units.append(("策略步骤", unit))
+            continue
+        if word == "Proof":
+            if not pending_proof:
+                return []
+            tail = rest[len(word) :].strip()
+            if tail and not re.match(r"with\b", tail):
+                return []
+            pending_proof = False
+            pending_assign = False
+            in_proof = True
+            units.append((labels[word], unit))
+            continue
+        if pending_proof and not pending_assign:
+            return []  # 定理陈述后没证明就开下一句
+        pending_proof = False
+        pending_assign = False
+        if word not in _COQ_DECL_WORDS:
+            return []
+        tail = rest[len(word) :].strip()
+
+        def claim(name: str) -> bool:
+            if name in _COQ_KEYWORDS:
+                return False
+            qualified = ".".join([scope_name for _, scope_name in scopes] + [name])
+            if qualified in declared:
+                return False
+            declared.add(qualified)
+            return True
+
+        if word == "Require":
+            names = tail
+            for prefix in ("Import", "Export"):
+                if re.match(rf"{prefix}\b", names):
+                    names = names[len(prefix) :].strip()
+                    break
+            parts = [part for part in re.split(r"\s+", names) if part]
+            if not parts or any(
+                part != "as"
+                and not re.fullmatch(rf"{_COQ_IDENT}(\.{_COQ_IDENT})*", part)
+                for part in parts
+            ):
+                return []
+        elif word in {"Import", "Export"}:
+            parts = [part for part in re.split(r"\s+", tail) if part]
+            if not parts or any(
+                not re.fullmatch(rf"{_COQ_IDENT}(\.{_COQ_IDENT})*", part)
+                for part in parts
+            ):
+                return []
+        elif word == "Module":
+            module_tail = tail
+            is_type = False
+            if re.match(r"Type\b", module_tail):
+                is_type = True
+                module_tail = module_tail[4:].strip()
+            else:
+                for prefix in ("Import", "Export"):
+                    if re.match(rf"{prefix}\b", module_tail):
+                        module_tail = module_tail[len(prefix) :].strip()
+                        break
+            name_match = re.match(rf"({_COQ_IDENT})", module_tail)
+            if not name_match or not claim(name_match.group(1)):
+                return []
+            after = module_tail[len(name_match.group(1)) :].strip()
+            if after and not after.startswith((":", ":=")):
+                return []
+            if ":=" not in after:
+                scopes.append(
+                    ("Module Type" if is_type else "Module", name_match.group(1))
+                )
+        elif word == "Section":
+            if not re.fullmatch(rf"{_COQ_IDENT}", tail) or tail in _COQ_KEYWORDS:
+                return []
+            scopes.append(("Section", tail))
+        elif word == "End":
+            if not re.fullmatch(rf"{_COQ_IDENT}", tail) or not scopes:
+                return []
+            if scopes.pop()[1] != tail:
+                return []
+        elif word in _COQ_MULTI_NAMED:
+            head, sep, _ = tail.partition(":")
+            names = [part for part in re.split(r"\s+", head.strip()) if part]
+            if not sep or not names:
+                return []
+            for name in names:
+                if not re.fullmatch(rf"{_COQ_IDENT}", name) or not claim(name):
+                    return []
+            definition_count += 1
+        elif word in _COQ_NAMED:
+            name = ""
+            if word == "Instance" and tail[:1] in {":", "(", "{"}:
+                pass  # 匿名实例：Instance : C args := …
+            else:
+                name_match = re.match(rf"({_COQ_IDENT})", tail)
+                if not name_match or not claim(name_match.group(1)):
+                    return []
+                name = name_match.group(1)
+                tail = tail[len(name) :].strip()
+            if word in {"Definition", "Fixpoint", "CoFixpoint", "Ltac"}:
+                if ":=" not in tail or tail.endswith(":="):
+                    return []
+            elif word in _COQ_THEOREMS or word == "Instance":
+                if ":" not in tail:
+                    return []
+                pending_proof = True
+                pending_assign = ":=" in tail
+            elif word in {"Inductive", "CoInductive", "Class"}:
+                if ":" not in tail and ":=" not in tail:
+                    return []
+            elif word in {"Record", "Structure"}:
+                if ":=" not in tail and "{" not in tail:
+                    return []
+            elif word in {"Axiom", "Conjecture", "Coercion"}:
+                if ":" not in tail:
+                    return []
+            definition_count += 1
+        elif word == "Goal":
+            if not tail:
+                return []
+            pending_proof = True
+            pending_assign = False
+        elif word == "Next":
+            if not re.match(r"Obligation\b", tail):
+                return []
+            pending_proof = True
+            pending_assign = False
+        elif word in {"Notation", "Infix", "Reserved", "Tactic"}:
+            if '"' not in tail:
+                return []
+            if word == "Reserved" and not re.match(r"Notation\b", tail):
+                return []
+            if word == "Tactic" and not re.match(r"Notation\b", tail):
+                return []
+        elif word in {"Open", "Close", "Bind", "Delimit"}:
+            if not re.match(r"Scope\b", tail) or not tail[5:].strip():
+                return []
+        elif word in {"Universe", "Universes"}:
+            parts = [part for part in re.split(r"\s+", tail) if part]
+            if not parts or any(
+                not re.fullmatch(rf"{_COQ_IDENT}", part) for part in parts
+            ):
+                return []
+        elif word == "Canonical":
+            canon = tail
+            if re.match(r"Structure\b", canon):
+                canon = canon[9:].strip()
+            if not re.match(rf"{_COQ_IDENT}", canon):
+                return []
+        elif word == "Existing":
+            if not re.match(r"(Class|Instance)\b", tail):
+                return []
+        elif not tail:
+            return []
+        units.append((labels[word], unit))
+    if scopes or in_proof or definition_count == 0:
+        return []
+    if pending_proof and not pending_assign:
+        return []
+    if brace_depth != 0:
+        return []
+    lines = ["Coq 证明"]
+    for label, unit in units:
+        lines.append(f"{label} {collapse(unit)}.")
+    if len(lines) > _MAX_COQ_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_COQ_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_coq(document: Path) -> list[tuple[str, str]]:
+    """展开 Coq 证明 → [(text, URL)]。
+
+    与 Lean 证明同缓存口径（ADR-1039）：句子抽
+    成单个纯文本 .txt 进 typetype-import-coq
+    缓存；坏文件/没有定义回 []，调用方按空包
+    承接。只读本地文件，不调 Coq。行/字数封顶
+    同 Lean 证明。
+    """
+    if not document.name.lower().endswith(COQ_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-coq")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Coq", _coq_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -62810,6 +63437,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_lean(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(COQ_SUFFIXES):
+            # ADR-1039：Coq 证明抽成单个文本进文本组（占原文件
+            # 在队列中的位置）；不存在的无从展开、不按后缀照收
+            # （同 Lean 证明）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_coq(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
