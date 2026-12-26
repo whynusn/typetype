@@ -1045,6 +1045,7 @@
 | 1026 | [Prolog 规则 .prolog 导入](./1026-prolog-import.md) | 2026-12-26 | accepted |
 | 1027 | [MiniZinc 约束模型 .mzn 导入](./1027-mzn-import.md) | 2026-12-26 | accepted |
 | 1028 | [ASP 回答集程序 .lp 导入](./1028-lp-import.md) | 2026-12-26 | accepted |
+| 1029 | [SMT-LIB 约束问题 .smt2 导入](./1029-smt2-import.md) | 2026-12-26 | accepted |
 
 ---
 

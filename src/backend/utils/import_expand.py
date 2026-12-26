@@ -2053,6 +2053,18 @@ MZN_SUFFIXES = (".mzn",)
 # 展名 .lp（.asp 同名
 # 冲突多，不认）。
 LP_SUFFIXES = (".lp",)
+# SMT-LIB 约束问题后缀（ADR-1029）：
+# .smt2 是 SMT-LIB
+# 2.x 约束求解问题文
+# 件（声明/断言/检查
+# 命令）。判定一律
+# name.lower().endswith；
+# 未知命令/参数形不符/
+# 没有断言整份拒绝，不
+# 求解。只认专用扩展
+# 名 .smt2（.smt 旧版
+# 与同名冲突多，不认）。
+SMT2_SUFFIXES = (".smt2",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3183,6 +3195,15 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 开，抽出的正文占原
                 # 文件位置。
                 for member_kind, member_url in _expand_lp(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(SMT2_SUFFIXES):
+                # ADR-1029：夹内
+                # SMT-LIB 问题同顶
+                # 层口径展开，抽出
+                # 的正文占原文件
+                # 位置。
+                for member_kind, member_url in _expand_smt2(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -56774,6 +56795,389 @@ def _expand_lp(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "LP", _lp_lines(document))
 
 
+# ---- SMT-LIB 约束问题展开（ADR-1029） ----
+_MAX_SMT2_LINES = 100_000
+_MAX_SMT2_TEXT_CHARS = 16_000_000
+_MAX_SMT2_TOKENS = 2_000_000
+_MAX_SMT2_DEPTH = 512
+_SMT2_COMMANDS = {
+    "set-logic": "逻辑",
+    "set-option": "选项",
+    "set-info": "信息",
+    "declare-sort": "类型声明",
+    "define-sort": "类型定义",
+    "declare-const": "常量声明",
+    "declare-fun": "函数声明",
+    "define-fun": "函数定义",
+    "define-fun-rec": "递归定义",
+    "define-funs-rec": "互递归定义",
+    "declare-datatype": "数据类型",
+    "declare-datatypes": "数据类型组",
+    "assert": "断言",
+    "maximize": "最大化",
+    "minimize": "最小化",
+    "check-sat": "求解检查",
+    "check-sat-assuming": "假设检查",
+    "get-model": "取模型",
+    "get-value": "取值",
+    "get-proof": "取证明",
+    "get-unsat-core": "取不可满足核心",
+    "get-assertions": "取断言",
+    "get-assignment": "取赋值",
+    "get-option": "取选项",
+    "get-info": "取信息",
+    "push": "入栈",
+    "pop": "出栈",
+    "reset": "重置",
+    "reset-assertions": "重置断言",
+    "echo": "回显",
+    "exit": "退出",
+}
+_SMT2_NO_ARG = {
+    "check-sat",
+    "get-model",
+    "get-proof",
+    "get-unsat-core",
+    "get-assertions",
+    "get-assignment",
+    "reset",
+    "reset-assertions",
+    "exit",
+}
+_SMT2_SYMBOL_CHARS = set(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789~!@$%^&*_-+=<>.?/"
+)
+
+
+def _smt2_lines(document: Path) -> list[str]:
+    """一份 SMT-LIB 问题 → 命令行（坏回空）。
+
+    .smt2 是 SMT-LIB 2.x
+    约束求解问题文件：顶
+    层一串括号命令
+    （set-logic/declare-
+    const/declare-fun/
+    define-fun/assert/
+    check-sat/get-model
+    等），; 行注释，字符串
+    双引号内双写引号转
+    义，| | 引符号，: 关
+    键字，#x/#b 数同形。
+    抽取口径：各命令逐条
+    渲染，断言与优化目标
+    只渲染不求解，不调任
+    何求解器。编码走
+    decode_local_text 单
+    点；文件封顶 64MiB，
+    行/字数封顶同 ASP 程
+    序。没有 assert/
+    maximize/minimize
+    （只有声明/检查）、顶
+    层裸原子、未知命令、
+    命令参数形不符（逻辑
+    名非单个符号、常量声
+    明缺名或类型、函数声
+    明参数表非括号、断言
+    非单个项、echo 非单
+    个字符串、push/pop
+    非可选数字）、括号/
+    引号/引符号不闭合整
+    份拒绝。只认专用扩展
+    名 .smt2（.smt 是旧
+    版 SMT-LIB 1 与其他格
+    式同名冲突，不认）。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_SMT2_LINES or len(text) > _MAX_SMT2_TEXT_CHARS:
+        return []
+
+    # 分词：括号/符号/关键字/数字/字符串/引符号；注释跳过。
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    size = len(text)
+    while pos < size:
+        char = text[pos]
+        if char in " \t\r\n\f\v":
+            pos += 1
+            continue
+        if char == ";":
+            end = text.find("\n", pos)
+            pos = size if end < 0 else end
+            continue
+        if char in "()":
+            tokens.append(("paren", char))
+            pos += 1
+            continue
+        if char == '"':
+            end = pos + 1
+            closed = False
+            while end < size:
+                if text[end] == '"':
+                    if end + 1 < size and text[end + 1] == '"':
+                        end += 2
+                        continue
+                    closed = True
+                    end += 1
+                    break
+                end += 1
+            if not closed:
+                return []
+            tokens.append(("string", text[pos:end]))
+            pos = end
+            continue
+        if char == "|":
+            end = text.find("|", pos + 1)
+            if end < 0:
+                return []
+            tokens.append(("symbol", text[pos : end + 1]))
+            pos = end + 1
+            continue
+        if char == ":":
+            end = pos + 1
+            while end < size and text[end] in _SMT2_SYMBOL_CHARS:
+                end += 1
+            if end == pos + 1:
+                return []
+            tokens.append(("keyword", text[pos:end]))
+            pos = end
+            continue
+        if char == "#":
+            if pos + 1 < size and text[pos + 1] in "xb":
+                end = pos + 2
+                digits = "0123456789abcdefABCDEF" if text[pos + 1] == "x" else "01"
+                while end < size and text[end] in digits:
+                    end += 1
+                if end == pos + 2:
+                    return []
+                tokens.append(("number", text[pos:end]))
+                pos = end
+                continue
+            return []
+        if char.isdigit():
+            end = pos
+            while end < size and text[end].isdigit():
+                end += 1
+            if end + 1 < size and text[end] == "." and text[end + 1].isdigit():
+                end += 1
+                while end < size and text[end].isdigit():
+                    end += 1
+            tokens.append(("number", text[pos:end]))
+            pos = end
+            continue
+        if char.isalpha() or (char in _SMT2_SYMBOL_CHARS and not char.isdigit()):
+            end = pos + 1
+            while end < size and (
+                text[end].isalnum() or text[end] in _SMT2_SYMBOL_CHARS
+            ):
+                end += 1
+            tokens.append(("symbol", text[pos:end]))
+            pos = end
+            continue
+        return []
+    if len(tokens) > _MAX_SMT2_TOKENS or not tokens:
+        return []
+
+    # 顶层命令切分：每条须是 (命令头 参数...)，裸原子拒绝。
+    commands: list[list[tuple[str, str]]] = []
+    at = 0
+    while at < len(tokens):
+        if tokens[at] != ("paren", "("):
+            return []
+        depth = 0
+        start = at
+        while at < len(tokens):
+            value = tokens[at][1]
+            if value == "(":
+                depth += 1
+                if depth > _MAX_SMT2_DEPTH:
+                    return []
+            elif value == ")":
+                depth -= 1
+                if depth == 0:
+                    at += 1
+                    break
+            at += 1
+        else:
+            return []
+        if depth != 0:
+            return []
+        commands.append(tokens[start:at])
+
+    def split_args(
+        items: list[tuple[str, str]],
+    ) -> list[list[tuple[str, str]]] | None:
+        """命令内层按顶层项切分（原子或括号组各为一项）。"""
+        args: list[list[tuple[str, str]]] = []
+        index = 0
+        while index < len(items):
+            if items[index] == ("paren", "("):
+                depth = 0
+                start = index
+                while index < len(items):
+                    if items[index][1] == "(":
+                        depth += 1
+                    elif items[index][1] == ")":
+                        depth -= 1
+                        if depth == 0:
+                            index += 1
+                            break
+                    index += 1
+                else:
+                    return None
+                args.append(items[start:index])
+            elif items[index] == ("paren", ")"):
+                return None
+            else:
+                args.append([items[index]])
+                index += 1
+        return args
+
+    def is_atom(arg: list[tuple[str, str]], kind: str) -> bool:
+        return len(arg) == 1 and arg[0][0] == kind
+
+    def is_sort(arg: list[tuple[str, str]]) -> bool:
+        # 类型：符号，或 (_ 符号 数字...) / (符号 类型...)。
+        if is_atom(arg, "symbol"):
+            return True
+        if len(arg) < 3 or arg[0][1] != "(" or arg[-1][1] != ")":
+            return False
+        inner = split_args(arg[1:-1])
+        if not inner or not is_atom(inner[0], "symbol"):
+            return False
+        return all(is_sort(part) or is_atom(part, "number") for part in inner[1:])
+
+    def render(items: list[tuple[str, str]]) -> str:
+        out = ""
+        for _kind, value in items:
+            if not out or value == ")":
+                out += value
+            elif out.endswith("("):
+                out += value
+            else:
+                out += " " + value
+        return out
+
+    lines = ["SMT-LIB 约束问题"]
+    constructs = 0
+    for command in commands:
+        inner = command[1:-1]
+        if not inner or inner[0][0] != "symbol":
+            return []
+        name = inner[0][1]
+        if name not in _SMT2_COMMANDS:
+            return []
+        args = split_args(inner[1:])
+        if args is None:
+            return []
+        if name in _SMT2_NO_ARG:
+            if args:
+                return []
+        elif name == "set-logic":
+            if len(args) != 1 or not is_atom(args[0], "symbol"):
+                return []
+        elif name in {"set-option", "set-info"}:
+            if len(args) < 2 or not is_atom(args[0], "keyword"):
+                return []
+        elif name in {"get-option", "get-info"}:
+            if len(args) != 1 or not is_atom(args[0], "keyword"):
+                return []
+        elif name == "declare-sort":
+            if (
+                len(args) != 2
+                or not is_atom(args[0], "symbol")
+                or not is_atom(args[1], "number")
+            ):
+                return []
+        elif name == "define-sort":
+            if (
+                len(args) != 3
+                or not is_atom(args[0], "symbol")
+                or args[1][0][1] != "("
+                or not is_sort(args[2])
+            ):
+                return []
+        elif name == "declare-const":
+            if len(args) != 2 or not is_atom(args[0], "symbol") or not is_sort(args[1]):
+                return []
+        elif name == "declare-fun":
+            if (
+                len(args) != 3
+                or not is_atom(args[0], "symbol")
+                or args[1][0][1] != "("
+                or not is_sort(args[2])
+            ):
+                return []
+            params = split_args(args[1][1:-1])
+            if params is None or not all(is_sort(part) for part in params):
+                return []
+        elif name in {"define-fun", "define-fun-rec"}:
+            if (
+                len(args) != 4
+                or not is_atom(args[0], "symbol")
+                or args[1][0][1] != "("
+                or not is_sort(args[2])
+            ):
+                return []
+        elif name == "define-funs-rec":
+            if len(args) != 2 or args[0][0][1] != "(" or args[1][0][1] != "(":
+                return []
+        elif name == "declare-datatype":
+            if len(args) != 2 or not is_atom(args[0], "symbol"):
+                return []
+        elif name == "declare-datatypes":
+            if len(args) != 2 or args[0][0][1] != "(" or args[1][0][1] != "(":
+                return []
+        elif name in {"assert", "maximize", "minimize"}:
+            if len(args) != 1:
+                return []
+            constructs += 1
+        elif name in {"check-sat-assuming", "get-value"}:
+            if len(args) != 1 or args[0][0][1] != "(":
+                return []
+        elif name in {"push", "pop"}:
+            if len(args) > 1 or (args and not is_atom(args[0], "number")):
+                return []
+        elif name == "echo":
+            if len(args) != 1 or not is_atom(args[0], "string"):
+                return []
+        lines.append(f"{_SMT2_COMMANDS[name]} {render(command)}")
+    if constructs == 0:
+        return []
+    if len(lines) > _MAX_SMT2_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_SMT2_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_smt2(document: Path) -> list[tuple[str, str]]:
+    """展开 SMT-LIB 问题 → [(text, URL)]。
+
+    与 ASP 程序同缓存口径
+    （ADR-1029）：命令抽
+    成单个纯文本 .txt 进
+    typetype-import-smt2
+    缓存；坏文件/没有断言
+    回 []，调用方按空包承
+    接。只读本地文件，不
+    求解、不调求解器。行/
+    字数封顶同 ASP 程序。
+    """
+    if not document.name.lower().endswith(SMT2_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-smt2")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "SMT2", _smt2_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -58415,6 +58819,19 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_lp(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(SMT2_SUFFIXES):
+            # ADR-1029：SMT-LIB
+            # 问题抽成单个文本进
+            # 文本组（占原文件在
+            # 队列中的位置）；不
+            # 存在的无从展开、不
+            # 按后缀照收（同 ASP
+            # 程序）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_smt2(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
