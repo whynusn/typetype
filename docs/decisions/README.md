@@ -1040,6 +1040,7 @@
 | 1021 | [ShEx 形状 .shex 导入](./1021-shex-import.md) | 2026-12-26 | accepted |
 | 1022 | [Manchester 本体 .omn 导入](./1022-omn-import.md) | 2026-12-26 | accepted |
 | 1023 | [OWL/XML 本体 .owx 导入](./1023-owx-import.md) | 2026-12-26 | accepted |
+| 1024 | [CLIPS 规则 .clp 导入](./1024-clp-import.md) | 2026-12-26 | accepted |
 
 ---
 

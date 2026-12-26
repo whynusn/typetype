@@ -1994,6 +1994,16 @@ OMN_SUFFIXES = (".omn",)
 # 份拒绝。只认专用扩展名
 # .owx。
 OWX_SUFFIXES = (".owx",)
+# CLIPS 规则后缀（ADR-1024）：
+# .clp 是 CLIPS 专家系统
+# 构造文件（deftemplate/
+# deffacts/defrule 等 s
+# 表达式构造）。判定一律
+# name.lower().endswith；
+# 未知构造/缺 =>/重名整
+# 份拒绝，不执行规则。
+# 只认专用扩展名 .clp。
+CLP_SUFFIXES = (".clp",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3084,6 +3094,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 开，抽出的正文占原
                 # 文件位置。
                 for member_kind, member_url in _expand_owx(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(CLP_SUFFIXES):
+                # ADR-1024：夹内 CLIPS
+                # 规则同顶层口径展
+                # 开，抽出的正文占原
+                # 文件位置。
+                for member_kind, member_url in _expand_clp(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -54341,6 +54359,593 @@ def _expand_owx(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "OWX", _owx_lines(document))
 
 
+# ---- CLIPS 规则展开（ADR-1024） ----
+_MAX_CLP_LINES = 100_000
+_MAX_CLP_TEXT_CHARS = 16_000_000
+_MAX_CLP_TOKENS = 2_000_000
+_MAX_CLP_DEPTH = 64
+_CLP_SLOT_FACETS = {
+    "type",
+    "allowed-values",
+    "allowed-symbols",
+    "allowed-strings",
+    "allowed-numbers",
+    "allowed-integers",
+    "allowed-floats",
+    "allowed-instance-names",
+    "allowed-classes",
+    "range",
+    "cardinality",
+    "default",
+    "default-dynamic",
+    "create-accessor",
+    "access",
+    "storage",
+    "propagation",
+    "source",
+    "pattern-match",
+    "visibility",
+    "override-message",
+}
+_CLP_FACET_LABELS = {
+    "allowed-values": "取值",
+    "allowed-symbols": "符号取值",
+    "allowed-strings": "字符串取值",
+    "allowed-numbers": "数值取值",
+    "allowed-integers": "整数取值",
+    "allowed-floats": "浮点取值",
+    "allowed-instance-names": "实例取值",
+    "allowed-classes": "类取值",
+    "range": "范围",
+    "cardinality": "个数",
+    "default": "默认",
+    "default-dynamic": "动态默认",
+    "create-accessor": "访问器",
+    "access": "访问",
+    "storage": "存储",
+    "propagation": "传播",
+    "source": "来源",
+    "pattern-match": "模式匹配",
+    "visibility": "可见性",
+    "override-message": "覆盖消息",
+}
+_CLP_COMMANDS = {
+    "assert",
+    "retract",
+    "modify",
+    "duplicate",
+    "reset",
+    "run",
+    "clear",
+    "load",
+    "save",
+    "watch",
+    "unwatch",
+    "focus",
+    "pop-focus",
+    "set-strategy",
+    "halt",
+}
+
+
+def _clp_lines(document: Path) -> list[str]:
+    """一份 CLIPS 规则 → 构造行（坏回空）。
+
+    .clp 是 CLIPS 专家系统
+    的构造文件：defmodule/
+    deftemplate/deffacts/
+    defrule/defclass/
+    definstances/defglobal/
+    deffunction/defgeneric/
+    defmethod/defmessage-
+    handler 等 s 表达式构造，
+    ; 注释、字符串、?变量。
+    抽取口径：模块/模板槽/
+    事实/规则条件与动作/类
+    与实例/全局变量/函数逐
+    条渲染，注释字符串随行；
+    顶层命令（assert/reset/
+    run/load 等）只渲染不执
+    行、不跟随 load。编码走
+    decode_local_text 单点；
+    文件封顶 64MiB，行/字数
+    封顶同 OWL/XML 本体。没
+    有 def 构造、未知构造/
+    槽面、defrule 缺 => 或
+    两侧为空、括号/引号不闭
+    合、同类构造重名整份拒
+    绝，不执行任何规则。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_CLP_LINES or len(text) > _MAX_CLP_TEXT_CHARS:
+        return []
+
+    class Bad(Exception):
+        pass
+
+    # 分词：括号/字符串/原子；; 注释到行尾。
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    size = len(text)
+    while pos < size:
+        char = text[pos]
+        if char in " \t\r\n\f\v":
+            pos += 1
+            continue
+        if char == ";":
+            end = text.find("\n", pos)
+            pos = size if end < 0 else end
+            continue
+        if char in "()":
+            tokens.append((char, char))
+            pos += 1
+            continue
+        if char == '"':
+            end = pos + 1
+            buf = []
+            while end < size and text[end] != '"':
+                if text[end] == "\\" and end + 1 < size:
+                    esc = text[end + 1]
+                    buf.append({"n": "\n", "t": "\t"}.get(esc, esc))
+                    end += 2
+                else:
+                    buf.append(text[end])
+                    end += 1
+            if end >= size:
+                return []
+            tokens.append(("string", "".join(buf)))
+            pos = end + 1
+            continue
+        end = pos
+        while end < size and text[end] not in ' \t\r\n\f\v()";':
+            end += 1
+        if end == pos:
+            return []
+        tokens.append(("atom", text[pos:end]))
+        pos = end
+    if len(tokens) > _MAX_CLP_TOKENS or not tokens:
+        return []
+
+    # s 表达式：节点为 ("atom"/"string", 值) 或 list。
+    index = 0
+
+    def parse_expr(depth: int):
+        nonlocal index
+        if depth > _MAX_CLP_DEPTH or index >= len(tokens):
+            raise Bad
+        kind, value = tokens[index]
+        index += 1
+        if kind in ("atom", "string"):
+            return (kind, value)
+        if kind == ")":
+            raise Bad
+        items = []
+        while True:
+            if index >= len(tokens):
+                raise Bad
+            if tokens[index][0] == ")":
+                index += 1
+                return items
+            items.append(parse_expr(depth + 1))
+
+    try:
+        forms = []
+        while index < len(tokens):
+            forms.append(parse_expr(0))
+    except Bad:
+        return []
+
+    def is_atom(node, value=None) -> bool:
+        return (
+            isinstance(node, tuple)
+            and node[0] == "atom"
+            and (value is None or node[1] == value)
+        )
+
+    def head(node):
+        if isinstance(node, list) and node and is_atom(node[0]):
+            return node[0][1]
+        return None
+
+    def render(node) -> str:
+        if isinstance(node, tuple):
+            return " ".join(node[1].split()) if node[0] == "string" else node[1]
+        return "(" + " ".join(render(item) for item in node) + ")"
+
+    def name_of(node) -> str:
+        if not is_atom(node):
+            raise Bad
+        value = node[1]
+        if value.startswith(("?", "$", "[", "]")) or value in ("=>", "<-", "="):
+            raise Bad
+        return value
+
+    def split_comment(items):
+        if items and isinstance(items[0], tuple) and items[0][0] == "string":
+            return " ".join(items[0][1].split()), items[1:]
+        return "", items
+
+    def slot_render(node) -> str:
+        kind = head(node)
+        if kind not in ("slot", "multislot") or len(node) < 2:
+            raise Bad
+        label = name_of(node[1])
+        if kind == "multislot":
+            label += "（多值）"
+        facets = []
+        seen = set()
+        for facet in node[2:]:
+            facet_head = head(facet)
+            if facet_head not in _CLP_SLOT_FACETS or facet_head in seen:
+                raise Bad
+            seen.add(facet_head)
+            values = "、".join(render(item) for item in facet[1:])
+            if not values:
+                raise Bad
+            if facet_head == "type":
+                facets.append(values)
+            elif facet_head == "range" and len(facet) == 3:
+                facets.append(f"范围 {render(facet[1])}–{render(facet[2])}")
+            elif facet_head == "cardinality" and len(facet) == 3:
+                facets.append(f"个数 {render(facet[1])}–{render(facet[2])}")
+            else:
+                facets.append(f"{_CLP_FACET_LABELS[facet_head]} {values}")
+        if facets:
+            label += "（" + "，".join(facets) + "）"
+        return label
+
+    def fact_render(node) -> str:
+        if not isinstance(node, list) or not node or not is_atom(node[0]):
+            raise Bad
+        slots = node[1:]
+        if slots and all(
+            isinstance(item, list) and item and is_atom(item[0]) for item in slots
+        ):
+            parts = []
+            for item in slots:
+                values = ""
+                for value in item[1:]:
+                    piece = render(value)
+                    if values and not values.endswith(("&:", "&", "|", "~")):
+                        values += " "
+                    values += piece
+                parts.append(f"{item[0][1]}={values}" if values else item[0][1])
+            return f"{node[0][1]}：" + "，".join(parts)
+        return " ".join(render(item) for item in node)
+
+    def pattern_render(node) -> str:
+        kind = head(node)
+        if kind in ("not", "exists", "logical"):
+            if len(node) != 2:
+                raise Bad
+            label = {"not": "非", "exists": "存在", "logical": "逻辑依赖"}[kind]
+            return f"{label}（{pattern_render(node[1])}）"
+        if kind in ("and", "or"):
+            if len(node) < 2:
+                raise Bad
+            joiner = " 且 " if kind == "and" else " 或 "
+            return joiner.join(pattern_render(item) for item in node[1:])
+        if kind == "forall":
+            if len(node) < 3:
+                raise Bad
+            rest = " 且 ".join(pattern_render(item) for item in node[2:])
+            return f"对所有 {pattern_render(node[1])} 均 {rest}"
+        if kind == "test":
+            if len(node) != 2:
+                raise Bad
+            return f"条件 {render(node[1])}"
+        return fact_render(node)
+
+    lines = ["CLIPS 规则"]
+    seen_constructs: set[tuple[str, str]] = set()
+    constructs = 0
+
+    def register(kind: str, name: str) -> None:
+        if (kind, name) in seen_constructs:
+            raise Bad
+        seen_constructs.add((kind, name))
+
+    try:
+        for form in forms:
+            kind = head(form)
+            if kind is None:
+                raise Bad
+            if kind in _CLP_COMMANDS:
+                lines.append("命令 " + render(form))
+                continue
+            if kind == "defmodule":
+                if len(form) < 2:
+                    raise Bad
+                name = name_of(form[1])
+                register(kind, name)
+                comment, rest = split_comment(form[2:])
+                specs = []
+                for spec in rest:
+                    if head(spec) not in ("export", "import") or len(spec) < 2:
+                        raise Bad
+                    specs.append(render(spec))
+                line = f"模块 {name}"
+                if comment:
+                    line += f"：{comment}"
+                if specs:
+                    line += "（" + "；".join(specs) + "）"
+                lines.append(line)
+            elif kind in ("deftemplate", "defclass"):
+                if len(form) < 2:
+                    raise Bad
+                name = name_of(form[1])
+                register(kind, name)
+                comment, rest = split_comment(form[2:])
+                slots = []
+                extras = []
+                slot_names = set()
+                for item in rest:
+                    item_head = head(item)
+                    if item_head in ("slot", "multislot"):
+                        slot_name = name_of(item[1]) if len(item) > 1 else ""
+                        if slot_name in slot_names:
+                            raise Bad
+                        slot_names.add(slot_name)
+                        slots.append(slot_render(item))
+                    elif kind == "defclass" and item_head in (
+                        "is-a",
+                        "role",
+                        "pattern-match",
+                    ):
+                        if len(item) < 2:
+                            raise Bad
+                        label = {
+                            "is-a": "上位类",
+                            "role": "角色",
+                            "pattern-match": "模式匹配",
+                        }[item_head]
+                        extras.append(
+                            label + " " + "、".join(render(v) for v in item[1:])
+                        )
+                    else:
+                        raise Bad
+                if kind == "deftemplate" and not slots:
+                    raise Bad
+                label = "模板" if kind == "deftemplate" else "类"
+                line = f"{label} {name}"
+                if comment:
+                    line += f"：{comment}"
+                details = extras + slots
+                if details:
+                    line += "（" + "；".join(details) + "）"
+                lines.append(line)
+            elif kind == "deffacts":
+                if len(form) < 2:
+                    raise Bad
+                name = name_of(form[1])
+                register(kind, name)
+                comment, rest = split_comment(form[2:])
+                if not rest:
+                    raise Bad
+                line = f"事实集 {name}"
+                if comment:
+                    line += f"：{comment}"
+                lines.append(line)
+                for fact in rest:
+                    lines.append("事实 " + fact_render(fact))
+            elif kind == "definstances":
+                if len(form) < 2:
+                    raise Bad
+                name = name_of(form[1])
+                register(kind, name)
+                comment, rest = split_comment(form[2:])
+                if not rest:
+                    raise Bad
+                line = f"实例集 {name}"
+                if comment:
+                    line += f"：{comment}"
+                lines.append(line)
+                for instance in rest:
+                    if (
+                        not isinstance(instance, list)
+                        or len(instance) < 3
+                        or not is_atom(instance[0])
+                        or not (
+                            instance[0][1].startswith("[")
+                            and instance[0][1].endswith("]")
+                            and len(instance[0][1]) > 2
+                        )
+                        or not is_atom(instance[1], "of")
+                    ):
+                        raise Bad
+                    class_name = name_of(instance[2])
+                    slots = []
+                    for item in instance[3:]:
+                        if (
+                            not isinstance(item, list)
+                            or not item
+                            or not is_atom(item[0])
+                        ):
+                            raise Bad
+                        values = " ".join(render(v) for v in item[1:])
+                        slots.append(f"{item[0][1]}={values}" if values else item[0][1])
+                    line = f"实例 {instance[0][1][1:-1]}：{class_name}"
+                    if slots:
+                        line += "，" + "，".join(slots)
+                    lines.append(line)
+            elif kind == "defrule":
+                if len(form) < 2:
+                    raise Bad
+                name = name_of(form[1])
+                register(kind, name)
+                comment, rest = split_comment(form[2:])
+                declare = ""
+                if rest and head(rest[0]) == "declare":
+                    specs = []
+                    for spec in rest[0][1:]:
+                        if (
+                            head(spec) not in ("salience", "auto-focus")
+                            or len(spec) != 2
+                        ):
+                            raise Bad
+                        label = "优先级" if spec[0][1] == "salience" else "自动聚焦"
+                        specs.append(f"{label} {render(spec[1])}")
+                    if not specs:
+                        raise Bad
+                    declare = "（" + "，".join(specs) + "）"
+                    rest = rest[1:]
+                arrows = [i for i, item in enumerate(rest) if is_atom(item, "=>")]
+                if len(arrows) != 1:
+                    raise Bad
+                lhs, rhs = rest[: arrows[0]], rest[arrows[0] + 1 :]
+                if not lhs or not rhs:
+                    raise Bad
+                conditions = []
+                i = 0
+                while i < len(lhs):
+                    if (
+                        i + 2 < len(lhs)
+                        and is_atom(lhs[i])
+                        and lhs[i][1].startswith("?")
+                        and is_atom(lhs[i + 1], "<-")
+                    ):
+                        conditions.append(f"{lhs[i][1]} ← {pattern_render(lhs[i + 2])}")
+                        i += 3
+                    else:
+                        conditions.append(pattern_render(lhs[i]))
+                        i += 1
+                actions = "；".join(render(item) for item in rhs)
+                line = f"规则 {name}{declare}"
+                if comment:
+                    line += f"：{comment}"
+                line += f"；若 {' 且 '.join(conditions)}，则 {actions}"
+                lines.append(line)
+            elif kind == "defglobal":
+                comment, rest = split_comment(form[1:])
+                if not rest or len(rest) % 3 != 0:
+                    raise Bad
+                pairs = []
+                for i in range(0, len(rest), 3):
+                    var, eq, value = rest[i], rest[i + 1], rest[i + 2]
+                    if (
+                        not is_atom(var)
+                        or not (var[1].startswith("?*") and var[1].endswith("*"))
+                        or not is_atom(eq, "=")
+                    ):
+                        raise Bad
+                    register(kind, var[1])
+                    pairs.append(f"{var[1]} = {render(value)}")
+                line = "全局变量 " + "；".join(pairs)
+                if comment:
+                    line += f"（{comment}）"
+                lines.append(line)
+            elif kind in ("deffunction", "defgeneric", "defmethod"):
+                if len(form) < 2:
+                    raise Bad
+                name = name_of(form[1])
+                if kind != "defmethod":
+                    register(kind, name)
+                comment, rest = split_comment(form[2:])
+                if kind == "defgeneric":
+                    if rest:
+                        raise Bad
+                    line = f"泛型函数 {name}"
+                    if comment:
+                        line += f"：{comment}"
+                    lines.append(line)
+                    continue
+                if not rest or not isinstance(rest[0], list):
+                    raise Bad
+                params = " ".join(render(p) for p in rest[0])
+                for param in rest[0]:
+                    if is_atom(param):
+                        if not param[1].startswith(("?", "$?")):
+                            raise Bad
+                    elif not (
+                        isinstance(param, list)
+                        and param
+                        and is_atom(param[0])
+                        and param[0][1].startswith("?")
+                    ):
+                        raise Bad
+                body_comment, body = split_comment(rest[1:])
+                if not body:
+                    raise Bad
+                label = "函数" if kind == "deffunction" else "方法"
+                line = f"{label} {name}（{params}）"
+                note = comment or body_comment
+                if note:
+                    line += f"：{note}"
+                line += "；" + "；".join(render(item) for item in body)
+                lines.append(line)
+            elif kind == "defmessage-handler":
+                if len(form) < 3:
+                    raise Bad
+                class_name = name_of(form[1])
+                handler = name_of(form[2])
+                rest = form[3:]
+                handler_type = ""
+                if (
+                    rest
+                    and is_atom(rest[0])
+                    and rest[0][1]
+                    in (
+                        "primary",
+                        "around",
+                        "before",
+                        "after",
+                    )
+                ):
+                    handler_type = rest[0][1] + " "
+                    rest = rest[1:]
+                comment, rest = split_comment(rest)
+                if not rest or not isinstance(rest[0], list):
+                    raise Bad
+                params = " ".join(render(p) for p in rest[0])
+                body_comment, body = split_comment(rest[1:])
+                if not body:
+                    raise Bad
+                line = f"消息处理 {class_name} {handler_type}{handler}（{params}）"
+                note = comment or body_comment
+                if note:
+                    line += f"：{note}"
+                line += "；" + "；".join(render(item) for item in body)
+                lines.append(line)
+            else:
+                raise Bad
+            constructs += 1
+    except Bad:
+        return []
+    if constructs == 0 or len(lines) > _MAX_CLP_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_CLP_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_clp(document: Path) -> list[tuple[str, str]]:
+    """展开 CLIPS 规则 → [(text, URL)]。
+
+    与 OWL/XML 本体同缓存口径
+    （ADR-1024）：构造抽成单
+    个纯文本 .txt 进
+    typetype-import-clp 缓
+    存；坏文件/没有构造回
+    []，调用方按空包承接。
+    只读本地文件，不执行规
+    则。行/字数封顶同
+    OWL/XML 本体。
+    """
+    if not document.name.lower().endswith(CLP_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-clp")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "CLP", _clp_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -55922,6 +56527,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_owx(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(CLP_SUFFIXES):
+            # ADR-1024：CLIPS 规则
+            # 抽成单个文本进文本组
+            # （占原文件在队列中的
+            # 位置）；不存在的无从
+            # 展开、不按后缀照收
+            # （同 OWL/XML 本体）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_clp(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

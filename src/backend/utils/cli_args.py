@@ -189,6 +189,7 @@ from .import_expand import (
     SHEX_SUFFIXES,
     OMN_SUFFIXES,
     OWX_SUFFIXES,
+    CLP_SUFFIXES,
     SSML_SUFFIXES,
     XSLT_SUFFIXES,
     XSD_SUFFIXES,
@@ -481,7 +482,8 @@ def usage_text(version: str) -> str:
         "  OBO 本体 .obo 抽术语与关系为文本（至多 20 个）、\n"
         "  ShEx 形状 .shex 抽形状与三元组约束为文本（至多 20 个）、\n"
         "  Manchester 本体 .omn 抽帧与关系为文本（至多 20 个）、\n"
-        "  OWL/XML 本体 .owx 抽声明与公理为文本（至多 20 个）\n"
+        "  OWL/XML 本体 .owx 抽声明与公理为文本（至多 20 个）、\n"
+        "  CLIPS 规则 .clp 抽模板与规则为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -2449,6 +2451,21 @@ def _open_arg_kind(
                 "声明与公理的文档读不出文字）"
             )
         return "owx", None
+    if lowered.endswith(CLP_SUFFIXES):
+        # ADR-1024：CLIPS 规则与
+        # OWL/XML 本体同口径预
+        # 扫分类单点，无可抽文字/
+        # 坏文件明说明退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"CLIPS 规则里没有可导入的文本: {_echo(arg)}"
+                "（抽模板与规则，损坏或没有"
+                "构造的文档读不出文字）"
+            )
+        return "clp", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -2740,6 +2757,7 @@ def evaluate_cli_args(
                 "shex",
                 "omn",
                 "owx",
+                "clp",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -3023,6 +3041,8 @@ def evaluate_cli_args(
                 if kind == "omn"
                 else "OWL/XML 本体"
                 if kind == "owx"
+                else "CLIPS 规则"
+                if kind == "clp"
                 else _KIND_LABELS[kind]
             )
             return _error(
