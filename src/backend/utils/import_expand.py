@@ -2118,6 +2118,12 @@ PRISM_SUFFIXES = (".prism",)
 # name.lower().endswith；未知段/声明方程进程形不符/
 # 没有进程整份拒绝，不调 mCRL2。只认 .mcrl2。
 MCRL2_SUFFIXES = (".mcrl2",)
+# CSP 规约后缀（ADR-1037）：.csp 是 CSP 进程代数
+# （FDR 的 CSPm 方言）的规约文件（channel/datatype/
+# nametype/subtype + 定义 + assert）。判定一律
+# name.lower().endswith；未知声明/定义断言形不符/
+# 没有定义/include 整份拒绝，不调 FDR。只认 .csp。
+CSP_SUFFIXES = (".csp",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3302,6 +3308,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1036：夹内 mCRL2 规约同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_mcrl2(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(CSP_SUFFIXES):
+                # ADR-1037：夹内 CSP 规约同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_csp(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -60111,6 +60123,507 @@ def _expand_mcrl2(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "mCRL2", _mcrl2_lines(document))
 
 
+# ---- CSP 规约展开（ADR-1037） ----
+_MAX_CSP_LINES = 100_000
+_MAX_CSP_TEXT_CHARS = 16_000_000
+_CSP_IDENT = r"[A-Za-z_][A-Za-z0-9_']*"
+_CSP_KEYWORDS = {
+    "channel",
+    "datatype",
+    "nametype",
+    "subtype",
+    "transparent",
+    "external",
+    "assert",
+    "print",
+    "include",
+    "let",
+    "within",
+    "if",
+    "then",
+    "else",
+    "STOP",
+    "SKIP",
+    "CHAOS",
+    "true",
+    "false",
+}
+_CSP_DECL_WORDS = {
+    "channel",
+    "datatype",
+    "nametype",
+    "subtype",
+    "transparent",
+    "external",
+    "assert",
+    "print",
+}
+
+
+def _csp_lines(document: Path) -> list[str]:
+    """一份 CSP 规约 → 单元行（坏回空）。
+
+    .csp 是 CSP 进程代数（FDR 的 CSPm 方言）的规约
+    文件：channel 通道、datatype/nametype/subtype
+    类型、进程与函数定义（Name = … / Name(参数) = …，
+    模式方程可同名多条）、assert 断言、transparent/
+    external/print 声明，-- 行注释与 {- -} 块注释。
+    顶层声明须顶格、续行须缩进（CSP 排版惯例，声明
+    间没有分号可分）；include 引用外部文件不跟随、
+    整份拒绝。各声明逐条折成一行并带中文类别标签，
+    只渲染不调 FDR、不求值。编码走 decode_local_text
+    单点；文件封顶 64MiB，行/字数封顶同 mCRL2 规约。
+    未知声明、声明/定义/断言形不符、括号不闭合、
+    没有定义、重名声明整份拒绝。只认 .csp。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_CSP_LINES or len(text) > _MAX_CSP_TEXT_CHARS:
+        return []
+
+    # 去注释（-- 行注释、{- -} 块注释可嵌套），字符串
+    # 内不认注释；保留行结构供顶格分段。未闭合的块
+    # 注释或字符串整份拒绝。
+    cleaned: list[str] = []
+    index = 0
+    block_depth = 0
+    in_string = False
+    while index < len(text):
+        pair = text[index : index + 2]
+        char = text[index]
+        if in_string:
+            cleaned.append(char)
+            if char == "\\" and index + 1 < len(text):
+                cleaned.append(text[index + 1])
+                index += 2
+                continue
+            if char == '"' or char == "\n":
+                if char == "\n":
+                    return []
+                in_string = False
+            index += 1
+            continue
+        if block_depth:
+            if pair == "{-":
+                block_depth += 1
+                cleaned.append("  ")
+                index += 2
+                continue
+            if pair == "-}":
+                block_depth -= 1
+                cleaned.append("  ")
+                index += 2
+                continue
+            cleaned.append("\n" if char == "\n" else " ")
+            index += 1
+            continue
+        if pair == "{-":
+            block_depth = 1
+            cleaned.append("  ")
+            index += 2
+            continue
+        if pair == "--":
+            while index < len(text) and text[index] != "\n":
+                cleaned.append(" ")
+                index += 1
+            continue
+        if char == '"':
+            in_string = True
+        cleaned.append(char)
+        index += 1
+    if block_depth or in_string:
+        return []
+    body = "".join(cleaned)
+    if "$" in body or "`" in body:
+        return []
+
+    def depth_delta(segment: str) -> int | None:
+        pairs = {")": "(", "]": "[", "}": "{"}
+        stack: list[str] = []
+        quoted = False
+        pos = 0
+        while pos < len(segment):
+            char = segment[pos]
+            if quoted:
+                if char == "\\":
+                    pos += 2
+                    continue
+                if char == '"':
+                    quoted = False
+            elif char == '"':
+                quoted = True
+            elif segment.startswith(("[FD=", "[T=", "[F="), pos):
+                # 精化断言标记的方括号本就不闭合，不计深度。
+                pos += 4 if segment.startswith("[FD=", pos) else 3
+                continue
+            elif char in "([{":
+                stack.append(char)
+                if len(stack) > 512:
+                    return None
+            elif char in ")]}":
+                if not stack or stack.pop() != pairs[char]:
+                    return None
+            pos += 1
+        return len(stack)
+
+    # 按顶格行分段：括号未闭合或缩进的行是续行。
+    declarations: list[str] = []
+    current: list[str] = []
+    depth = 0
+    for line in body.split("\n"):
+        if not line.strip():
+            if current and depth == 0:
+                declarations.append("\n".join(current))
+                current = []
+            elif current:
+                current.append(line)
+            continue
+        if current and depth == 0 and not line[0].isspace():
+            declarations.append("\n".join(current))
+            current = []
+        if not current and line[0].isspace():
+            return []
+        current.append(line)
+        delta = depth_delta("\n".join(current))
+        if delta is None:
+            return []
+        depth = delta
+    if current:
+        declarations.append("\n".join(current))
+    if depth != 0 or not declarations:
+        return []
+
+    def split_top(items: str, sep: str) -> list[str] | None:
+        parts: list[str] = []
+        current_part = ""
+        level = 0
+        quoted = False
+        pos = 0
+        while pos < len(items):
+            char = items[pos]
+            if quoted:
+                current_part += char
+                if char == "\\" and pos + 1 < len(items):
+                    current_part += items[pos + 1]
+                    pos += 2
+                    continue
+                if char == '"':
+                    quoted = False
+                pos += 1
+                continue
+            if char == '"':
+                quoted = True
+            elif char in "([{":
+                level += 1
+            elif char in ")]}":
+                level -= 1
+            elif level == 0 and items.startswith(sep, pos):
+                if sep == "|" and items.startswith("||", pos):
+                    pass
+                else:
+                    parts.append(current_part.strip())
+                    current_part = ""
+                    pos += len(sep)
+                    continue
+            current_part += char
+            pos += 1
+        parts.append(current_part.strip())
+        if any(not part for part in parts):
+            return None
+        return parts
+
+    def split_first_eq(items: str) -> tuple[str, str] | None:
+        level = 0
+        quoted = False
+        pos = 0
+        while pos < len(items):
+            char = items[pos]
+            if quoted:
+                if char == "\\":
+                    pos += 2
+                    continue
+                if char == '"':
+                    quoted = False
+            elif char == '"':
+                quoted = True
+            elif char in "([{":
+                level += 1
+            elif char in ")]}":
+                level -= 1
+            elif char == "=" and level == 0:
+                prev = items[pos - 1] if pos else ""
+                nxt = items[pos + 1] if pos + 1 < len(items) else ""
+                if prev in "<>!=" or nxt in "=>":
+                    pos += 1
+                    continue
+                left, right = items[:pos].strip(), items[pos + 1 :].strip()
+                if not left or not right:
+                    return None
+                return left, right
+            pos += 1
+        return None
+
+    def expr_ok(expr: str) -> bool:
+        expr = expr.strip()
+        if not expr:
+            return False
+        if depth_delta(expr) != 0:
+            return False
+        if ",," in expr or "..." in expr:
+            return False
+        if re.search(r"\.\.\s*[]}),]", expr) or re.search(r"[{(\[,]\s*\.\.", expr):
+            return False
+        if "~" in expr.replace("|~|", ""):
+            return False
+        if re.search(
+            r"\b(channel|datatype|nametype|subtype|assert|"
+            r"include|transparent|external|print)\b",
+            expr,
+        ):
+            return False
+        for open_word, close_word in (("let", "within"), ("if", "else")):
+            opens = len(re.findall(rf"\b{open_word}\b", expr))
+            closes = len(re.findall(rf"\b{close_word}\b", expr))
+            if opens != closes:
+                return False
+        if re.search(r"\bif\b", expr) and not re.search(r"\bthen\b", expr):
+            return False
+        replicated = re.match(
+            r"^(\[\]|\|~\||\|\|\||\[\||;;)\s*"
+            r"(\([^)]*\)|[A-Za-z_][A-Za-z0-9_']*)\s*"
+            r"(:|<-)\s*.+@",
+            expr,
+            re.S,
+        )
+        if not replicated and re.match(
+            r"^(->|\[\]|\|~\||\|\|\||\[\||;|,|\||&|=|<|>|"
+            r"\+|\*|/|%|\^|@|\.|:|\)|\]|}|!|\?|\\|<-)",
+            expr,
+        ):
+            return False
+        if re.search(
+            r"(->|\[\]|\|~\||\|\|\||\[\||;|,|\||&|==|!=|"
+            r"<=|>=|=|<|>|\+|-|\*|/|%|\^|@|\.|:|\(|\[|"
+            r"\{|!|\?|\\|<-|\.\.)$",
+            expr,
+        ):
+            return False
+        if re.search(r"\b(let|within|if|then|else)$", expr):
+            return False
+        return True
+
+    def names_ok(names: str) -> list[str] | None:
+        parts = [part for part in re.split(r"[\s,]+", names.strip()) if part]
+        if not parts:
+            return None
+        for part in parts:
+            if not re.fullmatch(_CSP_IDENT, part) or part in _CSP_KEYWORDS:
+                return None
+        return parts
+
+    def collapse(unit: str) -> str:
+        pieces: list[str] = []
+        quoted = False
+        pos = 0
+        pending_space = False
+        while pos < len(unit):
+            char = unit[pos]
+            if quoted:
+                pieces.append(char)
+                if char == "\\" and pos + 1 < len(unit):
+                    pieces.append(unit[pos + 1])
+                    pos += 2
+                    continue
+                if char == '"':
+                    quoted = False
+                pos += 1
+                continue
+            if char.isspace():
+                pending_space = True
+                pos += 1
+                continue
+            if pending_space and pieces:
+                pieces.append(" ")
+            pending_space = False
+            if char == '"':
+                quoted = True
+            pieces.append(char)
+            pos += 1
+        return "".join(pieces).strip()
+
+    labels = {
+        "channel": "通道",
+        "datatype": "数据类型",
+        "nametype": "命名类型",
+        "subtype": "子类型",
+        "transparent": "透明",
+        "external": "外部",
+        "assert": "断言",
+        "print": "输出",
+    }
+    units: list[tuple[str, str]] = []
+    declared: set[str] = set()
+    plain_defs: set[str] = set()
+    equation_defs: set[str] = set()
+    definition_count = 0
+    for declaration in declarations:
+        unit = declaration.strip()
+        word_match = re.match(rf"({_CSP_IDENT})\b", unit)
+        if not word_match:
+            return []
+        word = word_match.group(1)
+        rest = unit[len(word) :].strip()
+        if word == "include":
+            return []
+        if word in _CSP_DECL_WORDS:
+            if not rest:
+                return []
+            if word == "channel":
+                groups = split_top(rest, ",")
+                if groups is None:
+                    return []
+                for group in groups:
+                    colon = split_top(group, ":")
+                    if colon is None or len(colon) > 2:
+                        return []
+                    names = names_ok(colon[0])
+                    if names is None:
+                        return []
+                    if len(colon) == 2 and not expr_ok(colon[1]):
+                        return []
+                    for name in names:
+                        if name in declared or name in plain_defs:
+                            return []
+                        declared.add(name)
+            elif word == "datatype":
+                sides = split_first_eq(rest)
+                if sides is None:
+                    return []
+                name = sides[0]
+                if (
+                    not re.fullmatch(r"[A-Z][A-Za-z0-9_']*", name)
+                    or name in _CSP_KEYWORDS
+                    or name in declared
+                    or name in plain_defs
+                ):
+                    return []
+                constructors = split_top(sides[1], "|")
+                if constructors is None:
+                    return []
+                for constructor in constructors:
+                    ctor = re.fullmatch(
+                        r"([A-Z][A-Za-z0-9_']*)"
+                        r"(?:\s*\.\s*(.+))?",
+                        constructor,
+                        re.S,
+                    )
+                    if not ctor or ctor.group(1) in _CSP_KEYWORDS:
+                        return []
+                    if ctor.group(2) is not None and not expr_ok(ctor.group(2)):
+                        return []
+                declared.add(name)
+            elif word in {"nametype", "subtype"}:
+                sides = split_first_eq(rest)
+                if sides is None or not expr_ok(sides[1]):
+                    return []
+                name = sides[0]
+                if (
+                    not re.fullmatch(r"[A-Z][A-Za-z0-9_']*", name)
+                    or name in _CSP_KEYWORDS
+                    or name in declared
+                    or name in plain_defs
+                ):
+                    return []
+                declared.add(name)
+            elif word in {"transparent", "external"}:
+                if names_ok(rest) is None:
+                    return []
+            elif word == "print":
+                if not expr_ok(rest):
+                    return []
+            else:  # assert
+                ok = False
+                for marker in ("[FD=", "[T=", "[F="):
+                    at = rest.find(marker)
+                    if at > 0:
+                        ok = expr_ok(rest[:at]) and expr_ok(rest[at + len(marker) :])
+                        break
+                if not ok:
+                    claim = re.fullmatch(
+                        r"(.+?)\s*:\[\s*(deadlock free|"
+                        r"divergence free|deterministic|"
+                        r"has trace|has deadlock trace|"
+                        r"has divergence trace)\s*\]\s*"
+                        r"(<.*>)?",
+                        rest,
+                        re.S,
+                    )
+                    if claim and expr_ok(claim.group(1)):
+                        needs_trace = claim.group(2).startswith("has ")
+                        ok = needs_trace == (claim.group(3) is not None)
+                if not ok:
+                    return []
+            units.append((labels[word], unit))
+            continue
+        # 进程/函数定义：Name = … 或 Name(模式) = …
+        sides = split_first_eq(unit)
+        if sides is None or not expr_ok(sides[1]):
+            return []
+        head = re.fullmatch(rf"({_CSP_IDENT})(?:\s*\((.+)\))?", sides[0], re.S)
+        if not head or head.group(1) in _CSP_KEYWORDS:
+            return []
+        name = head.group(1)
+        if head.group(2) is None:
+            if name in declared or name in plain_defs or name in equation_defs:
+                return []
+            plain_defs.add(name)
+        else:
+            params = head.group(2).strip()
+            if (
+                not params
+                or params.endswith(",")
+                or depth_delta(params) != 0
+                or name in declared
+                or name in plain_defs
+            ):
+                return []
+            equation_defs.add(name)
+        definition_count += 1
+        units.append(("定义", unit))
+    if definition_count == 0:
+        return []
+    lines = ["CSP 规约"]
+    for label, unit in units:
+        lines.append(f"{label} {collapse(unit)}")
+    if len(lines) > _MAX_CSP_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_CSP_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_csp(document: Path) -> list[tuple[str, str]]:
+    """展开 CSP 规约 → [(text, URL)]。
+
+    与 mCRL2 规约同缓存口径（ADR-1037）：声明抽成
+    单个纯文本 .txt 进 typetype-import-csp 缓存；坏
+    文件/没有定义回 []，调用方按空包承接。只读本地
+    文件，不调 FDR。行/字数封顶同 mCRL2 规约。
+    """
+    if not document.name.lower().endswith(CSP_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-csp")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "CSP", _csp_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -61832,6 +62345,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_mcrl2(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(CSP_SUFFIXES):
+            # ADR-1037：CSP 规约抽成单个文本进文本组（占原文件
+            # 在队列中的位置）；不存在的无从展开、不按后缀照收
+            # （同 mCRL2 规约）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_csp(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

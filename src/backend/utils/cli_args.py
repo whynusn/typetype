@@ -199,6 +199,7 @@ from .import_expand import (
     TLA_SUFFIXES,
     ALS_SUFFIXES,
     PML_SUFFIXES,
+    CSP_SUFFIXES,
     MCRL2_SUFFIXES,
     PRISM_SUFFIXES,
     SMV_SUFFIXES,
@@ -507,7 +508,8 @@ def usage_text(version: str) -> str:
         "  Promela 规约 .pml 抽进程与性质为文本（至多 20 个）、\n"
         "  NuSMV 模型 .smv 抽模块与性质为文本（至多 20 个）、\n"
         "  PRISM 模型 .prism 抽模块与命令为文本（至多 20 个）、\n"
-        "  mCRL2 规约 .mcrl2 抽进程与方程为文本（至多 20 个）\n"
+        "  mCRL2 规约 .mcrl2 抽进程与方程为文本（至多 20 个）、\n"
+        "  CSP 规约 .csp 抽通道与定义为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -2660,6 +2662,19 @@ def _open_arg_kind(
                 "进程的文档读不出文字）"
             )
         return "mcrl2", None
+    if lowered.endswith(CSP_SUFFIXES):
+        # ADR-1037：CSP 规约与 mCRL2 规约同口径预扫分类单点，
+        # 无可抽文字/坏文件明说明退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"CSP 规约里没有可导入的文本: {_echo(arg)}"
+                "（抽通道与定义，损坏或没有"
+                "定义的文档读不出文字）"
+            )
+        return "csp", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -2964,6 +2979,7 @@ def evaluate_cli_args(
                 "smv",
                 "prism",
                 "mcrl2",
+                "csp",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -3273,6 +3289,8 @@ def evaluate_cli_args(
                 if kind == "prism"
                 else "mCRL2 规约"
                 if kind == "mcrl2"
+                else "CSP 规约"
+                if kind == "csp"
                 else _KIND_LABELS[kind]
             )
             return _error(
