@@ -1037,6 +1037,7 @@
 | 1018 | [RIF 规则 .rif 导入](./1018-rif-import.md) | 2026-12-26 | accepted |
 | 1019 | [OWL 本体 .ofn 导入](./1019-ofn-import.md) | 2026-12-26 | accepted |
 | 1020 | [OBO 本体 .obo 导入](./1020-obo-import.md) | 2026-12-26 | accepted |
+| 1021 | [ShEx 形状 .shex 导入](./1021-shex-import.md) | 2026-12-26 | accepted |
 
 ---
 

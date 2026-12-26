@@ -186,6 +186,7 @@ from .import_expand import (
     RIF_SUFFIXES,
     OFN_SUFFIXES,
     OBO_SUFFIXES,
+    SHEX_SUFFIXES,
     SSML_SUFFIXES,
     XSLT_SUFFIXES,
     XSD_SUFFIXES,
@@ -475,7 +476,8 @@ def usage_text(version: str) -> str:
         "  Notation3 规则 .n3 抽规则与关系为文本（至多 20 个）、\n"
         "  RIF 规则 .rif 抽规则为文本（至多 20 个）、\n"
         "  OWL 本体 .ofn 抽声明与公理为文本（至多 20 个）、\n"
-        "  OBO 本体 .obo 抽术语与关系为文本（至多 20 个）\n"
+        "  OBO 本体 .obo 抽术语与关系为文本（至多 20 个）、\n"
+        "  ShEx 形状 .shex 抽形状与三元组约束为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -2398,6 +2400,21 @@ def _open_arg_kind(
                 "术语段的文档读不出文字）"
             )
         return "obo", None
+    if lowered.endswith(SHEX_SUFFIXES):
+        # ADR-1021：ShEx 形状与
+        # OBO 本体同口径预扫分
+        # 类单点，无可抽文字/坏
+        # 文件明说明退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"ShEx 形状里没有可导入的文本: {_echo(arg)}"
+                "（抽形状与三元组约束，损坏或没有"
+                "形状声明的文档读不出文字）"
+            )
+        return "shex", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -2686,6 +2703,7 @@ def evaluate_cli_args(
                 "rif",
                 "ofn",
                 "obo",
+                "shex",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -2963,6 +2981,8 @@ def evaluate_cli_args(
                 if kind == "ofn"
                 else "OBO 本体"
                 if kind == "obo"
+                else "ShEx 形状"
+                if kind == "shex"
                 else _KIND_LABELS[kind]
             )
             return _error(

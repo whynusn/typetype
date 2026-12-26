@@ -1959,6 +1959,18 @@ OFN_SUFFIXES = (".ofn",)
 # tag 整份拒绝。只认专用
 # 扩展名 .obo。
 OBO_SUFFIXES = (".obo",)
+# ShEx 形状后缀（ADR-1021）：
+# .shex 是 ShEx 紧凑语法
+# 形状表达式（PREFIX/
+# IMPORT 指令、start 起始
+# 形状、形状声明与三元组
+# 约束）。判定一律
+# name.lower().endswith；
+# 没有形状声明、形状名重
+# 复、前缀未声明、未知构
+# 造整份拒绝。只认专用扩
+# 展名 .shex。
+SHEX_SUFFIXES = (".shex",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3025,6 +3037,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 开，抽出的正文占原
                 # 文件位置。
                 for member_kind, member_url in _expand_obo(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(SHEX_SUFFIXES):
+                # ADR-1021：夹内 ShEx
+                # 形状同顶层口径展
+                # 开，抽出的正文占原
+                # 文件位置。
+                for member_kind, member_url in _expand_shex(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -52299,6 +52319,612 @@ def _expand_obo(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "OBO", _obo_lines(document))
 
 
+_MAX_SHEX_LINES = 100_000
+_MAX_SHEX_TEXT_CHARS = 16_000_000
+_MAX_SHEX_TOKENS = 2_000_000
+_MAX_SHEX_DEPTH = 64
+
+_SHEX_NODE_KINDS = {
+    "IRI": "IRI 节点",
+    "BNODE": "空白节点",
+    "LITERAL": "字面量",
+    "NONLITERAL": "非字面量节点",
+}
+_SHEX_INT_FACETS = {
+    "LENGTH": "长度 {}",
+    "MINLENGTH": "长度至少 {}",
+    "MAXLENGTH": "长度至多 {}",
+    "TOTALDIGITS": "总位数 {}",
+    "FRACTIONDIGITS": "小数位数 {}",
+}
+_SHEX_NUM_FACETS = {
+    "MININCLUSIVE": "不小于 {}",
+    "MINEXCLUSIVE": "大于 {}",
+    "MAXINCLUSIVE": "不大于 {}",
+    "MAXEXCLUSIVE": "小于 {}",
+}
+
+
+def _shex_lines(document: Path) -> list[str]:
+    """一份 ShEx 形状 → 形状行（坏回空）。
+
+    .shex 是 ShEx 紧凑语法
+    形状表达式（PREFIX/
+    BASE/IMPORT 指令、start
+    起始形状、形状声明里
+    CLOSED/EXTRA 与三元组
+    约束、节点约束/取值集
+    合/面、基数、标注与语义
+    动作）。抽取口径：导入
+    与起始形状先行，每条形
+    状声明渲染形状名与逐条
+    三元组约束（谓词 → 值
+    约束带基数），标注随行；
+    前缀声明/基址/语义动作
+    代码不进正文。编码走
+    decode_local_text 单点；
+    文件封顶 64MiB，行/字数
+    封顶同 OBO 本体。没有形
+    状声明、形状名重复、前
+    缀未声明、未知构造、括
+    号/引号不闭合整份拒绝，
+    不跟随 IMPORT、不联网拉
+    取、不执行语义动作。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+
+    class Bad(Exception):
+        pass
+
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    size = len(text)
+    delimiters = set("{}()[];|?*+^&$=@~,\"'<>#%")
+    while pos < size:
+        char = text[pos]
+        if char.isspace():
+            pos += 1
+            continue
+        if char == "#":
+            end = text.find("\n", pos)
+            pos = size if end < 0 else end + 1
+            continue
+        if text.startswith("//", pos):
+            tokens.append(("//", "//"))
+            pos += 2
+            continue
+        if text.startswith("^^", pos):
+            tokens.append(("^^", "^^"))
+            pos += 2
+            continue
+        if char == "<":
+            end = text.find(">", pos + 1)
+            if end < 0:
+                return []
+            iri = text[pos + 1 : end]
+            if not iri or any(c.isspace() or c == "<" for c in iri):
+                return []
+            tokens.append(("iri", iri))
+            pos = end + 1
+            continue
+        if char in "\"'":
+            quote = char * 3 if text.startswith(char * 3, pos) else char
+            start = pos + len(quote)
+            buf: list[str] = []
+            pos = start
+            closed = False
+            while pos < size:
+                if text.startswith(quote, pos):
+                    closed = True
+                    pos += len(quote)
+                    break
+                char = text[pos]
+                if char == "\n" and len(quote) == 1:
+                    return []
+                if char == chr(92) and pos + 1 < size:
+                    nxt = text[pos + 1]
+                    if nxt in "uU":
+                        width = 4 if nxt == "u" else 8
+                        digits = text[pos + 2 : pos + 2 + width]
+                        if len(digits) != width or any(
+                            c not in "0123456789abcdefABCDEF" for c in digits
+                        ):
+                            return []
+                        buf.append(chr(int(digits, 16)))
+                        pos += 2 + width
+                        continue
+                    buf.append(
+                        {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f"}.get(
+                            nxt, nxt
+                        )
+                    )
+                    pos += 2
+                    continue
+                buf.append(char)
+                pos += 1
+            if not closed:
+                return []
+            tokens.append(("str", "".join(buf)))
+            continue
+        if char == "%":
+            # 语义动作 %<iri>{ 代码 %}：只跳过，不执行。
+            end = pos + 1
+            if end < size and text[end] == "<":
+                close = text.find(">", end + 1)
+                if close < 0:
+                    return []
+                end = close + 1
+            else:
+                while end < size and not text[end].isspace() and text[end] != "{":
+                    end += 1
+                if end == pos + 1:
+                    return []
+            while end < size and text[end].isspace():
+                end += 1
+            if end < size and text[end] == "{":
+                close = text.find("%}", end + 1)
+                if close < 0:
+                    return []
+                end = close + 2
+            tokens.append(("action", ""))
+            pos = end
+            continue
+        if char in "{}()[];|?*^&$=@~,":
+            tokens.append((char, char))
+            pos += 1
+            continue
+        if char == "." and not (pos + 1 < size and text[pos + 1].isdigit()):
+            tokens.append((".", "."))
+            pos += 1
+            continue
+        if char in "+-" and not (pos + 1 < size and text[pos + 1].isdigit()):
+            tokens.append((char, char))
+            pos += 1
+            continue
+        end = pos
+        while end < size:
+            if text[end].isspace() or text[end] in delimiters:
+                break
+            if text.startswith("//", end) or text.startswith("^^", end):
+                break
+            end += 1
+        word = text[pos:end]
+        if not word:
+            return []
+        tokens.append(("word", word))
+        pos = end
+    if not tokens or len(tokens) > _MAX_SHEX_TOKENS:
+        return []
+
+    lines: list[str] = ["ShEx 形状"]
+    state = {"total": len(lines[0]), "shapes": 0}
+    prefixes: set[str] = set()
+    seen_labels: set[str] = set()
+    cursor = [0]
+
+    def add(line: str) -> None:
+        line = " ".join(line.split())
+        if not line:
+            return
+        if len(lines) >= _MAX_SHEX_LINES:
+            raise Bad
+        if state["total"] + len(line) > _MAX_SHEX_TEXT_CHARS:
+            raise Bad
+        lines.append(line)
+        state["total"] += len(line)
+
+    def peek() -> tuple[str, str]:
+        if cursor[0] < len(tokens):
+            return tokens[cursor[0]]
+        return ("", "")
+
+    def take() -> tuple[str, str]:
+        token = peek()
+        if not token[0]:
+            raise Bad
+        cursor[0] += 1
+        return token
+
+    def accept(kind: str, value: str = "") -> bool:
+        token = peek()
+        if token[0] == kind and (not value or token[1] == value):
+            cursor[0] += 1
+            return True
+        return False
+
+    def expect(kind: str, value: str = "") -> tuple[str, str]:
+        token = take()
+        if token[0] != kind or (value and token[1] != value):
+            raise Bad
+        return token
+
+    def label_of(token: tuple[str, str]) -> str:
+        kind, value = token
+        if kind == "iri":
+            return value
+        if kind != "word" or ":" not in value:
+            raise Bad
+        prefix, local = value.split(":", 1)
+        if prefix == "_":
+            if not local or local.endswith("."):
+                raise Bad
+            return value
+        if prefix and not (
+            prefix[0].isalpha() and all(c.isalnum() or c in "_-" for c in prefix)
+        ):
+            raise Bad
+        if prefix not in prefixes:
+            raise Bad
+        if not local or local.endswith(".") or "/" in local:
+            raise Bad
+        return value
+
+    def is_label_start() -> bool:
+        kind, value = peek()
+        return kind == "iri" or (kind == "word" and ":" in value)
+
+    def number_of(word: str) -> str:
+        body = word[1:] if word[:1] in "+-" else word
+        mantissa, _, exponent = body.lower().partition("e")
+        if exponent and not (exponent.lstrip("+-").isdigit() and mantissa):
+            raise Bad
+        if mantissa.count(".") > 1 or not mantissa.replace(".", "").isdigit():
+            raise Bad
+        return word
+
+    def literal_of() -> str:
+        kind, value = take()
+        if kind == "str":
+            if accept("@"):
+                lang = expect("word")[1]
+                if not all(c.isalpha() or c == "-" for c in lang):
+                    raise Bad
+                return value
+            if accept("^^"):
+                label_of(take())
+            return value
+        if kind == "word" and value in ("true", "false"):
+            return value
+        if kind == "word":
+            return number_of(value)
+        raise Bad
+
+    def predicate_of() -> str:
+        if peek() == ("word", "a"):
+            take()
+            return "类型"
+        return label_of(take())
+
+    def cardinality() -> str:
+        kind, _value = peek()
+        if kind == "?":
+            take()
+            return "（可选）"
+        if kind == "*":
+            take()
+            return "（任意多个）"
+        if kind == "+":
+            take()
+            return "（至少一个）"
+        if kind != "{":
+            return ""
+        take()
+        low = expect("word")[1]
+        if not low.isdigit():
+            raise Bad
+        if accept(","):
+            if accept("}"):
+                return f"（至少 {low} 个）"
+            high = expect("word")[1]
+            if not high.isdigit() or int(high) < int(low):
+                raise Bad
+            expect("}")
+            return f"（{low} 到 {high} 个）"
+        expect("}")
+        return f"（恰好 {low} 个）"
+
+    def annotations(out: list[str]) -> None:
+        while True:
+            if accept("action"):
+                continue
+            if not accept("//"):
+                return
+            pred = predicate_of()
+            if peek()[0] == "str" or (peek()[0] == "word" and ":" not in peek()[1]):
+                shown = literal_of()
+            else:
+                shown = label_of(take())
+            out.append(f"标注 {pred}：{shown}")
+
+    def facets() -> list[str]:
+        found: list[str] = []
+        while peek()[0] == "word" and peek()[1] in (
+            *_SHEX_INT_FACETS,
+            *_SHEX_NUM_FACETS,
+            "PATTERN",
+        ):
+            name = take()[1]
+            if name in _SHEX_INT_FACETS:
+                value = expect("word")[1]
+                if not value.isdigit():
+                    raise Bad
+                found.append(_SHEX_INT_FACETS[name].format(value))
+            elif name in _SHEX_NUM_FACETS:
+                value = number_of(expect("word")[1])
+                found.append(_SHEX_NUM_FACETS[name].format(value))
+            else:
+                pattern = expect("str")[1]
+                found.append(f"模式「{pattern}」")
+        return found
+
+    def value_set() -> str:
+        expect("[")
+        values: list[str] = []
+        while not accept("]"):
+            if peek()[0] == ".":
+                take()
+                shown = "任意值"
+            elif peek()[0] == "str" or (
+                peek()[0] == "word"
+                and (":" not in peek()[1] or peek()[1] in ("true", "false"))
+            ):
+                shown = literal_of()
+            elif peek()[0] == "word" and peek()[1].endswith(":"):
+                # 前缀词干 ex:~：local 为空，只认已声明前缀。
+                shown = take()[1]
+                if shown[:-1] not in prefixes:
+                    raise Bad
+            else:
+                shown = label_of(take())
+            if accept("~"):
+                shown = f"{shown} 开头"
+                excluded: list[str] = []
+                while accept("-"):
+                    if peek()[0] == "str" or (
+                        peek()[0] == "word" and ":" not in peek()[1]
+                    ):
+                        excluded.append(literal_of())
+                    else:
+                        excluded.append(label_of(take()))
+                if excluded:
+                    shown += f"（除 {'、'.join(excluded)}）"
+            values.append(shown)
+        if not values:
+            return "取值（空集）"
+        return f"取值 {'、'.join(values)}"
+
+    def shape_definition(depth: int) -> list[str]:
+        out: list[str] = []
+        if accept("word", "CLOSED"):
+            out.append("封闭形状（不许其他谓词）")
+        if accept("word", "EXTRA"):
+            extras: list[str] = []
+            while peek()[0] != "{":
+                inverse = accept("^")
+                extras.append(("逆 " if inverse else "") + predicate_of())
+            if not extras:
+                raise Bad
+            out.append(f"另许谓词：{'、'.join(extras)}")
+        expect("{")
+        if not accept("}"):
+            out.extend(triple_expr(depth + 1))
+            expect("}")
+        annotations(out)
+        return out
+
+    def shape_atom(depth: int) -> tuple[str, list[str]]:
+        kind, value = peek()
+        if kind == ".":
+            take()
+            return "任意节点", []
+        if kind == "@":
+            take()
+            return f"形状 {label_of(take())}", []
+        if kind == "(":
+            take()
+            summary, extra = shape_expr(depth + 1)
+            expect(")")
+            return summary, extra
+        if kind == "{" or (kind, value) in (
+            ("word", "CLOSED"),
+            ("word", "EXTRA"),
+        ):
+            return "内嵌形状", shape_definition(depth)
+        if kind == "[":
+            base = value_set()
+            return "，".join([base, *facets()]), []
+        if kind == "word" and value in _SHEX_NODE_KINDS:
+            take()
+            return "，".join([_SHEX_NODE_KINDS[value], *facets()]), []
+        if kind == "word" and value in (
+            *_SHEX_INT_FACETS,
+            *_SHEX_NUM_FACETS,
+            "PATTERN",
+        ):
+            return "，".join(facets()), []
+        if is_label_start():
+            base = f"数据类型 {label_of(take())}"
+            return "，".join([base, *facets()]), []
+        raise Bad
+
+    def shape_expr(depth: int) -> tuple[str, list[str]]:
+        if depth > _MAX_SHEX_DEPTH:
+            raise Bad
+        summary, extra = shape_and(depth)
+        while accept("word", "OR"):
+            other, other_extra = shape_and(depth)
+            summary = f"{summary} 或 {other}"
+            extra.extend(other_extra)
+        return summary, extra
+
+    def shape_and(depth: int) -> tuple[str, list[str]]:
+        if accept("word", "NOT"):
+            summary, extra = shape_atom(depth)
+            base, base_extra = f"非 {summary}", extra
+        else:
+            base, base_extra = shape_atom(depth)
+        while accept("word", "AND"):
+            if accept("word", "NOT"):
+                summary, extra = shape_atom(depth)
+                summary = f"非 {summary}"
+            else:
+                summary, extra = shape_atom(depth)
+            base = f"{base} 且 {summary}"
+            base_extra.extend(extra)
+        return base, base_extra
+
+    def triple_unary(depth: int) -> list[str]:
+        if depth > _MAX_SHEX_DEPTH:
+            raise Bad
+        if accept("$"):
+            name = label_of(take())
+            return [f"三元组组 {name}：", *triple_unary(depth + 1)]
+        if accept("&"):
+            name = label_of(take())
+            out = [f"包含 {name} 的三元组约束"]
+            annotations(out)
+            return out
+        if accept("("):
+            inner = triple_expr(depth + 1)
+            expect(")")
+            suffix = cardinality()
+            out = [f"一组{suffix}：", *inner] if suffix else inner
+            annotations(out)
+            return out
+        inverse = accept("^")
+        pred = predicate_of()
+        summary, extra = shape_expr(depth + 1)
+        suffix = cardinality()
+        out = [f"{'逆 ' if inverse else ''}{pred} → {summary}{suffix}"]
+        out.extend(f"· {line}" for line in extra)
+        annotations(out)
+        return out
+
+    def triple_expr(depth: int) -> list[str]:
+        out = triple_or(depth)
+        while accept(";"):
+            if peek()[0] in ("}", ")", ";"):
+                continue
+            out.extend(triple_or(depth))
+        return out
+
+    def triple_or(depth: int) -> list[str]:
+        out = triple_unary(depth)
+        while accept("|"):
+            alternative = triple_unary(depth)
+            if alternative:
+                alternative[0] = f"或 {alternative[0]}"
+            out.extend(alternative)
+        return out
+
+    try:
+        seen_decl = False
+        seen_start = False
+        while cursor[0] < len(tokens):
+            kind, value = peek()
+            if kind == "word" and value in ("PREFIX", "BASE", "IMPORT"):
+                if seen_decl:
+                    raise Bad
+                take()
+                if value == "PREFIX":
+                    name = expect("word")[1]
+                    if not name.endswith(":") or name.count(":") != 1:
+                        raise Bad
+                    prefix = name[:-1]
+                    if prefix and not (
+                        prefix[0].isalpha()
+                        and all(c.isalnum() or c in "_-" for c in prefix)
+                    ):
+                        raise Bad
+                    expect("iri")
+                    prefixes.add(prefix)
+                elif value == "BASE":
+                    expect("iri")
+                else:
+                    add(f"导入 {expect('iri')[1]}")
+                continue
+            seen_decl = True
+            if (kind, value) == ("word", "start"):
+                if seen_start:
+                    raise Bad
+                seen_start = True
+                take()
+                expect("=")
+                if peek()[0] == "{" or peek() in (
+                    ("word", "CLOSED"),
+                    ("word", "EXTRA"),
+                ):
+                    add("起始形状：")
+                    for line in shape_definition(0):
+                        add(line)
+                else:
+                    summary, extra = shape_expr(0)
+                    add(f"起始形状 {summary}")
+                    for line in extra:
+                        add(f"· {line}")
+                notes: list[str] = []
+                annotations(notes)
+                for line in notes:
+                    add(line)
+                continue
+            abstract = accept("word", "ABSTRACT")
+            name = label_of(take())
+            if name in seen_labels:
+                raise Bad
+            seen_labels.add(name)
+            add(f"形状 {name}{'（抽象）' if abstract else ''}")
+            if peek()[0] == "{" or peek() in (
+                ("word", "CLOSED"),
+                ("word", "EXTRA"),
+            ):
+                for line in shape_definition(0):
+                    add(line)
+            else:
+                summary, extra = shape_expr(0)
+                add(summary)
+                for line in extra:
+                    add(f"· {line}")
+            notes = []
+            annotations(notes)
+            for line in notes:
+                add(line)
+            state["shapes"] += 1
+    except Bad:
+        return []
+    except RecursionError:
+        return []
+    if not state["shapes"] or len(lines) < 2:
+        return []
+    return lines
+
+
+def _expand_shex(document: Path) -> list[tuple[str, str]]:
+    """展开 ShEx 形状 → [(text, URL)]。
+
+    与 OBO 本体同缓存口径
+    （ADR-1021）：形状与三
+    元组约束抽成单个纯文本
+    .txt 进 typetype-import-
+    shex 缓存；坏文件/没有
+    形状声明回 []，调用方按
+    空包承接。只读本地文件。
+    行/字数封顶同 OBO 本体。
+    """
+    if not document.name.lower().endswith(SHEX_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-shex")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "ShEx", _shex_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -53844,6 +54470,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_obo(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(SHEX_SUFFIXES):
+            # ADR-1021：ShEx 形状
+            # 抽成单个文本进文本组
+            # （占原文件在队列中的
+            # 位置）；不存在的无从
+            # 展开、不按后缀照收
+            # （同 OBO 本体）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_shex(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
