@@ -2124,6 +2124,13 @@ MCRL2_SUFFIXES = (".mcrl2",)
 # name.lower().endswith；未知声明/定义断言形不符/
 # 没有定义/include 整份拒绝，不调 FDR。只认 .csp。
 CSP_SUFFIXES = (".csp",)
+# Lean 证明后缀（ADR-1038）：.lean 是 Lean 4 定理
+# 证明器的源文件（import/def/theorem/inductive/
+# namespace 等顶层声明）。判定一律
+# name.lower().endswith；未知声明/声明形不符/
+# 没有定义/命名空间不配平整份拒绝，不调 Lean、
+# 不跟随 import。只认 .lean。
+LEAN_SUFFIXES = (".lean",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3314,6 +3321,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1037：夹内 CSP 规约同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_csp(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(LEAN_SUFFIXES):
+                # ADR-1038：夹内 Lean 证明同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_lean(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -60624,6 +60637,440 @@ def _expand_csp(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "CSP", _csp_lines(document))
 
 
+# ---- Lean 证明展开（ADR-1038） ----
+_MAX_LEAN_LINES = 100_000
+_MAX_LEAN_TEXT_CHARS = 16_000_000
+_LEAN_IDENT = r"[^\W\d_][\w'.]*"
+_LEAN_MODIFIERS = {
+    "private",
+    "protected",
+    "noncomputable",
+    "partial",
+    "unsafe",
+    "scoped",
+    "local",
+}
+_LEAN_NAMED = {
+    "def",
+    "theorem",
+    "lemma",
+    "inductive",
+    "structure",
+    "class",
+    "instance",
+    "abbrev",
+    "axiom",
+    "opaque",
+}
+_LEAN_DECL_WORDS = _LEAN_NAMED | {
+    "import",
+    "example",
+    "namespace",
+    "section",
+    "end",
+    "variable",
+    "variables",
+    "open",
+    "set_option",
+    "attribute",
+    "infix",
+    "infixl",
+    "infixr",
+    "prefix",
+    "postfix",
+    "notation",
+    "macro",
+    "syntax",
+    "elab",
+    "universe",
+    "universes",
+}
+_LEAN_KEYWORDS = (
+    _LEAN_DECL_WORDS
+    | _LEAN_MODIFIERS
+    | {
+        "where",
+        "by",
+        "fun",
+        "match",
+        "with",
+        "if",
+        "then",
+        "else",
+        "let",
+        "in",
+        "do",
+        "return",
+        "deriving",
+        "extends",
+        "mutual",
+    }
+)
+
+
+def _lean_lines(document: Path) -> list[str]:
+    """一份 Lean 证明 → 单元行（坏回空）。
+
+    .lean 是 Lean 4 定理证明器的源文件：import、
+    def/theorem/lemma/example、inductive/
+    structure/class/instance、namespace/
+    section/end、variable/open/set_option 等
+    顶层声明，-- 行注释与 /- -/ 块注释（可
+    嵌套，/-- -/ 文档注释同形）。顶层声明须
+    顶格、续行须缩进（| 构造子/方程行与
+    deriving 行可顶格续接）；各声明逐条折成
+    一行并带中文类别标签，只渲染不调 Lean、
+    不求值、不跟随 import。编码走
+    decode_local_text 单点；文件封顶 64MiB，
+    行/字数封顶同 CSP 规约。未知顶层声明、
+    声明形不符、括号不闭合、namespace/
+    section 不配平、没有定义、重名整份拒绝。
+    只认 .lean。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_LEAN_LINES or len(text) > _MAX_LEAN_TEXT_CHARS:
+        return []
+
+    # 去注释（-- 行注释、/- -/ 块注释可嵌套），字符串
+    # 内不认注释；保留行结构供顶格分段。未闭合的块
+    # 注释或字符串整份拒绝。
+    cleaned: list[str] = []
+    index = 0
+    block_depth = 0
+    in_string = False
+    while index < len(text):
+        pair = text[index : index + 2]
+        char = text[index]
+        if in_string:
+            cleaned.append(char)
+            if char == "\\" and index + 1 < len(text):
+                cleaned.append(text[index + 1])
+                index += 2
+                continue
+            if char == '"' or char == "\n":
+                if char == "\n":
+                    return []
+                in_string = False
+            index += 1
+            continue
+        if block_depth:
+            if pair == "/-":
+                block_depth += 1
+                cleaned.append("  ")
+                index += 2
+                continue
+            if pair == "-/":
+                block_depth -= 1
+                cleaned.append("  ")
+                index += 2
+                continue
+            cleaned.append("\n" if char == "\n" else " ")
+            index += 1
+            continue
+        if pair == "/-":
+            block_depth = 1
+            cleaned.append("  ")
+            index += 2
+            continue
+        if pair == "--":
+            while index < len(text) and text[index] != "\n":
+                cleaned.append(" ")
+                index += 1
+            continue
+        if char == '"':
+            in_string = True
+        cleaned.append(char)
+        index += 1
+    if block_depth or in_string:
+        return []
+    body = "".join(cleaned)
+
+    def depth_delta(segment: str) -> int | None:
+        pairs = {")": "(", "]": "[", "}": "{"}
+        stack: list[str] = []
+        quoted = False
+        pos = 0
+        while pos < len(segment):
+            char = segment[pos]
+            if quoted:
+                if char == "\\":
+                    pos += 2
+                    continue
+                if char == '"':
+                    quoted = False
+            elif char == '"':
+                quoted = True
+            elif char in "([{":
+                stack.append(char)
+                if len(stack) > 512:
+                    return None
+            elif char in ")]}":
+                if not stack or stack.pop() != pairs[char]:
+                    return None
+            pos += 1
+        return len(stack)
+
+    def starts_declaration(line: str) -> bool:
+        stripped = line.strip()
+        if stripped.startswith("@["):
+            return True
+        word_match = re.match(rf"({_LEAN_IDENT})", stripped)
+        if not word_match:
+            return False
+        return word_match.group(1) in _LEAN_DECL_WORDS | _LEAN_MODIFIERS
+
+    # 按顶格声明行分段：缩进、| / deriving 续接行、
+    # 括号未闭合时的顶格行都是续行；其余顶格行
+    # 必须是已知声明开头，否则整份拒绝。
+    declarations: list[str] = []
+    current: list[str] = []
+    depth = 0
+    for line in body.split("\n"):
+        if not line.strip():
+            if current and depth == 0:
+                declarations.append("\n".join(current))
+                current = []
+            elif current:
+                current.append(line)
+            continue
+        flush = not line[0].isspace()
+        continuation = line.strip().startswith(("|", "deriving"))
+        if current and depth == 0 and flush and not continuation:
+            if not starts_declaration(line):
+                return []
+            declarations.append("\n".join(current))
+            current = []
+        if not current:
+            if not flush or continuation or not starts_declaration(line):
+                return []
+        current.append(line)
+        delta = depth_delta("\n".join(current))
+        if delta is None:
+            return []
+        depth = delta
+    if current:
+        declarations.append("\n".join(current))
+    if depth != 0 or not declarations:
+        return []
+
+    def collapse(unit: str) -> str:
+        pieces: list[str] = []
+        quoted = False
+        pos = 0
+        pending_space = False
+        while pos < len(unit):
+            char = unit[pos]
+            if quoted:
+                pieces.append(char)
+                if char == "\\" and pos + 1 < len(unit):
+                    pieces.append(unit[pos + 1])
+                    pos += 2
+                    continue
+                if char == '"':
+                    quoted = False
+                pos += 1
+                continue
+            if char.isspace():
+                pending_space = True
+                pos += 1
+                continue
+            if pending_space and pieces:
+                pieces.append(" ")
+            pending_space = False
+            if char == '"':
+                quoted = True
+            pieces.append(char)
+            pos += 1
+        return "".join(pieces).strip()
+
+    labels = {
+        "import": "导入",
+        "def": "定义",
+        "theorem": "定理",
+        "lemma": "引理",
+        "example": "示例",
+        "inductive": "归纳类型",
+        "structure": "结构",
+        "class": "类型类",
+        "instance": "实例",
+        "abbrev": "缩写",
+        "axiom": "公理",
+        "opaque": "不透明定义",
+        "namespace": "命名空间",
+        "section": "节",
+        "end": "结束",
+        "variable": "变量",
+        "variables": "变量",
+        "open": "打开",
+        "set_option": "选项",
+        "attribute": "属性",
+        "infix": "中缀记号",
+        "infixl": "中缀记号",
+        "infixr": "中缀记号",
+        "prefix": "前缀记号",
+        "postfix": "后缀记号",
+        "notation": "记号",
+        "macro": "宏",
+        "syntax": "语法",
+        "elab": "精化器",
+        "universe": "宇宙层级",
+        "universes": "宇宙层级",
+    }
+    units: list[tuple[str, str]] = []
+    declared: set[str] = set()
+    scopes: list[tuple[str, str]] = []
+    definition_count = 0
+    for declaration in declarations:
+        unit = declaration.strip()
+        rest = unit
+        # 属性 @[...] 与修饰词可叠在声明词前。
+        while True:
+            if rest.startswith("@["):
+                close = rest.find("]")
+                if close < 0:
+                    return []
+                rest = rest[close + 1 :].strip()
+                continue
+            word_match = re.match(rf"({_LEAN_IDENT})\b", rest)
+            if word_match and word_match.group(1) in _LEAN_MODIFIERS:
+                rest = rest[len(word_match.group(1)) :].strip()
+                continue
+            break
+        word_match = re.match(rf"({_LEAN_IDENT})\b", rest)
+        if not word_match:
+            return []
+        word = word_match.group(1)
+        if word not in _LEAN_DECL_WORDS:
+            return []
+        tail = rest[len(word) :].strip()
+        if depth_delta(unit) != 0 or ",," in unit:
+            return []
+        if word == "import":
+            if not re.fullmatch(rf"{_LEAN_IDENT}", tail):
+                return []
+        elif word in {"namespace", "section"}:
+            if tail and not re.fullmatch(rf"{_LEAN_IDENT}", tail):
+                return []
+            if word == "namespace" and not tail:
+                return []
+            scopes.append((word, tail))
+        elif word == "end":
+            if tail and not re.fullmatch(rf"{_LEAN_IDENT}", tail):
+                return []
+            if not scopes:
+                return []
+            scope_word, scope_name = scopes.pop()
+            if tail and tail != scope_name:
+                return []
+            if scope_word == "namespace" and not tail:
+                return []
+        elif word in _LEAN_NAMED or word == "example":
+            name = ""
+            if word == "instance" and tail[:1] in {":", "(", "[", "{"}:
+                pass  # 匿名实例：instance : C α where …
+            elif word != "example":
+                name_match = re.match(rf"({_LEAN_IDENT})", tail)
+                if not name_match:
+                    return []
+                name = name_match.group(1)
+                if name.split(".")[0] in _LEAN_KEYWORDS:
+                    return []
+                qualified = ".".join(
+                    [scope_name for _, scope_name in scopes if scope_name] + [name]
+                )
+                if qualified in declared:
+                    return []
+                declared.add(qualified)
+                tail = tail[len(name) :].strip()
+            if word in {"def", "abbrev", "opaque", "instance"}:
+                if (
+                    ":=" not in tail
+                    and "|" not in tail
+                    and not re.search(r"\bwhere\b", tail)
+                ):
+                    return []
+                if tail.endswith(":="):
+                    return []
+            elif word in {"theorem", "lemma", "example"}:
+                if ":" not in tail and ":=" not in tail:
+                    return []
+                if tail.endswith((":=", ":")):
+                    return []
+            elif word in {"inductive", "structure", "class"}:
+                if not re.search(r"\bwhere\b", tail) and "|" not in tail:
+                    if ":=" not in tail and ":" not in tail:
+                        return []
+            elif word == "axiom":
+                if ":" not in tail:
+                    return []
+            definition_count += 1
+        elif word in {"variable", "variables"}:
+            if not tail:
+                return []
+        elif word == "open":
+            names = [part for part in re.split(r"\s+", tail) if part]
+            if not names or any(
+                not re.fullmatch(rf"{_LEAN_IDENT}", part)
+                or part.split(".")[0] in _LEAN_KEYWORDS
+                for part in names
+            ):
+                return []
+        elif word == "set_option":
+            parts = tail.split(None, 1)
+            if len(parts) != 2 or not re.fullmatch(rf"{_LEAN_IDENT}", parts[0]):
+                return []
+        elif word == "attribute":
+            if not tail.startswith("[") or "]" not in tail:
+                return []
+        elif word in {"infix", "infixl", "infixr", "prefix", "postfix"}:
+            if not re.match(r":?\d+\s+\"[^\"]+\"\s*=>\s*\S", tail):
+                return []
+        elif word in {"notation", "macro", "syntax", "elab"}:
+            if '"' not in tail:
+                return []
+        elif word in {"universe", "universes"}:
+            names = [part for part in re.split(r"\s+", tail) if part]
+            if not names or any(
+                not re.fullmatch(rf"{_LEAN_IDENT}", part) for part in names
+            ):
+                return []
+        units.append((labels[word], unit))
+    if scopes or definition_count == 0:
+        return []
+    lines = ["Lean 证明"]
+    for label, unit in units:
+        lines.append(f"{label} {collapse(unit)}")
+    if len(lines) > _MAX_LEAN_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_LEAN_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_lean(document: Path) -> list[tuple[str, str]]:
+    """展开 Lean 证明 → [(text, URL)]。
+
+    与 CSP 规约同缓存口径（ADR-1038）：声明抽成
+    单个纯文本 .txt 进 typetype-import-lean 缓存；
+    坏文件/没有定义回 []，调用方按空包承接。
+    只读本地文件，不调 Lean。行/字数封顶同
+    CSP 规约。
+    """
+    if not document.name.lower().endswith(LEAN_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-lean")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Lean", _lean_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -62354,6 +62801,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_csp(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(LEAN_SUFFIXES):
+            # ADR-1038：Lean 证明抽成单个文本进文本组（占原文件
+            # 在队列中的位置）；不存在的无从展开、不按后缀照收
+            # （同 CSP 规约）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_lean(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
