@@ -240,7 +240,8 @@ def test_text_dialog_tptp_expands_and_filter_lists_it(tmp_path):
     bridge.openTextFileDialog()
 
     assert (
-        "*.lp *.smt2 *.tptp *.tla *.als *.pml *.txt.gz" in (_FakeFileDialog.filters[0])
+        "*.lp *.smt2 *.tptp *.tla *.als *.pml *.smv *.txt.gz"
+        in (_FakeFileDialog.filters[0])
     )
     assert [Path(file_url_to_path(u) or u).name for u in previews] == ["socrates.txt"]
     assert Bridge._dialog_import_paths([str(path)], "font") == []

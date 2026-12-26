@@ -2098,6 +2098,13 @@ ALS_SUFFIXES = (".als",)
 # 进程整份拒绝，不调 SPIN、不跟 #include。只认专用
 # 扩展名 .pml。
 PML_SUFFIXES = (".pml",)
+# NuSMV 模型后缀（ADR-1034）：.smv 是 NuSMV 符号模型
+# 检查器的模型文件（MODULE 头 + VAR/DEFINE/ASSIGN/
+# TRANS/SPEC/LTLSPEC 等段）。判定一律
+# name.lower().endswith；未知段/声明形不符/没有
+# MODULE 整份拒绝，不调 NuSMV。只认专用
+# 扩展名 .smv。
+SMV_SUFFIXES = (".smv",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3264,6 +3271,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1033：夹内 Promela 规约同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_pml(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(SMV_SUFFIXES):
+                # ADR-1034：夹内 NuSMV 模型同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_smv(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -58784,6 +58797,439 @@ def _expand_pml(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "PML", _pml_lines(document))
 
 
+# ---- NuSMV 模型展开（ADR-1034） ----
+_MAX_SMV_LINES = 100_000
+_MAX_SMV_TEXT_CHARS = 16_000_000
+_SMV_IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
+_SMV_KEYWORDS = {
+    "MODULE",
+    "VAR",
+    "IVAR",
+    "FROZENVAR",
+    "DEFINE",
+    "CONSTANTS",
+    "ASSIGN",
+    "TRANS",
+    "INIT",
+    "INVAR",
+    "FAIRNESS",
+    "JUSTICE",
+    "COMPASSION",
+    "SPEC",
+    "CTLSPEC",
+    "LTLSPEC",
+    "INVARSPEC",
+    "COMPUTE",
+    "ISA",
+    "boolean",
+    "integer",
+    "real",
+    "word",
+    "signed",
+    "unsigned",
+    "array",
+    "of",
+    "process",
+    "case",
+    "esac",
+    "init",
+    "next",
+    "TRUE",
+    "FALSE",
+    "NAME",
+    "MIN",
+    "MAX",
+}
+_SMV_SECTIONS = {
+    "VAR": "变量",
+    "IVAR": "输入变量",
+    "FROZENVAR": "冻结变量",
+    "DEFINE": "定义",
+    "CONSTANTS": "常量",
+    "ASSIGN": "赋值",
+    "TRANS": "转移",
+    "INIT": "初始",
+    "INVAR": "不变式",
+    "FAIRNESS": "公平",
+    "JUSTICE": "正义",
+    "COMPASSION": "同情",
+    "SPEC": "CTL性质",
+    "CTLSPEC": "CTL性质",
+    "LTLSPEC": "LTL性质",
+    "INVARSPEC": "不变式性质",
+    "COMPUTE": "计算",
+    "ISA": "继承",
+}
+
+
+def _smv_lines(document: Path) -> list[str]:
+    """一份 NuSMV 模型 → 单元行（坏回空）。
+
+    .smv 是 NuSMV/nuXmv 符号模型检查器的模型文件：
+    MODULE 头 + VAR/IVAR/FROZENVAR 声明、DEFINE、
+    CONSTANTS、ASSIGN、TRANS/INIT/INVAR、FAIRNESS/
+    JUSTICE/COMPASSION、SPEC/CTLSPEC/LTLSPEC/
+    INVARSPEC、COMPUTE、ISA 段，-- 行注释。抽取口径：
+    各段条目逐条折成一行并带中文类别标签，只渲染不调
+    NuSMV、不求值。编码走 decode_local_text 单点；文件
+    封顶 64MiB，行/字数封顶同 Promela 规约。未知段、
+    声明/类型/赋值形不符、括号或 case/esac 不闭合、
+    没有 MODULE 或模块无段整份拒绝。只认专用扩展名
+    .smv。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_SMV_LINES or len(text) > _MAX_SMV_TEXT_CHARS:
+        return []
+
+    # 去 -- 行注释（保留行结构供折行渲染）。
+    cleaned_lines = []
+    for line in text.split("\n"):
+        cut = line.find("--")
+        cleaned_lines.append(line if cut < 0 else line[:cut])
+    body = "\n".join(cleaned_lines)
+    if '"' in body or "'" in body or "\\" in body:
+        return []
+
+    pairs = {")": "(", "]": "[", "}": "{"}
+    stack: list[str] = []
+    for char in body:
+        if char in "([{":
+            stack.append(char)
+            if len(stack) > 512:
+                return []
+        elif char in ")]}":
+            if not stack or stack.pop() != pairs[char]:
+                return []
+    if stack:
+        return []
+    if len(re.findall(r"\bcase\b", body)) != len(re.findall(r"\besac\b", body)):
+        return []
+
+    def split_top(items: str, sep: str = ",") -> list[str] | None:
+        parts: list[str] = []
+        current = ""
+        level = 0
+        for char in items:
+            if char in "([{":
+                level += 1
+            elif char in ")]}":
+                level -= 1
+            if char == sep and level == 0:
+                parts.append(current.strip())
+                current = ""
+            else:
+                current += char
+        parts.append(current.strip())
+        if any(not part for part in parts):
+            return None
+        return parts
+
+    def expr_ok(expr: str) -> bool:
+        expr = expr.strip()
+        if not expr:
+            return False
+        if re.search(r"[\"'\\@%^~`?]", expr):
+            return False
+        if re.search(
+            r"\b(MODULE|VAR|IVAR|FROZENVAR|DEFINE|CONSTANTS|ASSIGN|TRANS|"
+            r"INIT|INVAR|FAIRNESS|JUSTICE|COMPASSION|SPEC|CTLSPEC|"
+            r"LTLSPEC|INVARSPEC|COMPUTE|ISA)\b",
+            expr,
+        ):
+            return False
+        if re.match(r"^(\||&|,|:|\)|\]|}|;|->|<->|=(?!=)|\.\.)", expr):
+            return False
+        if re.search(r"(\||&|,|:|->|<->|\(|\[|\{|\+|-|\*|/|=|<|>|\.\.|!)$", expr):
+            return False
+        if len(re.findall(r"\bcase\b", expr)) != len(re.findall(r"\besac\b", expr)):
+            return False
+        return True
+
+    def type_ok(type_text: str) -> bool:
+        type_text = re.sub(r"\s+", " ", type_text.strip())
+        if type_text in {"boolean", "integer", "real"}:
+            return True
+        if re.fullmatch(r"(?:signed |unsigned )?word\[\d+\]", type_text):
+            return True
+        bound = rf"(?:-?\d+|{_SMV_IDENT})"
+        if re.fullmatch(rf"{bound}\s*\.\.\s*{bound}", type_text):
+            return True
+        if type_text.startswith("{") and type_text.endswith("}"):
+            members = split_top(type_text[1:-1].strip())
+            return members is not None and all(
+                re.fullmatch(rf"(?:{_SMV_IDENT}|-?\d+)", member)
+                and member not in _SMV_KEYWORDS
+                for member in members
+            )
+        array_match = re.fullmatch(
+            rf"array\s+{bound}\s*\.\.\s*{bound}\s+of\s+(.+)", type_text
+        )
+        if array_match:
+            return type_ok(array_match.group(1))
+        instance = re.fullmatch(
+            rf"(?:process\s+)?({_SMV_IDENT})(?:\s*\((.*)\))?",
+            type_text,
+            re.S,
+        )
+        if not instance or instance.group(1) in _SMV_KEYWORDS:
+            return False
+        if instance.group(2) is not None:
+            args = split_top(instance.group(2).strip())
+            if args is None or any(not expr_ok(arg) for arg in args):
+                return False
+        return True
+
+    def statement_end(start: int) -> int:
+        # 从 start 找顶层 ; 的下一位置；case 内 ; 不算收尾。
+        level = 0
+        case_depth = 0
+        probe = start
+        while probe < len(body):
+            word = re.match(r"[A-Za-z_][A-Za-z0-9_]*", body[probe:])
+            if word and level == 0:
+                if word.group(0) == "case":
+                    case_depth += 1
+                elif word.group(0) == "esac":
+                    case_depth -= 1
+                    if case_depth < 0:
+                        return -1
+                probe += len(word.group(0))
+                continue
+            char = body[probe]
+            if char in "([{":
+                level += 1
+            elif char in ")]}":
+                level -= 1
+            elif char == ";" and level == 0 and case_depth == 0:
+                return probe + 1
+            probe += 1
+        return -1
+
+    def peek_word(pos: int) -> str:
+        match = re.match(r"[A-Za-z_][A-Za-z0-9_]*", body[pos:])
+        return match.group(0) if match else ""
+
+    units: list[tuple[str, str]] = []
+    pos = 0
+    module_count = 0
+    while True:
+        while pos < len(body) and body[pos].isspace():
+            pos += 1
+        if pos >= len(body):
+            break
+        if peek_word(pos) != "MODULE":
+            return []
+        head_match = re.match(
+            rf"MODULE\s+({_SMV_IDENT})(?:\s*\(([^)]*)\))?", body[pos:]
+        )
+        if not head_match or head_match.group(1) in _SMV_KEYWORDS:
+            return []
+        params = head_match.group(2)
+        if params is not None and params.strip():
+            names = split_top(params.strip())
+            if names is None or any(
+                not re.fullmatch(_SMV_IDENT, name) or name in _SMV_KEYWORDS
+                for name in names
+            ):
+                return []
+        head_end = pos + head_match.end()
+        units.append(("模块", body[pos:head_end].strip()))
+        module_count += 1
+        pos = head_end
+        section_count = 0
+        while True:
+            while pos < len(body) and body[pos].isspace():
+                pos += 1
+            if pos >= len(body) or peek_word(pos) == "MODULE":
+                break
+            section = peek_word(pos)
+            if section not in _SMV_SECTIONS:
+                return []
+            label = _SMV_SECTIONS[section]
+            section_start = pos
+            pos += len(section)
+            section_count += 1
+            if section in {"VAR", "IVAR", "FROZENVAR", "DEFINE", "ASSIGN"}:
+                entries = 0
+                while True:
+                    while pos < len(body) and body[pos].isspace():
+                        pos += 1
+                    if (
+                        pos >= len(body)
+                        or peek_word(pos) == "MODULE"
+                        or peek_word(pos) in _SMV_SECTIONS
+                    ):
+                        break
+                    end = statement_end(pos)
+                    if end < 0:
+                        return []
+                    entry = body[pos : end - 1].strip()
+                    if section in {"VAR", "IVAR", "FROZENVAR"}:
+                        decl = re.fullmatch(rf"({_SMV_IDENT})\s*:\s*(.+)", entry, re.S)
+                        if (
+                            not decl
+                            or decl.group(1) in _SMV_KEYWORDS
+                            or not type_ok(decl.group(2))
+                        ):
+                            return []
+                    elif section == "DEFINE":
+                        decl = re.fullmatch(
+                            rf"({_SMV_IDENT})(?:\s*\(([^)]*)\))?\s*:=\s*(.+)",
+                            entry,
+                            re.S,
+                        )
+                        if not decl or decl.group(1) in _SMV_KEYWORDS:
+                            return []
+                        if decl.group(2) is not None and decl.group(2).strip():
+                            names = split_top(decl.group(2).strip())
+                            if names is None or any(
+                                not re.fullmatch(_SMV_IDENT, name)
+                                or name in _SMV_KEYWORDS
+                                for name in names
+                            ):
+                                return []
+                        if not expr_ok(decl.group(3)):
+                            return []
+                    else:  # ASSIGN
+                        decl = re.fullmatch(
+                            rf"(?:(init|next)\s*\(\s*)?({_SMV_IDENT})"
+                            rf"((?:\s*\.\s*{_SMV_IDENT}|\s*\[[^\]]+\])*)"
+                            rf"(\s*\))?\s*:=\s*(.+)",
+                            entry,
+                            re.S,
+                        )
+                        if not decl or decl.group(2) in _SMV_KEYWORDS:
+                            return []
+                        if bool(decl.group(1)) != bool(decl.group(4)):
+                            return []
+                        if not expr_ok(decl.group(5)):
+                            return []
+                    units.append((label, f"{section} {body[pos:end].strip()}"))
+                    entries += 1
+                    pos = end
+                if entries == 0:
+                    return []
+                continue
+            # 单条语句段：以顶层 ; 收尾，NuSMV 亦许省略分号
+            # 以下一段/MODULE/文末为界。
+            end = statement_end(pos)
+            has_semi = end >= 0
+            if has_semi:
+                probe = pos
+                level = 0
+                case_depth = 0
+                while probe < end:
+                    word = peek_word(probe)
+                    if word and level == 0:
+                        if (
+                            probe > pos
+                            and case_depth == 0
+                            and (word in _SMV_SECTIONS or word == "MODULE")
+                        ):
+                            end = probe
+                            has_semi = False
+                            break
+                        if word == "case":
+                            case_depth += 1
+                        elif word == "esac":
+                            case_depth -= 1
+                        probe += len(word)
+                        continue
+                    if body[probe] in "([{":
+                        level += 1
+                    elif body[probe] in ")]}":
+                        level -= 1
+                    probe += 1
+            else:
+                end = len(body)
+                has_semi = False
+            entry = body[pos : end - 1 if has_semi else end].strip()
+            if not entry:
+                return []
+            if section == "CONSTANTS":
+                names = split_top(entry)
+                if names is None or any(
+                    not re.fullmatch(_SMV_IDENT, name) or name in _SMV_KEYWORDS
+                    for name in names
+                ):
+                    return []
+            elif section == "ISA":
+                decl = re.fullmatch(rf"({_SMV_IDENT})(?:\s*\((.*)\))?", entry, re.S)
+                if not decl or decl.group(1) in _SMV_KEYWORDS:
+                    return []
+                if decl.group(2) is not None:
+                    args = split_top(decl.group(2).strip())
+                    if args is None or any(not expr_ok(arg) for arg in args):
+                        return []
+            elif section == "COMPASSION":
+                decl = re.fullmatch(r"\(\s*(.+)\)", entry, re.S)
+                if not decl:
+                    return []
+                parts = split_top(decl.group(1).strip())
+                if (
+                    parts is None
+                    or len(parts) != 2
+                    or any(not expr_ok(part) for part in parts)
+                ):
+                    return []
+            elif section == "COMPUTE":
+                decl = re.fullmatch(r"(MIN|MAX)\s*\[\s*(.+)\]", entry, re.S)
+                if not decl:
+                    return []
+                parts = split_top(decl.group(2).strip())
+                if (
+                    parts is None
+                    or len(parts) != 2
+                    or any(not expr_ok(part) for part in parts)
+                ):
+                    return []
+            else:
+                named = re.fullmatch(rf"NAME\s+({_SMV_IDENT})\s*:=\s*(.+)", entry, re.S)
+                expr = named.group(2) if named else entry
+                if named and named.group(1) in _SMV_KEYWORDS:
+                    return []
+                if not expr_ok(expr):
+                    return []
+            units.append((label, body[section_start:end].strip()))
+            pos = end
+        if section_count == 0:
+            return []
+    if module_count == 0:
+        return []
+    lines = ["NuSMV 模型"]
+    for label, unit in units:
+        joined = re.sub(r"\s+", " ", unit).strip()
+        lines.append(f"{label} {joined}")
+    if len(lines) > _MAX_SMV_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_SMV_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_smv(document: Path) -> list[tuple[str, str]]:
+    """展开 NuSMV 模型 → [(text, URL)]。
+
+    与 Promela 规约同缓存口径（ADR-1034）：条目抽成单个
+    纯文本 .txt 进 typetype-import-smv 缓存；坏文件/没有
+    模块回 []，调用方按空包承接。只读本地文件，不调
+    NuSMV。行/字数封顶同 Promela 规约。
+    """
+    if not document.name.lower().endswith(SMV_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-smv")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "SMV", _smv_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -60478,6 +60924,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_pml(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(SMV_SUFFIXES):
+            # ADR-1034：NuSMV 模型抽成单个文本进文本组（占原文件
+            # 在队列中的位置）；不存在的无从展开、不按后缀照收
+            # （同 Promela 规约）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_smv(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
