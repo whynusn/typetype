@@ -1971,6 +1971,18 @@ OBO_SUFFIXES = (".obo",)
 # 造整份拒绝。只认专用扩
 # 展名 .shex。
 SHEX_SUFFIXES = (".shex",)
+# Manchester 本体后缀（ADR-1022）：
+# .omn 是 OWL Manchester
+# 语法（Prefix/Ontology/
+# Import 指令、类/个体/
+# 属性/数据类型帧与类表
+# 达式）。判定一律
+# name.lower().endswith；
+# 没有 Ontology、没有帧、
+# 前缀未声明、未知构
+# 造整份拒绝。只认专用扩
+# 展名 .omn。
+OMN_SUFFIXES = (".omn",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3045,6 +3057,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 开，抽出的正文占原
                 # 文件位置。
                 for member_kind, member_url in _expand_shex(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(OMN_SUFFIXES):
+                # ADR-1022：夹内 Manchester
+                # 本体同顶层口径展
+                # 开，抽出的正文占原
+                # 文件位置。
+                for member_kind, member_url in _expand_omn(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -52925,6 +52945,642 @@ def _expand_shex(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "ShEx", _shex_lines(document))
 
 
+_MAX_OMN_LINES = 100_000
+_MAX_OMN_TEXT_CHARS = 16_000_000
+_MAX_OMN_TOKENS = 2_000_000
+_MAX_OMN_DEPTH = 64
+
+_OMN_BUILTIN_PREFIXES = {"rdf", "rdfs", "owl", "xsd"}
+_OMN_FRAME_KINDS = {
+    "Class": "类",
+    "Individual": "个体",
+    "ObjectProperty": "对象属性",
+    "DataProperty": "数据属性",
+    "AnnotationProperty": "标注属性",
+    "Datatype": "数据类型",
+}
+_OMN_CHARACTERISTICS = {
+    "Functional": "函数性",
+    "InverseFunctional": "逆函数性",
+    "Transitive": "传递性",
+    "Symmetric": "对称性",
+    "Asymmetric": "反对称性",
+    "Reflexive": "自反性",
+    "Irreflexive": "非自反性",
+}
+_OMN_FACETS = {
+    "length": "长度 {}",
+    "minLength": "长度至少 {}",
+    "maxLength": "长度至多 {}",
+    "pattern": "模式「{}」",
+    "langPattern": "语言模式「{}」",
+    ">=": "不小于 {}",
+    "<=": "不大于 {}",
+    ">": "大于 {}",
+    "<": "小于 {}",
+}
+_OMN_DATATYPES = {
+    "string",
+    "normalizedString",
+    "token",
+    "language",
+    "Name",
+    "NCName",
+    "NMTOKEN",
+    "boolean",
+    "decimal",
+    "float",
+    "double",
+    "integer",
+    "nonPositiveInteger",
+    "negativeInteger",
+    "long",
+    "int",
+    "short",
+    "byte",
+    "nonNegativeInteger",
+    "unsignedLong",
+    "unsignedInt",
+    "unsignedShort",
+    "unsignedByte",
+    "positiveInteger",
+    "dateTime",
+    "dateTimeStamp",
+    "anyURI",
+    "base64Binary",
+    "hexBinary",
+    "anyType",
+    "rational",
+    "real",
+}
+_OMN_SECTIONS = {
+    "Class": {
+        "Annotations",
+        "SubClassOf",
+        "EquivalentTo",
+        "DisjointWith",
+        "DisjointUnionOf",
+        "HasKey",
+    },
+    "Individual": {"Annotations", "Types", "Facts", "SameAs", "DifferentFrom"},
+    "ObjectProperty": {
+        "Annotations",
+        "Domain",
+        "Range",
+        "Characteristics",
+        "SubPropertyOf",
+        "EquivalentTo",
+        "DisjointWith",
+        "InverseOf",
+        "SubPropertyChain",
+    },
+    "DataProperty": {
+        "Annotations",
+        "Domain",
+        "Range",
+        "Characteristics",
+        "SubPropertyOf",
+        "EquivalentTo",
+        "DisjointWith",
+    },
+    "AnnotationProperty": {"Annotations", "Domain", "Range", "SubPropertyOf"},
+    "Datatype": {"Annotations", "EquivalentTo"},
+}
+
+
+def _omn_lines(document: Path) -> list[str]:
+    """一份 Manchester 本体 → 帧行（坏回空）。
+
+    .omn 是 OWL Manchester
+    语法（Prefix/Ontology/
+    Import 指令、类/个体/对
+    象与数据与标注属性/数
+    据类型帧、类表达式与数
+    据范围）。抽取口径：导
+    入与本体标注先行，每帧
+    渲染实体名与逐节关系
+    （上位/等价/互不相交/
+    定义域/值域/特性/类型/
+    事实），标注随行；前缀
+    声明不进正文。编码走
+    decode_local_text 单点；
+    文件封顶 64MiB，行/字数
+    封顶同 ShEx 形状。没有
+    Ontology、没有帧、前缀
+    未声明、未知帧/节/构造、
+    括号/引号不闭合整份拒
+    绝，不跟随 Import、不联
+    网拉取。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_OMN_LINES or len(text) > _MAX_OMN_TEXT_CHARS:
+        return []
+
+    class Bad(Exception):
+        pass
+
+    # 分词：字符串/引号实体/IRI/数字/名字/标点；# 注释到行尾。
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    size = len(text)
+    while pos < size:
+        char = text[pos]
+        if char in " \t\r\n\f\v":
+            pos += 1
+            continue
+        if char == "#":
+            end = text.find("\n", pos)
+            pos = size if end < 0 else end
+            continue
+        if char == '"':
+            end = pos + 1
+            buf = []
+            while end < size and text[end] != '"':
+                if text[end] == "\\" and end + 1 < size:
+                    buf.append(text[end + 1])
+                    end += 2
+                elif text[end] == "\n":
+                    break
+                else:
+                    buf.append(text[end])
+                    end += 1
+            if end >= size or text[end] != '"':
+                return []
+            tokens.append(("string", "".join(buf)))
+            pos = end + 1
+            continue
+        if char == "'":
+            end = text.find("'", pos + 1)
+            if end < 0 or "\n" in text[pos:end]:
+                return []
+            tokens.append(("quoted", text[pos + 1 : end]))
+            pos = end + 1
+            continue
+        if char == "<" and not text.startswith("<=", pos):
+            end = text.find(">", pos + 1)
+            if end < 0 or "\n" in text[pos:end] or " " in text[pos:end]:
+                return []
+            tokens.append(("iri", text[pos + 1 : end]))
+            pos = end + 1
+            continue
+        if text.startswith("^^", pos):
+            tokens.append(("punct", "^^"))
+            pos += 2
+            continue
+        if text.startswith(">=", pos) or text.startswith("<=", pos):
+            tokens.append(("punct", text[pos : pos + 2]))
+            pos += 2
+            continue
+        if char in "(),{}[]<>":
+            tokens.append(("punct", char))
+            pos += 1
+            continue
+        if char == "@":
+            end = pos + 1
+            while end < size and (text[end].isalnum() or text[end] == "-"):
+                end += 1
+            if end == pos + 1:
+                return []
+            tokens.append(("lang", text[pos + 1 : end]))
+            pos = end
+            continue
+        if char.isdigit() or (
+            char in "+-" and pos + 1 < size and text[pos + 1].isdigit()
+        ):
+            end = pos + 1
+            while end < size and (text[end].isdigit() or text[end] in ".eE+-"):
+                # 指数符号只跟在 e/E 后；其余 +/- 停下。
+                if text[end] in "+-" and text[end - 1] not in "eE":
+                    break
+                end += 1
+            tokens.append(("number", text[pos:end].rstrip(".")))
+            pos = end
+            continue
+        if char.isalpha() or char == "_":
+            end = pos
+            while end < size and (text[end].isalnum() or text[end] in "_-"):
+                end += 1
+            if end < size and text[end] == ":":
+                local_end = end + 1
+                while local_end < size and (
+                    text[local_end].isalnum() or text[local_end] in "_-./~%"
+                ):
+                    local_end += 1
+                local = text[end + 1 : local_end].rstrip(".")
+                tokens.append(("name", f"{text[pos:end]}:{local}"))
+                pos = end + 1 + len(local)
+                continue
+            tokens.append(("name", text[pos:end]))
+            pos = end
+            continue
+        return []
+    if len(tokens) > _MAX_OMN_TOKENS:
+        return []
+
+    state = {"i": 0, "frames": 0}
+    prefixes: set[str] = set(_OMN_BUILTIN_PREFIXES)
+    lines: list[str] = ["Manchester 本体"]
+
+    def add(line: str) -> None:
+        if len(lines) >= _MAX_OMN_LINES:
+            raise Bad
+        lines.append(line)
+
+    def peek() -> tuple[str, str]:
+        if state["i"] < len(tokens):
+            return tokens[state["i"]]
+        return ("eof", "")
+
+    def take() -> tuple[str, str]:
+        token = peek()
+        state["i"] += 1
+        return token
+
+    def expect_punct(value: str) -> None:
+        if take() != ("punct", value):
+            raise Bad
+
+    def entity() -> str:
+        kind, value = take()
+        if kind == "iri":
+            if not value:
+                raise Bad
+            return value
+        if kind == "quoted":
+            if not value.strip():
+                raise Bad
+            return value
+        if kind == "name" and ":" in value:
+            prefix, local = value.split(":", 1)
+            if prefix not in prefixes or not local:
+                raise Bad
+            return value
+        raise Bad
+
+    def literal() -> str:
+        kind, value = take()
+        if kind == "string":
+            nxt = peek()
+            if nxt[0] == "lang":
+                take()
+                return value
+            if nxt == ("punct", "^^"):
+                take()
+                entity()
+                return value
+            return value
+        if kind == "number":
+            return value
+        if kind == "name" and value in ("true", "false"):
+            return "真" if value == "true" else "假"
+        raise Bad
+
+    def value() -> str:
+        if peek()[0] in ("string", "number") or peek() in (
+            ("name", "true"),
+            ("name", "false"),
+        ):
+            return literal()
+        return entity()
+
+    def property_expr() -> str:
+        if peek() == ("name", "inverse"):
+            take()
+            return f"逆 {entity()}"
+        return entity()
+
+    def class_expr(depth: int) -> str:
+        if depth > _MAX_OMN_DEPTH:
+            raise Bad
+        parts = [class_primary(depth)]
+        while peek() == ("name", "and"):
+            take()
+            parts.append(class_primary(depth))
+        return " 且 ".join(parts)
+
+    def class_primary(depth: int) -> str:
+        if peek() == ("name", "not"):
+            take()
+            return f"非 {class_primary(depth + 1)}"
+        # 一选一：expr or expr（在 primary 层收 or，and 优先于 or）。
+        first = class_atomic_or_restriction(depth)
+        if peek() != ("name", "or"):
+            return first
+        parts = [first]
+        while peek() == ("name", "or"):
+            take()
+            parts.append(class_atomic_or_restriction(depth))
+        return " 或 ".join(parts)
+
+    def class_atomic_or_restriction(depth: int) -> str:
+        if depth > _MAX_OMN_DEPTH:
+            raise Bad
+        token = peek()
+        if token == ("punct", "("):
+            take()
+            inner = class_expr(depth + 1)
+            expect_punct(")")
+            return f"（{inner}）"
+        if token == ("punct", "{"):
+            take()
+            members = [entity()]
+            while peek() == ("punct", ","):
+                take()
+                members.append(entity())
+            expect_punct("}")
+            return "取自 {" + "、".join(members) + "}"
+        # 属性限制与普通类名靠后继关键字区分：先读一个实体，
+        # 后面跟 some/only/value/Self/min/max/exactly 才是限制。
+        name = property_expr()
+        token = peek()
+        if token[0] != "name" or token[1] not in (
+            "some",
+            "only",
+            "value",
+            "Self",
+            "min",
+            "max",
+            "exactly",
+        ):
+            if name.startswith("逆 "):
+                raise Bad
+            return name
+        keyword = take()[1]
+        if keyword == "Self":
+            return f"{name} 指向自身"
+        if keyword == "value":
+            return f"{name} 取值 {value()}"
+        if keyword in ("min", "max", "exactly"):
+            kind, number = take()
+            if kind != "number" or not number.isdigit():
+                raise Bad
+            label = {"min": "至少", "max": "至多", "exactly": "恰好"}[keyword]
+            # 基数限制的填充可省（无填充 = owl:Thing）。
+            if (
+                peek()[0] in ("name", "iri", "quoted")
+                and peek()
+                not in (
+                    ("name", "and"),
+                    ("name", "or"),
+                )
+                and not (peek()[0] == "name" and peek()[1].endswith(":"))
+            ):
+                return f"{name} {label} {number} 个 {class_primary(depth + 1)}"
+            if peek() in (("punct", "("), ("punct", "{")):
+                return f"{name} {label} {number} 个 {class_primary(depth + 1)}"
+            return f"{name} {label} {number} 个"
+        label = "存在" if keyword == "some" else "仅限"
+        # 数据属性限制的填充是数据范围（裸数据类型名/xsd: 前缀）。
+        if (peek()[0] == "name" and peek()[1] in _OMN_DATATYPES) or (
+            peek()[0] == "name" and peek()[1].startswith("xsd:")
+        ):
+            return f"{name} {label} {data_range(depth + 1)}"
+        return f"{name} {label} {class_primary(depth + 1)}"
+
+    def data_range(depth: int) -> str:
+        if depth > _MAX_OMN_DEPTH:
+            raise Bad
+        parts = [data_primary(depth)]
+        while peek() in (("name", "and"), ("name", "or")):
+            joiner = " 且 " if take()[1] == "and" else " 或 "
+            parts.append(joiner.strip())
+            parts.append(data_primary(depth))
+        out = parts[0]
+        for index in range(1, len(parts), 2):
+            out += f" {parts[index]} {parts[index + 1]}"
+        return out
+
+    def data_primary(depth: int) -> str:
+        if peek() == ("name", "not"):
+            take()
+            return f"非 {data_primary(depth + 1)}"
+        if peek() == ("punct", "("):
+            take()
+            inner = data_range(depth + 1)
+            expect_punct(")")
+            return f"（{inner}）"
+        if peek() == ("punct", "{"):
+            take()
+            members = [literal()]
+            while peek() == ("punct", ","):
+                take()
+                members.append(literal())
+            expect_punct("}")
+            return "取自 {" + "、".join(members) + "}"
+        if peek()[0] == "name" and ":" not in peek()[1]:
+            # Manchester 内置数据类型裸名（integer/string 等）。
+            name = take()[1]
+            if name not in _OMN_DATATYPES:
+                raise Bad
+        else:
+            name = entity()
+        if peek() == ("punct", "["):
+            take()
+            facets = []
+            while True:
+                kind, facet = take()
+                if facet not in _OMN_FACETS or kind not in ("name", "punct"):
+                    raise Bad
+                facets.append(_OMN_FACETS[facet].format(value()))
+                if peek() == ("punct", ","):
+                    take()
+                    continue
+                break
+            expect_punct("]")
+            return f"{name}（{'，'.join(facets)}）"
+        return name
+
+    def comma_list(parse_one) -> list[str]:
+        items = [parse_one()]
+        while peek() == ("punct", ","):
+            take()
+            items.append(parse_one())
+        return items
+
+    def annotations() -> None:
+        def one() -> str:
+            prop = entity()
+            return f"标注 {prop}：{value()}"
+
+        for line in comma_list(one):
+            add(line)
+
+    def section(frame_kind: str, name: str) -> None:
+        if name == "Annotations":
+            annotations()
+        elif name == "SubClassOf":
+            for item in comma_list(lambda: class_expr(0)):
+                add(f"上位类 {item}")
+        elif name == "EquivalentTo" and frame_kind == "Class":
+            for item in comma_list(lambda: class_expr(0)):
+                add(f"等价于 {item}")
+        elif name == "EquivalentTo" and frame_kind == "Datatype":
+            for item in comma_list(lambda: data_range(0)):
+                add(f"等价于 {item}")
+        elif name == "EquivalentTo":
+            for item in comma_list(entity):
+                add(f"等价属性 {item}")
+        elif name == "DisjointWith" and frame_kind == "Class":
+            for item in comma_list(lambda: class_expr(0)):
+                add(f"互不相交 {item}")
+        elif name == "DisjointWith":
+            for item in comma_list(entity):
+                add(f"互不相交属性 {item}")
+        elif name == "DisjointUnionOf":
+            items = comma_list(lambda: class_expr(0))
+            add("互不相交并集 " + "、".join(items))
+        elif name == "HasKey":
+            items = comma_list(property_expr)
+            add("键属性 " + "、".join(items))
+        elif name == "Domain" and frame_kind == "AnnotationProperty":
+            for item in comma_list(entity):
+                add(f"定义域 {item}")
+        elif name == "Domain":
+            for item in comma_list(lambda: class_expr(0)):
+                add(f"定义域 {item}")
+        elif name == "Range" and frame_kind == "ObjectProperty":
+            for item in comma_list(lambda: class_expr(0)):
+                add(f"值域 {item}")
+        elif name == "Range" and frame_kind == "DataProperty":
+            for item in comma_list(lambda: data_range(0)):
+                add(f"值域 {item}")
+        elif name == "Range":
+            for item in comma_list(entity):
+                add(f"值域 {item}")
+        elif name == "Characteristics":
+
+            def one() -> str:
+                kind, word = take()
+                if kind != "name" or word not in _OMN_CHARACTERISTICS:
+                    raise Bad
+                return _OMN_CHARACTERISTICS[word]
+
+            add("特性：" + "、".join(comma_list(one)))
+        elif name == "SubPropertyOf":
+            for item in comma_list(entity):
+                add(f"上位属性 {item}")
+        elif name == "InverseOf":
+            for item in comma_list(entity):
+                add(f"逆属性 {item}")
+        elif name == "SubPropertyChain":
+
+            def chain() -> str:
+                parts = [entity()]
+                while peek() == ("name", "o"):
+                    take()
+                    parts.append(entity())
+                if len(parts) < 2:
+                    raise Bad
+                return "属性链 " + " → ".join(parts)
+
+            for item in comma_list(chain):
+                add(item)
+        elif name == "Types":
+            for item in comma_list(lambda: class_expr(0)):
+                add(f"类型 {item}")
+        elif name == "Facts":
+
+            def fact() -> str:
+                negated = False
+                if peek() == ("name", "not"):
+                    take()
+                    negated = True
+                prop = entity()
+                return f"事实 {'非 ' if negated else ''}{prop} → {value()}"
+
+            for item in comma_list(fact):
+                add(item)
+        elif name == "SameAs":
+            for item in comma_list(entity):
+                add(f"相同个体 {item}")
+        elif name == "DifferentFrom":
+            for item in comma_list(entity):
+                add(f"不同个体 {item}")
+        else:
+            raise Bad
+
+    try:
+        # Prefix 声明在最前。
+        while peek() == ("name", "Prefix:"):
+            take()
+            kind, prefix = take()
+            if kind != "name" or not prefix.endswith(":") or prefix == ":":
+                raise Bad
+            name = prefix[:-1]
+            if name in prefixes and name not in _OMN_BUILTIN_PREFIXES:
+                raise Bad
+            kind, iri = take()
+            if kind != "iri" or not iri:
+                raise Bad
+            prefixes.add(name)
+        if take() != ("name", "Ontology:"):
+            raise Bad
+        if peek()[0] == "iri":
+            add(f"本体 {take()[1]}")
+            if peek()[0] == "iri":
+                take()  # 版本 IRI 不进正文
+        while peek() in (("name", "Import:"), ("name", "Annotations:")):
+            keyword = take()[1]
+            if keyword == "Import:":
+                kind, iri = take()
+                if kind != "iri" or not iri:
+                    raise Bad
+                add(f"导入 {iri}")
+            else:
+                annotations()
+        while peek()[0] != "eof":
+            kind, keyword = take()
+            if kind != "name" or not keyword.endswith(":"):
+                raise Bad
+            frame_kind = keyword[:-1]
+            if frame_kind not in _OMN_FRAME_KINDS:
+                raise Bad
+            add(f"{_OMN_FRAME_KINDS[frame_kind]} {entity()}")
+            state["frames"] += 1
+            while peek()[0] == "name" and peek()[1].endswith(":"):
+                section_name = peek()[1][:-1]
+                if section_name in _OMN_FRAME_KINDS:
+                    break
+                if section_name not in _OMN_SECTIONS[frame_kind]:
+                    raise Bad
+                take()
+                section(frame_kind, section_name)
+    except Bad:
+        return []
+    except RecursionError:
+        return []
+    if not state["frames"] or len(lines) < 2:
+        return []
+    return lines
+
+
+def _expand_omn(document: Path) -> list[tuple[str, str]]:
+    """展开 Manchester 本体 → [(text, URL)]。
+
+    与 ShEx 形状同缓存口径
+    （ADR-1022）：帧与关系
+    抽成单个纯文本 .txt 进
+    typetype-import-omn 缓
+    存；坏文件/没有帧回
+    []，调用方按空包承接。
+    只读本地文件。行/字数
+    封顶同 ShEx 形状。
+    """
+    if not document.name.lower().endswith(OMN_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-omn")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "OMN", _omn_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -54482,6 +55138,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_shex(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(OMN_SUFFIXES):
+            # ADR-1022：Manchester 本体
+            # 抽成单个文本进文本组
+            # （占原文件在队列中的
+            # 位置）；不存在的无从
+            # 展开、不按后缀照收
+            # （同 ShEx 形状）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_omn(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

@@ -187,6 +187,7 @@ from .import_expand import (
     OFN_SUFFIXES,
     OBO_SUFFIXES,
     SHEX_SUFFIXES,
+    OMN_SUFFIXES,
     SSML_SUFFIXES,
     XSLT_SUFFIXES,
     XSD_SUFFIXES,
@@ -477,7 +478,8 @@ def usage_text(version: str) -> str:
         "  RIF 规则 .rif 抽规则为文本（至多 20 个）、\n"
         "  OWL 本体 .ofn 抽声明与公理为文本（至多 20 个）、\n"
         "  OBO 本体 .obo 抽术语与关系为文本（至多 20 个）、\n"
-        "  ShEx 形状 .shex 抽形状与三元组约束为文本（至多 20 个）\n"
+        "  ShEx 形状 .shex 抽形状与三元组约束为文本（至多 20 个）、\n"
+        "  Manchester 本体 .omn 抽帧与关系为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -2415,6 +2417,21 @@ def _open_arg_kind(
                 "形状声明的文档读不出文字）"
             )
         return "shex", None
+    if lowered.endswith(OMN_SUFFIXES):
+        # ADR-1022：Manchester 本体与
+        # ShEx 形状同口径预扫分
+        # 类单点，无可抽文字/坏
+        # 文件明说明退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"Manchester 本体里没有可导入的文本: {_echo(arg)}"
+                "（抽帧与关系，损坏或没有"
+                "帧的文档读不出文字）"
+            )
+        return "omn", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -2704,6 +2721,7 @@ def evaluate_cli_args(
                 "ofn",
                 "obo",
                 "shex",
+                "omn",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -2983,6 +3001,8 @@ def evaluate_cli_args(
                 if kind == "obo"
                 else "ShEx 形状"
                 if kind == "shex"
+                else "Manchester 本体"
+                if kind == "omn"
                 else _KIND_LABELS[kind]
             )
             return _error(
