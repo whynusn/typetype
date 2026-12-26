@@ -1929,6 +1929,14 @@ INKML_SUFFIXES = (".inkml",)
 # 拒绝。只认专用扩展名
 # .n3。
 N3_SUFFIXES = (".n3",)
+# RIF 规则后缀（ADR-1018）：
+# .rif 是 W3C RIF 规则交换
+# 格式 XML 形。判定一律
+# name.lower().endswith；没
+# 有 sentence、公式形不对、
+# 未知元素整份拒绝。只认专
+# 用扩展名 .rif。
+RIF_SUFFIXES = (".rif",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -2971,6 +2979,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 层口径展开，抽出的正
                 # 文占原文件位置。
                 for member_kind, member_url in _expand_n3(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(RIF_SUFFIXES):
+                # ADR-1018：夹内 RIF
+                # 规则同顶层口径展
+                # 开，抽出的正文占原
+                # 文件位置。
+                for member_kind, member_url in _expand_rif(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -50948,6 +50964,343 @@ def _expand_n3(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Notation3", _n3_lines(document))
 
 
+_MAX_RIF_LINES = 100_000
+_MAX_RIF_TEXT_CHARS = 16_000_000
+_RIF_NS = "http://www.w3.org/2007/rif#"
+
+
+def _rif_lines(document: Path) -> list[str]:
+    """一份 RIF → 规则行（坏回空）。
+
+    .rif 是 W3C RIF 规则交换格式
+    XML 形（根 Document，
+    Prefix/Import 声明，payload
+    里 Group 的 sentence 是规则
+    本体：Forall/Exists 量词、
+    Implies 蕴含、Atom 原子、
+    Frame 框架、Equal/Member/
+    Subclass、And/Or/Neg、
+    External 外部调用）。抽取口
+    径：导入逐行，每条 sentence
+    渲染成一行可读规则（量词、
+    若…则…、谓词(参数)、框架槽
+    值），前缀声明不进正文。XML
+    走 _parse_outline_xml 有界单
+    点（ENTITY 声明拒绝、GBK 编
+    码声明回落）；文件封顶
+    64MiB，行/字数封顶同 N3。
+    根不对、命名空间不对、没有
+    sentence、公式形不对、未知
+    RIF 元素整份拒绝，不运行规
+    则引擎、不跟随 Import。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None:
+        return []
+
+    def uri_of(element: ElementTree.Element) -> str:
+        if element.tag.startswith("{"):
+            return element.tag[1:].split("}", 1)[0]
+        return ""
+
+    root_uri = uri_of(root)
+    if _local_tag(root.tag) != "Document":
+        return []
+    if root_uri not in ("", _RIF_NS):
+        return []
+
+    class Bad(Exception):
+        pass
+
+    lines: list[str] = []
+    state = {"total": 0, "sentences": 0, "nodes": 0}
+
+    def add(line: str) -> None:
+        line = " ".join(line.split())
+        if not line:
+            return
+        if len(lines) >= _MAX_RIF_LINES:
+            return
+        if state["total"] + len(line) > _MAX_RIF_TEXT_CHARS:
+            return
+        state["total"] += len(line)
+        lines.append(line)
+
+    def tick(depth: int) -> None:
+        state["nodes"] += 1
+        if depth > 100 or state["nodes"] > 1_000_000:
+            raise Bad
+
+    def tag_of(element: ElementTree.Element) -> str:
+        uri = uri_of(element)
+        if uri == _RIF_NS:
+            return _local_tag(element.tag)
+        if uri == "" and root_uri == "":
+            return _local_tag(element.tag)
+        raise Bad
+
+    def text_of(element: ElementTree.Element) -> str:
+        return " ".join("".join(element.itertext()).split())
+
+    def only_child(element: ElementTree.Element, name: str) -> ElementTree.Element:
+        found = [c for c in element if tag_of(c) == name]
+        if len(found) != 1:
+            raise Bad
+        return found[0]
+
+    def const_name(element: ElementTree.Element) -> str:
+        if list(element):
+            raise Bad
+        value = text_of(element)
+        if not value:
+            raise Bad
+        kind = _xmi_attr(element, "type").strip()
+        if (
+            kind.endswith("#iri")
+            or "://" in value
+            or (":" in value and not kind.endswith("#string") and "string" not in kind)
+        ):
+            local = value.rstrip("/#").rsplit("#", 1)[-1].rsplit("/", 1)[-1]
+            local = local.rsplit(":", 1)[-1]
+            return local or value
+        return value
+
+    def term(element: ElementTree.Element, depth: int) -> str:
+        tick(depth)
+        tag = tag_of(element)
+        if tag == "Var":
+            if list(element) or not text_of(element):
+                raise Bad
+            return "?" + text_of(element)
+        if tag == "Const":
+            return const_name(element)
+        if tag == "List":
+            items = only_child(element, "items")
+            if len(element) != 1:
+                raise Bad
+            rendered = [term(c, depth + 1) for c in items]
+            if not rendered:
+                raise Bad
+            return "[" + "、".join(rendered) + "]"
+        if tag == "Expr":
+            op = only_child(element, "op")
+            name = term(list(op)[0], depth + 1) if len(list(op)) == 1 else ""
+            if not name:
+                raise Bad
+            args = [c for c in element if tag_of(c) == "args"]
+            rendered = []
+            if args:
+                if len(args) != 1:
+                    raise Bad
+                rendered = [term(c, depth + 1) for c in args[0]]
+            if len(element) != 1 + len(args):
+                raise Bad
+            return name + "(" + ", ".join(rendered) + ")"
+        raise Bad
+
+    def wrapped_term(element: ElementTree.Element, depth: int) -> str:
+        children = list(element)
+        if len(children) != 1:
+            raise Bad
+        return term(children[0], depth + 1)
+
+    def formula(element: ElementTree.Element, depth: int) -> str:
+        tick(depth)
+        tag = tag_of(element)
+        if tag == "Atom":
+            op = only_child(element, "op")
+            name = wrapped_term(op, depth + 1)
+            args = [c for c in element if tag_of(c) == "args"]
+            if len(element) != 1 + len(args) or len(args) > 1:
+                raise Bad
+            rendered = [term(c, depth + 1) for c in args[0]] if args else []
+            return name + "(" + ", ".join(rendered) + ")" if rendered else name
+        if tag == "Frame":
+            obj = wrapped_term(only_child(element, "object"), depth + 1)
+            slots = [c for c in element if tag_of(c) == "slot"]
+            if not slots or len(element) != 1 + len(slots):
+                raise Bad
+            parts = []
+            for slot in slots:
+                pair = list(slot)
+                if len(pair) != 2:
+                    raise Bad
+                parts.append(
+                    f"{obj} {term(pair[0], depth + 1)} {term(pair[1], depth + 1)}"
+                )
+            return "；".join(parts)
+        if tag == "Equal":
+            if len(element) != 2:
+                raise Bad
+            left = wrapped_term(only_child(element, "left"), depth + 1)
+            right = wrapped_term(only_child(element, "right"), depth + 1)
+            return f"{left} = {right}"
+        if tag == "Member":
+            if len(element) != 2:
+                raise Bad
+            inst = wrapped_term(only_child(element, "instance"), depth + 1)
+            cls = wrapped_term(only_child(element, "class"), depth + 1)
+            return f"{inst} 是 {cls} 的成员"
+        if tag == "Subclass":
+            if len(element) != 2:
+                raise Bad
+            sub = wrapped_term(only_child(element, "sub"), depth + 1)
+            sup = wrapped_term(only_child(element, "super"), depth + 1)
+            return f"{sub} 是 {sup} 的子类"
+        if tag in ("And", "Or"):
+            wrappers = list(element)
+            if not wrappers or any(tag_of(c) != "formula" for c in wrappers):
+                raise Bad
+            rendered = []
+            for wrapper in wrappers:
+                children = list(wrapper)
+                if len(children) != 1:
+                    raise Bad
+                rendered.append(formula(children[0], depth + 1))
+            joiner = " 且 " if tag == "And" else " 或 "
+            return joiner.join(rendered)
+        if tag == "Implies":
+            if len(element) != 2:
+                raise Bad
+            cond = list(only_child(element, "if"))
+            concl = list(only_child(element, "then"))
+            if len(cond) != 1 or len(concl) != 1:
+                raise Bad
+            return f"若 {formula(cond[0], depth + 1)} 则 {formula(concl[0], depth + 1)}"
+        if tag in ("Forall", "Exists"):
+            declares = [c for c in element if tag_of(c) == "declare"]
+            body = only_child(element, "formula")
+            if not declares or len(element) != len(declares) + 1:
+                raise Bad
+            variables = []
+            for declare in declares:
+                children = list(declare)
+                if len(children) != 1 or tag_of(children[0]) != "Var":
+                    raise Bad
+                variables.append(term(children[0], depth + 1))
+            children = list(body)
+            if len(children) != 1:
+                raise Bad
+            label = "对所有" if tag == "Forall" else "存在"
+            return f"{label} {' '.join(variables)}：{formula(children[0], depth + 1)}"
+        if tag == "External":
+            content = list(only_child(element, "content"))
+            if len(element) != 1 or len(content) != 1:
+                raise Bad
+            inner = content[0]
+            rendered = (
+                formula(inner, depth + 1)
+                if tag_of(inner) == "Atom"
+                else term(inner, depth + 1)
+            )
+            return f"外部 {rendered}"
+        if tag == "Neg":
+            children = list(element)
+            if len(children) != 1 or tag_of(children[0]) != "formula":
+                raise Bad
+            inner = list(children[0])
+            if len(inner) != 1:
+                raise Bad
+            return f"非 {formula(inner[0], depth + 1)}"
+        raise Bad
+
+    def meta_line(element: ElementTree.Element, depth: int) -> str:
+        children = list(element)
+        if len(children) != 1 or tag_of(children[0]) != "Frame":
+            raise Bad
+        return "标注 " + formula(children[0], depth + 1)
+
+    def walk_group(element: ElementTree.Element, depth: int) -> None:
+        tick(depth)
+        if tag_of(element) != "Group":
+            raise Bad
+        children = list(element)
+        if not children:
+            raise Bad
+        for child in children:
+            tag = tag_of(child)
+            if tag == "meta":
+                add(meta_line(child, depth + 1))
+            elif tag == "Group":
+                walk_group(child, depth + 1)
+            elif tag == "sentence":
+                parts = list(child)
+                if not parts:
+                    raise Bad
+                if tag_of(parts[0]) == "meta":
+                    add(meta_line(parts[0], depth + 1))
+                    parts = parts[1:]
+                if len(parts) != 1:
+                    raise Bad
+                add(formula(parts[0], depth + 1))
+                state["sentences"] += 1
+            else:
+                raise Bad
+
+    try:
+        children = list(root)
+        if not children:
+            raise Bad
+        add("RIF 规则")
+        payloads = []
+        for child in children:
+            tag = tag_of(child)
+            if tag == "Prefix":
+                name = text_of(only_child(child, "name"))
+                iri = text_of(only_child(child, "iri"))
+                if len(child) != 2 or not name or not iri:
+                    raise Bad
+            elif tag == "Import":
+                location = text_of(only_child(child, "location"))
+                if not location or len(child) not in (1, 2):
+                    raise Bad
+                if len(child) == 2:
+                    profile = [c for c in child if tag_of(c) == "profile"]
+                    if len(profile) != 1 or not text_of(profile[0]):
+                        raise Bad
+                add(f"导入 {location}")
+            elif tag == "payload":
+                payloads.append(child)
+            else:
+                raise Bad
+        if len(payloads) != 1:
+            raise Bad
+        groups = list(payloads[0])
+        if len(groups) != 1:
+            raise Bad
+        walk_group(groups[0], 1)
+    except Bad:
+        return []
+    if not state["sentences"] or len(lines) < 2:
+        return []
+    return lines
+
+
+def _expand_rif(document: Path) -> list[tuple[str, str]]:
+    """展开 RIF → [(text, URL)]。
+
+    与 N3 同缓存口径（ADR-1018）：
+    规则抽成单个纯文本 .txt 进
+    typetype-import-rif 缓存；坏
+    文件/没有 sentence 回 []，
+    调用方按空包承接。只读本地文
+    件。行/字数封顶同 N3。
+    """
+    if not document.name.lower().endswith(RIF_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-rif")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "RIF", _rif_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -52457,6 +52810,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_n3(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(RIF_SUFFIXES):
+            # ADR-1018：RIF 规则
+            # 抽成单个文本进文本组
+            # （占原文件在队列中的
+            # 位置）；不存在的无从
+            # 展开、不按后缀照收
+            # （同 Notation3）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_rif(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

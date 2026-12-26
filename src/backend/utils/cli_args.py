@@ -183,6 +183,7 @@ from .import_expand import (
     MATHML_SUFFIXES,
     INKML_SUFFIXES,
     N3_SUFFIXES,
+    RIF_SUFFIXES,
     SSML_SUFFIXES,
     XSLT_SUFFIXES,
     XSD_SUFFIXES,
@@ -469,7 +470,8 @@ def usage_text(version: str) -> str:
         "  SMIL 多媒体演示 .smil 抽媒体与时序为文本（至多 20 个）、\n"
         "  MathML 数学公式 .mml 抽公式为文本（至多 20 个）、\n"
         "  InkML 数字墨迹 .inkml 抽标注与笔迹为文本（至多 20 个）、\n"
-        "  Notation3 规则 .n3 抽规则与关系为文本（至多 20 个）\n"
+        "  Notation3 规则 .n3 抽规则与关系为文本（至多 20 个）、\n"
+        "  RIF 规则 .rif 抽规则为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -2347,6 +2349,21 @@ def _open_arg_kind(
                 "三元组的文档读不出文字）"
             )
         return "n3", None
+    if lowered.endswith(RIF_SUFFIXES):
+        # ADR-1018：RIF 规则与
+        # Notation3 规则同口径
+        # 预扫分类单点，无可抽
+        # 文字/坏文件明说明退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"RIF 规则里没有可导入的文本: {_echo(arg)}"
+                "（抽规则，损坏或没有"
+                "sentence 的文档读不出文字）"
+            )
+        return "rif", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -2632,6 +2649,7 @@ def evaluate_cli_args(
                 "mathml",
                 "inkml",
                 "n3",
+                "rif",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -2903,6 +2921,8 @@ def evaluate_cli_args(
                 if kind == "inkml"
                 else "Notation3 规则"
                 if kind == "n3"
+                else "RIF 规则"
+                if kind == "rif"
                 else _KIND_LABELS[kind]
             )
             return _error(
