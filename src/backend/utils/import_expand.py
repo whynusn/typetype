@@ -2139,6 +2139,15 @@ LEAN_SUFFIXES = (".lean",)
 # 模块不配平整份拒绝，不调 Coq、不跟随
 # Require。只认 .v。
 COQ_SUFFIXES = (".v",)
+# Isabelle 证明后缀（ADR-1040）：.thy 是
+# Isabelle/HOL 的 theory 文件（theory 名
+# imports … begin 头、definition/fun/
+# lemma + proof … qed 等顶层命令）。判定
+# 一律 name.lower().endswith；theory 头形
+# 不符/未知命令/定理无证明/没有定义/
+# context 不配平整份拒绝，不调 Isabelle、
+# 不跟随 imports。只认 .thy。
+ISABELLE_SUFFIXES = (".thy",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3341,6 +3350,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1039：夹内 Coq 证明同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_coq(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(ISABELLE_SUFFIXES):
+                # ADR-1040：夹内 Isabelle 证明同顶层口径展开，抽
+                # 出的正文占原文件位置。
+                for member_kind, member_url in _expand_isabelle(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -61698,6 +61713,673 @@ def _expand_coq(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Coq", _coq_lines(document))
 
 
+# ---- Isabelle 证明展开（ADR-1040） ----
+_MAX_ISABELLE_LINES = 100_000
+_MAX_ISABELLE_TEXT_CHARS = 16_000_000
+_ISABELLE_IDENT = r"[^\W\d_][\w']*"
+_ISABELLE_THEOREMS = {
+    "lemma",
+    "theorem",
+    "corollary",
+    "proposition",
+    "schematic_goal",
+}
+_ISABELLE_NAMED = _ISABELLE_THEOREMS | {
+    "definition",
+    "fun",
+    "function",
+    "primrec",
+    "datatype",
+    "codatatype",
+    "record",
+    "typedef",
+    "type_synonym",
+    "abbreviation",
+    "locale",
+    "class",
+    "interpretation",
+    "lemmas",
+    "named_theorems",
+    "bundle",
+    "simproc_setup",
+    "lift_definition",
+}
+_ISABELLE_DECL_WORDS = _ISABELLE_NAMED | {
+    "theory",
+    "end",
+    "section",
+    "subsection",
+    "subsubsection",
+    "chapter",
+    "text",
+    "comment",
+    "context",
+    "instantiation",
+    "instance",
+    "consts",
+    "axiomatization",
+    "notation",
+    "no_notation",
+    "syntax",
+    "no_syntax",
+    "translations",
+    "declare",
+    "setup",
+    "ML",
+    "ML_file",
+    "thms",
+    "thm",
+    "value",
+    "find_theorems",
+    "print_theorems",
+    "print_locale",
+    "print_context",
+    "hide_const",
+    "hide_type",
+    "hide_class",
+    "hide_fact",
+    "code_printing",
+    "code_reserved",
+    "export_code",
+    "termination",
+    "partial_function",
+    "corec",
+    "coinduction",
+    "inductive",
+    "coinductive",
+    "inductive_set",
+    "definition_overloaded",
+    "overloading",
+    "sublocale",
+    "global_interpretation",
+    "method_setup",
+    "attribute_setup",
+    "oracle",
+    "keywords",
+    "theory_deps",
+    "full_prf",
+    "proof",
+    "by",
+    "apply",
+    "done",
+    "qed",
+    "sorry",
+    "oops",
+}
+_ISABELLE_KEYWORDS = _ISABELLE_DECL_WORDS | {
+    "imports",
+    "begin",
+    "where",
+    "fixes",
+    "assumes",
+    "shows",
+    "obtains",
+    "and",
+    "is",
+    "for",
+    "in",
+    "if",
+    "then",
+    "else",
+    "case",
+    "let",
+    "have",
+    "show",
+    "fix",
+    "assume",
+    "obtain",
+    "also",
+    "finally",
+    "moreover",
+    "ultimately",
+    "from",
+    "with",
+    "using",
+    "unfolding",
+}
+
+
+def _isabelle_lines(document: Path) -> list[str]:
+    """一份 Isabelle 证明 → 单元行（坏回空）。
+
+    .thy 是 Isabelle/HOL 的 theory 文件：
+    theory 名 imports … begin 头、definition/
+    fun/datatype/record、lemma/theorem +
+    proof … qed（或 by/apply … done）、
+    locale/context/instantiation … end 等
+    顶层命令，(* *) 注释可嵌套，字符串与
+    \\<open>…\\<close> cartouche 原样保留。
+    顶层命令须顶格、续行须缩进（| 方程行可
+    顶格续接）；各命令逐条折成一行并带中文
+    类别标签，只渲染不调 Isabelle、不求值、
+    不跟随 imports。编码走 decode_local_text
+    单点；文件封顶 64MiB，行/字数封顶同 Coq
+    证明。theory 头形不符、未知顶层命令、
+    声明形不符、括号不闭合、定理无证明、
+    证明未收尾、context 不配平、没有定义、
+    重名整份拒绝。只认 .thy。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_ISABELLE_LINES:
+        return []
+    if len(text) > _MAX_ISABELLE_TEXT_CHARS:
+        return []
+
+    # 去注释（(* *) 可嵌套），字符串/cartouche
+    # 内不认注释；保留行结构供顶格分段。未闭合
+    # 的注释、字符串或 cartouche 整份拒绝。
+    cleaned: list[str] = []
+    index = 0
+    block_depth = 0
+    in_string = False
+    cartouche_depth = 0
+    while index < len(text):
+        pair = text[index : index + 2]
+        char = text[index]
+        if in_string:
+            cleaned.append(char)
+            if char == "\\" and index + 1 < len(text):
+                cleaned.append(text[index + 1])
+                index += 2
+                continue
+            if char == '"' or char == "\n":
+                if char == "\n":
+                    return []
+                in_string = False
+            index += 1
+            continue
+        if cartouche_depth:
+            if text.startswith("\\<open>", index):
+                cartouche_depth += 1
+                cleaned.append("\\<open>")
+                index += 7
+                continue
+            if text.startswith("\\<close>", index):
+                cartouche_depth -= 1
+                cleaned.append("\\<close>")
+                index += 8
+                continue
+            cleaned.append(char)
+            index += 1
+            continue
+        if block_depth:
+            if pair == "(*":
+                block_depth += 1
+                cleaned.append("  ")
+                index += 2
+                continue
+            if pair == "*)":
+                block_depth -= 1
+                cleaned.append("  ")
+                index += 2
+                continue
+            cleaned.append("\n" if char == "\n" else " ")
+            index += 1
+            continue
+        if pair == "(*":
+            block_depth = 1
+            cleaned.append("  ")
+            index += 2
+            continue
+        if text.startswith("\\<open>", index):
+            cartouche_depth = 1
+            cleaned.append("\\<open>")
+            index += 7
+            continue
+        if text.startswith("\\<close>", index):
+            return []
+        if char == '"':
+            in_string = True
+        cleaned.append(char)
+        index += 1
+    if block_depth or in_string or cartouche_depth:
+        return []
+    body = "".join(cleaned)
+
+    def bracket_depth(segment: str) -> int | None:
+        pairs = {")": "(", "]": "[", "}": "{"}
+        stack: list[str] = []
+        quoted = False
+        cartouche = 0
+        pos = 0
+        while pos < len(segment):
+            if segment.startswith("\\<open>", pos):
+                cartouche += 1
+                pos += 7
+                continue
+            if segment.startswith("\\<close>", pos):
+                cartouche -= 1
+                if cartouche < 0:
+                    return None
+                pos += 8
+                continue
+            char = segment[pos]
+            if cartouche:
+                pos += 1
+                continue
+            if quoted:
+                if char == "\\":
+                    pos += 2
+                    continue
+                if char == '"':
+                    quoted = False
+            elif char == '"':
+                quoted = True
+            elif char in "([{":
+                stack.append(char)
+                if len(stack) > 512:
+                    return None
+            elif char in ")]}":
+                if not stack or stack.pop() != pairs[char]:
+                    return None
+            pos += 1
+        if quoted or cartouche:
+            return None
+        return len(stack)
+
+    def starts_command(line: str) -> bool:
+        match = re.match(rf"({_ISABELLE_IDENT})", line.strip())
+        return bool(match) and match.group(1) in _ISABELLE_DECL_WORDS
+
+    # 按顶格命令分段：缩进、| 方程行、括号未
+    # 闭合时的顶格行都是续行；其余顶格行必须
+    # 是已知命令开头，否则整份拒绝。
+    commands: list[str] = []
+    current: list[str] = []
+    depth = 0
+    for line in body.split("\n"):
+        if not line.strip():
+            if current and depth == 0:
+                commands.append("\n".join(current))
+                current = []
+            elif current:
+                current.append(line)
+            continue
+        flush = not line[0].isspace()
+        if flush and current and depth == 0:
+            stripped = line.strip()
+            if not stripped.startswith("|") and stripped != "begin":
+                commands.append("\n".join(current))
+                current = []
+        if not current and line[0].isspace():
+            return []
+        if not current and not starts_command(line):
+            return []
+        current.append(line)
+        depth = bracket_depth("\n".join(current))
+        if depth is None:
+            return []
+    if current:
+        if depth != 0:
+            return []
+        commands.append("\n".join(current))
+    if not commands:
+        return []
+
+    def collapse(unit: str) -> str:
+        pieces: list[str] = []
+        quoted = False
+        cartouche = 0
+        pending_space = False
+        pos = 0
+        while pos < len(unit):
+            if unit.startswith("\\<open>", pos):
+                if pending_space and pieces:
+                    pieces.append(" ")
+                pending_space = False
+                cartouche += 1
+                pieces.append("\\<open>")
+                pos += 7
+                continue
+            if unit.startswith("\\<close>", pos):
+                cartouche -= 1
+                pieces.append("\\<close>")
+                pos += 8
+                continue
+            char = unit[pos]
+            if quoted or cartouche:
+                pieces.append(char)
+                if quoted and char == "\\" and pos + 1 < len(unit):
+                    pieces.append(unit[pos + 1])
+                    pos += 2
+                    continue
+                if quoted and char == '"':
+                    quoted = False
+                pos += 1
+                continue
+            if char.isspace():
+                pending_space = True
+                pos += 1
+                continue
+            if pending_space and pieces:
+                pieces.append(" ")
+            pending_space = False
+            if char == '"':
+                quoted = True
+            pieces.append(char)
+            pos += 1
+        return "".join(pieces).strip()
+
+    labels = {
+        "theory": "理论",
+        "end": "结束",
+        "section": "节",
+        "subsection": "小节",
+        "subsubsection": "小节",
+        "chapter": "章",
+        "text": "文本",
+        "comment": "注记",
+        "definition": "定义",
+        "definition_overloaded": "定义",
+        "lift_definition": "提升定义",
+        "fun": "函数",
+        "function": "函数",
+        "partial_function": "函数",
+        "primrec": "原始递归",
+        "corec": "余递归",
+        "datatype": "数据类型",
+        "codatatype": "余数据类型",
+        "record": "记录",
+        "typedef": "类型定义",
+        "type_synonym": "类型别名",
+        "abbreviation": "缩写",
+        "consts": "常量",
+        "axiomatization": "公理化",
+        "lemma": "引理",
+        "theorem": "定理",
+        "corollary": "推论",
+        "proposition": "命题",
+        "schematic_goal": "目标",
+        "proof": "证明",
+        "by": "证明",
+        "apply": "证明步骤",
+        "done": "证毕",
+        "qed": "证毕",
+        "sorry": "承认",
+        "oops": "放弃",
+        "locale": "区域设置",
+        "class": "类型类",
+        "instance": "实例",
+        "instantiation": "实例化",
+        "context": "上下文",
+        "interpretation": "解释",
+        "global_interpretation": "解释",
+        "sublocale": "子区域设置",
+        "notation": "记号",
+        "no_notation": "记号",
+        "syntax": "语法",
+        "no_syntax": "语法",
+        "translations": "翻译",
+        "declare": "声明",
+        "lemmas": "引理组",
+        "thms": "定理组",
+        "thm": "查询",
+        "setup": "设置",
+        "ML": "ML 代码",
+        "ML_file": "ML 代码",
+        "value": "求值",
+        "find_theorems": "查询",
+        "print_theorems": "查询",
+        "print_locale": "查询",
+        "print_context": "查询",
+        "hide_const": "隐藏",
+        "hide_type": "隐藏",
+        "hide_class": "隐藏",
+        "hide_fact": "隐藏",
+        "code_printing": "代码生成",
+        "code_reserved": "代码生成",
+        "export_code": "代码生成",
+        "termination": "终止性",
+        "coinduction": "余归纳",
+        "inductive": "归纳定义",
+        "coinductive": "余归纳定义",
+        "inductive_set": "归纳集合",
+        "overloading": "重载",
+        "named_theorems": "命名定理组",
+        "bundle": "声明包",
+        "simproc_setup": "化简过程",
+        "method_setup": "方法",
+        "attribute_setup": "属性",
+        "oracle": "预言机",
+        "keywords": "关键字",
+        "theory_deps": "依赖",
+        "full_prf": "证明",
+    }
+    units: list[tuple[str, str]] = []
+    declared: set[str] = set()
+    scopes: list[str] = []
+    definition_count = 0
+    pending_proof = False
+    in_proof = False
+    theory_closed = False
+    for position, command in enumerate(commands):
+        unit = collapse(command)
+        word_match = re.match(rf"({_ISABELLE_IDENT})", unit)
+        word = word_match.group(1) if word_match else ""
+        tail = unit[len(word) :].strip()
+        if theory_closed:
+            return []
+        if position == 0:
+            if word != "theory":
+                return []
+            header = re.fullmatch(
+                rf"({_ISABELLE_IDENT})\s+imports\s+(.+?)\s+begin",
+                tail,
+            )
+            if not header or header.group(1) in _ISABELLE_KEYWORDS:
+                return []
+            imports = header.group(2).split()
+            if not imports or any(
+                not re.fullmatch(
+                    rf'{_ISABELLE_IDENT}(\.{_ISABELLE_IDENT})*|"[^"]+"',
+                    name,
+                )
+                for name in imports
+            ):
+                return []
+            units.append((labels[word], unit))
+            continue
+        if word == "theory":
+            return []
+
+        def claim(name: str) -> bool:
+            if name in _ISABELLE_KEYWORDS:
+                return False
+            qualified = ".".join(scopes + [name])
+            if qualified in declared:
+                return False
+            declared.add(qualified)
+            return True
+
+        if pending_proof:
+            # 定理陈述后须紧跟证明：proof/by/apply
+            # 开证明，sorry/oops 直接收尾；陈述自带
+            # by/apply 的在陈述处已清掉 pending。
+            if word == "proof":
+                pending_proof = False
+                in_proof = True
+                units.append((labels[word], unit))
+                continue
+            if word == "by":
+                if not tail:
+                    return []
+                pending_proof = False
+                units.append((labels[word], unit))
+                continue
+            if word == "apply":
+                if not tail:
+                    return []
+                pending_proof = False
+                in_proof = True
+                units.append((labels[word], unit))
+                continue
+            if word in {"sorry", "oops"}:
+                if tail:
+                    return []
+                pending_proof = False
+                units.append((labels[word], unit))
+                continue
+            return []
+        if in_proof:
+            if word in {"qed", "done"}:
+                if tail and not re.match(r"\(.*\)$", tail):
+                    return []
+                in_proof = False
+                units.append((labels[word], unit))
+                continue
+            if word in {"sorry", "oops"}:
+                if tail:
+                    return []
+                in_proof = False
+                units.append((labels[word], unit))
+                continue
+            if word == "apply":
+                if not tail:
+                    return []
+                units.append((labels[word], unit))
+                continue
+            if word == "by":
+                if not tail:
+                    return []
+                in_proof = False
+                units.append((labels[word], unit))
+                continue
+            return []
+        if word in {"proof", "by", "apply", "done", "qed", "sorry", "oops"}:
+            return []
+        if word == "end":
+            if tail:
+                return []
+            if scopes:
+                scopes.pop()
+            elif position == len(commands) - 1:
+                theory_closed = True
+            else:
+                return []
+            units.append((labels[word], unit))
+            continue
+        if word in {"context", "instantiation"}:
+            if not re.search(r"\bbegin$", tail):
+                return []
+            scopes.append(word)
+        elif word in {"locale", "class"}:
+            name_match = re.match(rf"({_ISABELLE_IDENT})", tail)
+            if not name_match or not claim(name_match.group(1)):
+                return []
+            after = tail[len(name_match.group(1)) :].strip()
+            if re.search(r"\bbegin$", after):
+                scopes.append(name_match.group(1))
+            elif "=" not in after and "::" not in after:
+                return []
+            definition_count += 1
+        elif word in _ISABELLE_NAMED:
+            name = ""
+            anonymous = word in _ISABELLE_THEOREMS and (
+                tail[:1] in {'"', "\\"} or re.match(r"(shows|assumes|fixes)\b", tail)
+            )
+            if word == "datatype" and tail.startswith("'"):
+                # datatype 'a tree = …：类型变量在名前。
+                var_match = re.match(r"('[\w']+\s+)+", tail)
+                if not var_match:
+                    return []
+                tail = tail[var_match.end() :].strip()
+            if not anonymous:
+                name_match = re.match(rf"({_ISABELLE_IDENT})", tail)
+                if not name_match or not claim(name_match.group(1)):
+                    return []
+                name = name_match.group(1)
+                tail = tail[len(name) :].strip()
+            if word in {"definition", "definition_overloaded"}:
+                if not re.search(r"\bwhere\b", tail):
+                    return []
+            elif word in {"fun", "function", "partial_function", "corec"}:
+                if not re.search(r"\bwhere\b", tail) and "|" not in tail:
+                    return []
+            elif word == "primrec":
+                if not re.search(r"\bwhere\b", tail) and "|" not in tail:
+                    return []
+            elif word in {"datatype", "codatatype", "record"}:
+                if "=" not in tail:
+                    return []
+            elif word == "typedef":
+                if "=" not in tail:
+                    return []
+            elif word == "type_synonym":
+                if "=" not in tail:
+                    return []
+            elif word in {"abbreviation", "lift_definition"}:
+                if not re.search(r"\bwhere\b", tail):
+                    return []
+            elif word in _ISABELLE_THEOREMS:
+                if not tail:
+                    return []
+                if not re.search(r"\b(by|apply)\b", tail):
+                    pending_proof = True
+                elif re.search(r"\bapply\b", tail) and not re.search(
+                    r"\b(done|qed)\b", tail
+                ):
+                    in_proof = True
+            elif word in {"lemmas", "named_theorems", "bundle"}:
+                if word == "lemmas" and "=" not in tail:
+                    return []
+            elif not tail:
+                return []
+            definition_count += 1
+        elif word in {"section", "subsection", "subsubsection", "chapter"}:
+            if not tail:
+                return []
+        elif word in {"text", "comment"}:
+            if not tail.startswith(('"', "\\<open>")):
+                return []
+        elif word == "instance":
+            if "::" not in tail and not re.search(r"\bwhere\b", tail):
+                return []
+            definition_count += 1
+        elif word in {"consts", "axiomatization", "inductive", "coinductive"}:
+            if not tail:
+                return []
+            definition_count += 1
+        elif not tail:
+            return []
+        units.append((labels[word], unit))
+    if not theory_closed or scopes or in_proof or pending_proof:
+        return []
+    if definition_count == 0:
+        return []
+    lines = ["Isabelle 证明"]
+    for label, unit in units:
+        lines.append(f"{label} {unit}")
+    if len(lines) > _MAX_ISABELLE_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_ISABELLE_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_isabelle(document: Path) -> list[tuple[str, str]]:
+    """展开 Isabelle 证明 → [(text, URL)]。
+
+    与 Coq 证明同缓存口径（ADR-1040）：命令抽
+    成单个纯文本 .txt 进 typetype-import-
+    isabelle 缓存；坏文件/没有定义回 []，调用
+    方按空包承接。只读本地文件，不调
+    Isabelle。行/字数封顶同 Coq 证明。
+    """
+    if not document.name.lower().endswith(ISABELLE_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-isabelle")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Isabelle", _isabelle_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -63446,6 +64128,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_coq(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(ISABELLE_SUFFIXES):
+            # ADR-1040：Isabelle 证明抽成单个文本进文本组（占
+            # 原文件在队列中的位置）；不存在的无从展开、不按后
+            # 缀照收（同 Coq 证明）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_isabelle(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
