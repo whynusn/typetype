@@ -2333,6 +2333,12 @@ SPDL_SUFFIXES = (".spdl",)
 # 未知顶层/段头整份拒绝，
 # 不调 AVISPA、不验证。
 HLPSL_SUFFIXES = (".hlpsl",)
+# Verifpal 后缀（ADR-1063）：.vp 是
+# 协议模型形（attacker/principal/
+# queries 块）。判定一律
+# name.lower().endswith；未知顶层/
+# 语句/查询整份拒绝，不调 Verifpal。
+VP_SUFFIXES = (".vp",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3673,6 +3679,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1062：夹内 HLPSL 同顶层口径
                 # 展开，抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_hlpsl(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(VP_SUFFIXES):
+                # ADR-1063：夹内 Verifpal 同顶层
+                # 口径展开，正文占原文件位置。
+                for member_kind, member_url in _expand_vp(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -71428,6 +71440,222 @@ def _expand_hlpsl(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "AVISPA", _hlpsl_lines(document))
 
 
+# ---- Verifpal 展开（ADR-1063） ----
+_MAX_VP_LINES = 100_000
+_MAX_VP_TEXT_CHARS = 16_000_000
+_VP_IDENT = r"[A-Za-z_][A-Za-z0-9_']*"
+_VP_QUERY_LABELS = {
+    "confidentiality": "保密",
+    "authentication": "认证",
+    "freshness": "新鲜",
+    "unlinkability": "不可链接",
+    "equivalence": "等价",
+}
+
+
+def _vp_lines(document: Path) -> list[str]:
+    """一份 Verifpal 模型 → 主体/消息/查询行
+
+    .vp 是 Verifpal 协议模型：
+    attacker[active|passive] 开头，
+    principal 名[ knows/generates/
+    leaks/赋值/表达式 ] 块，主体间
+    A -> B: 消息 行，phase[n] 阶段
+    行，末尾 queries[ confidentiality?/
+    authentication?/freshness?/
+    unlinkability?/equivalence? … ]。
+    // 注释去掉。逐块/行带中文类别
+    标签渲染，只渲染不调 Verifpal、
+    不验证。编码走 decode_local_text
+    单点；文件封顶 64MiB，行/字数封
+    顶同 AVISPA。未知顶层/主体语句/
+    查询、没有攻击者/主体、没有消息
+    且没有查询、消息端点未声明整份
+    拒绝；不读外部文件。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_VP_LINES:
+        return []
+    if len(text) > _MAX_VP_TEXT_CHARS:
+        return []
+
+    lines: list[str] = []
+    for line in text.split("\n"):
+        cut = line.find("//")
+        lines.append((line if cut < 0 else line[:cut]).strip())
+    lines = [line for line in lines if line]
+
+    pairs = {")": "(", "]": "[", "}": "{"}
+    stack: list[str] = []
+    for line in lines:
+        for char in line:
+            if char in "([{":
+                stack.append(char)
+            elif char in pairs:
+                if not stack or stack[-1] != pairs[char]:
+                    return []
+                stack.pop()
+    if stack:
+        return []
+
+    def _collapse(unit: str) -> str:
+        return " ".join(unit.split())
+
+    rendered: list[str] = [f"Verifpal 协议 {document.stem}"]
+    attackers = 0
+    principals: set[str] = set()
+    principal_blocks = 0
+    messages = 0
+    queries = 0
+    endpoints: list[str] = []
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx]
+        attacker = re.fullmatch(r"attacker\[(active|passive)\]", line)
+        if attacker:
+            if attackers or principal_blocks or messages or queries:
+                return []
+            attackers += 1
+            label = "主动" if attacker.group(1) == "active" else "被动"
+            rendered.append(f"攻击者 attacker[{attacker.group(1)}] {label}")
+            idx += 1
+            continue
+        phase = re.fullmatch(r"phase\[(\d+)\]", line)
+        if phase:
+            if not attackers:
+                return []
+            rendered.append(f"阶段 phase[{phase.group(1)}]")
+            idx += 1
+            continue
+        principal = re.fullmatch(r"principal\s+(" + _VP_IDENT + r")\[", line)
+        if principal:
+            if not attackers or queries:
+                return []
+            name = principal.group(1)
+            principals.add(name)
+            principal_blocks += 1
+            rendered.append(f"主体 principal {name}[")
+            idx += 1
+            statements = 0
+            while idx < len(lines) and lines[idx] != "]":
+                stmt = lines[idx]
+                if re.fullmatch(
+                    r"knows\s+(public|private|password)\s+"
+                    + _VP_IDENT
+                    + r"(?:\s*,\s*"
+                    + _VP_IDENT
+                    + r")*",
+                    stmt,
+                ):
+                    rendered.append(f"知道 {_collapse(stmt)}")
+                elif re.fullmatch(
+                    r"generates\s+" + _VP_IDENT + r"(?:\s*,\s*" + _VP_IDENT + r")*",
+                    stmt,
+                ):
+                    rendered.append(f"生成 {_collapse(stmt)}")
+                elif re.fullmatch(
+                    r"leaks\s+" + _VP_IDENT + r"(?:\s*,\s*" + _VP_IDENT + r")*",
+                    stmt,
+                ):
+                    rendered.append(f"泄漏 {_collapse(stmt)}")
+                elif re.fullmatch(
+                    _VP_IDENT + r"(?:\s*,\s*" + _VP_IDENT + r")*\s*=\s*.+",
+                    stmt,
+                ):
+                    rendered.append(f"赋值 {_collapse(stmt)}")
+                elif re.fullmatch(
+                    r"(?:"
+                    + _VP_IDENT
+                    + r"(?:\^\(?[A-Za-z0-9_*' ]+\)?)?"
+                    + r"|[A-Z][A-Za-z0-9_]*\(.+\))",
+                    stmt,
+                ):
+                    rendered.append(f"表达式 {_collapse(stmt)}")
+                else:
+                    return []
+                statements += 1
+                idx += 1
+            if idx >= len(lines) or not statements:
+                return []
+            rendered.append("结束 ]")
+            idx += 1
+            continue
+        if line == "queries[":
+            if not attackers or queries or not principal_blocks:
+                return []
+            queries += 1
+            rendered.append("查询 queries[")
+            idx += 1
+            items = 0
+            while idx < len(lines) and lines[idx] != "]":
+                item = lines[idx]
+                match = re.fullmatch(
+                    r"(confidentiality|authentication|freshness|"
+                    r"unlinkability|equivalence)\?\s+.+",
+                    item,
+                )
+                if not match:
+                    return []
+                label = _VP_QUERY_LABELS[match.group(1)]
+                rendered.append(f"{label} {_collapse(item)}")
+                items += 1
+                idx += 1
+            if idx >= len(lines) or not items:
+                return []
+            rendered.append("结束 ]")
+            idx += 1
+            continue
+        message = re.fullmatch(
+            r"(" + _VP_IDENT + r")\s*->\s*(" + _VP_IDENT + r")\s*:\s*(.+)",
+            line,
+        )
+        if message:
+            if not attackers or queries or not principal_blocks:
+                return []
+            endpoints.extend([message.group(1), message.group(2)])
+            messages += 1
+            rendered.append(f"消息 {_collapse(line)}")
+            idx += 1
+            continue
+        return []
+    if not attackers or not principal_blocks:
+        return []
+    if not messages and not queries:
+        return []
+    if any(name not in principals for name in endpoints):
+        return []
+    if len(rendered) > _MAX_VP_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_VP_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_vp(document: Path) -> list[tuple[str, str]]:
+    """展开 Verifpal 模型 → [(text, URL)]。
+
+    与 AVISPA 同缓存口径（ADR-1063）：
+    主体/消息/查询抽成单个纯文本 .txt
+    进 typetype-import-vp 缓存；坏文件/
+    没有主体回 []，调用方按空包承接。
+    只读本地文件，不调 Verifpal。行/
+    字数封顶同 AVISPA。
+    """
+    if not document.name.lower().endswith(VP_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-vp")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Verifpal", _vp_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -73383,6 +73611,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_hlpsl(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(VP_SUFFIXES):
+            # ADR-1063：Verifpal 抽成单个文本进
+            # 文本组（占原文件在队列中的位置）；不
+            # 存在的无从展开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_vp(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

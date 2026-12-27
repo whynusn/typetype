@@ -1079,6 +1079,7 @@
 | 1060 | [EasyCrypt .ec 导入](./1060-easycrypt-import.md) | 2026-12-28 | accepted |
 | 1061 | [Scyther .spdl 导入](./1061-scyther-import.md) | 2026-12-28 | accepted |
 | 1062 | [AVISPA .hlpsl 导入](./1062-hlpsl-import.md) | 2026-12-28 | accepted |
+| 1063 | [Verifpal .vp 导入](./1063-verifpal-import.md) | 2026-12-28 | accepted |
 
 ---
 
