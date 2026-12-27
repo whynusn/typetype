@@ -2274,6 +2274,14 @@ B_MACHINE_SUFFIXES = (".mch",)
 # 没有定义整份拒绝，不调 VDM 工具、
 # 不验证。
 VDMSL_SUFFIXES = (".vdmsl",)
+# Lustre 程序后缀（ADR-1054）：.lus 是
+# Lustre 同步数据流程序（type/const
+# 声明与 node/function 定义、let/tel
+# 方程组）。判定一律
+# name.lower().endswith；未知顶层/
+# 没有定义整份拒绝，不调 Lustre 编
+# 译器、不验证。
+LUSTRE_SUFFIXES = (".lus",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3560,6 +3568,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1053：夹内 VDM-SL 规约同顶层口径
                 # 展开，抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_vdmsl(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(LUSTRE_SUFFIXES):
+                # ADR-1054：夹内 Lustre 程序同顶层口径
+                # 展开，抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_lustre(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -68454,6 +68468,382 @@ def _expand_vdmsl(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "VDM-SL", _vdmsl_lines(document))
 
 
+# ---- Lustre 程序展开（ADR-1054） ----
+_MAX_LUSTRE_LINES = 100_000
+_MAX_LUSTRE_TEXT_CHARS = 16_000_000
+_LUSTRE_IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
+_LUSTRE_KEYWORDS = {
+    "and",
+    "assert",
+    "bool",
+    "const",
+    "current",
+    "div",
+    "else",
+    "enum",
+    "extern",
+    "false",
+    "fby",
+    "function",
+    "if",
+    "int",
+    "let",
+    "merge",
+    "mod",
+    "node",
+    "not",
+    "or",
+    "pre",
+    "real",
+    "returns",
+    "struct",
+    "tel",
+    "then",
+    "true",
+    "type",
+    "var",
+    "when",
+    "xor",
+}
+_LUSTRE_LABELS = {
+    "type": "类型",
+    "const": "常量",
+    "node": "节点",
+    "function": "函数",
+}
+
+
+def _lustre_lines(document: Path) -> list[str]:
+    """一份 Lustre 程序 → 单元行（坏回空）。
+
+    .lus 是 Lustre 同步数据流程序：顶层
+    type/const 声明与 node/function
+    定义（extern 只有头），node/function
+    头为 Name(参数) returns (输出);其后
+    可选 var 局部声明，let 方程组以 tel
+    收尾。-- 行注释与 /* */ 块注释去掉；
+    括号 ()/[]/{} 配平。逐顶层单元带中
+    文类别标签渲染，只渲染不调 Lustre
+    编译器、不验证。编码走
+    decode_local_text 单点；文件封顶
+    64MiB，行/字数封顶同 VDM-SL。未知
+    顶层（含 include/package）、参数/
+    输出/局部声明缺冒号、方程缺单个 =、
+    let/tel 不闭合、没有 node/function
+    定义、顶层重名整份拒绝；include 不
+    跟、不读外部文件。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_LUSTRE_LINES:
+        return []
+    if len(text) > _MAX_LUSTRE_TEXT_CHARS:
+        return []
+
+    # 去 -- 行注释与 /* */ 块注释。Lustre
+    # 本体没有字符串字面量，双引号只会出
+    # 现在 include 里，出现即整份拒绝。
+    cleaned: list[str] = []
+    index = 0
+    in_block = False
+    while index < len(text):
+        char = text[index]
+        if in_block:
+            if text.startswith("*/", index):
+                cleaned.extend("  ")
+                index += 2
+                in_block = False
+            else:
+                cleaned.append("\n" if char == "\n" else " ")
+                index += 1
+            continue
+        if char == '"':
+            return []
+        if text.startswith("/*", index):
+            in_block = True
+            cleaned.extend("  ")
+            index += 2
+        elif text.startswith("--", index):
+            while index < len(text) and text[index] != "\n":
+                cleaned.append(" ")
+                index += 1
+        else:
+            cleaned.append(char)
+            index += 1
+    if in_block:
+        return []
+    source = "".join(cleaned)
+
+    bracket_depth = 0
+    for char in source:
+        if char in "([{":
+            bracket_depth += 1
+        elif char in ")]}":
+            bracket_depth -= 1
+            if bracket_depth < 0:
+                return []
+    if bracket_depth:
+        return []
+
+    def _collapse(unit: str) -> str:
+        return " ".join(unit.split())
+
+    def _split_top(chunk: str, sep: str) -> list[str]:
+        parts: list[str] = []
+        depth = 0
+        start = 0
+        for at, char in enumerate(chunk):
+            if char in "([{":
+                depth += 1
+            elif char in ")]}":
+                depth -= 1
+            elif char == sep and depth == 0:
+                parts.append(chunk[start:at])
+                start = at + 1
+        parts.append(chunk[start:])
+        return parts
+
+    def _decl_names(chunk: str, allow_empty: bool) -> bool:
+        # 参数/输出/局部声明组：分号段每段
+        # 须是 名字[,名字...] : 类型。
+        if not chunk.strip():
+            return allow_empty
+        for segment in _split_top(chunk, ";"):
+            if not segment.strip():
+                return False
+            names, colon, kind = segment.partition(":")
+            if not colon or not kind.strip():
+                return False
+            for name in names.split(","):
+                name = name.strip()
+                if not re.fullmatch(_LUSTRE_IDENT, name):
+                    return False
+                if name in _LUSTRE_KEYWORDS:
+                    return False
+        return True
+
+    def _header(chunk: str) -> str:
+        # Name(参数) returns (输出) → Name，
+        # 形不符回空串。
+        match = re.fullmatch(
+            r"\s*(" + _LUSTRE_IDENT + r")\s*\((.*)\)\s*"
+            r"returns\s*\((.*)\)\s*",
+            chunk,
+            re.DOTALL,
+        )
+        if not match or match.group(1) in _LUSTRE_KEYWORDS:
+            return ""
+        if not _decl_names(match.group(2), allow_empty=True):
+            return ""
+        if not _decl_names(match.group(3), allow_empty=False):
+            return ""
+        return match.group(1)
+
+    def _find_top_semicolon(start: int) -> int:
+        depth = 0
+        for at in range(start, len(source)):
+            char = source[at]
+            if char in "([{":
+                depth += 1
+            elif char in ")]}":
+                depth -= 1
+            elif char == ";" and depth == 0:
+                return at
+        return -1
+
+    rendered: list[str] = ["Lustre 程序"]
+    seen_names: set[str] = set()
+    has_definition = False
+    pos = 0
+    while True:
+        while pos < len(source) and source[pos].isspace():
+            pos += 1
+        if pos >= len(source):
+            break
+        head = re.match(r"[a-z]+", source[pos:])
+        keyword = head.group(0) if head else ""
+        if keyword in ("type", "const"):
+            # type/const 段：首段带关键字，其
+            # 后同组续段是 名字 (=|:) ...;，
+            # 直到下一个顶层关键字。
+            end = _find_top_semicolon(pos)
+            if end < 0:
+                return []
+            segments = [source[pos + len(keyword) : end]]
+            pos = end + 1
+            while True:
+                probe = pos
+                while probe < len(source) and source[probe].isspace():
+                    probe += 1
+                cont = re.match(_LUSTRE_IDENT + r"\s*(=|:)", source[probe:])
+                if not cont:
+                    break
+                if cont.group(0).split()[0].rstrip("=:") in (
+                    "type",
+                    "const",
+                    "node",
+                    "function",
+                    "extern",
+                ):
+                    break
+                end = _find_top_semicolon(probe)
+                if end < 0:
+                    return []
+                segments.append(source[probe:end])
+                pos = end + 1
+            for segment in segments:
+                if keyword == "type":
+                    match = re.fullmatch(
+                        r"\s*(" + _LUSTRE_IDENT + r")\s*"
+                        r"(=\s*\S.*)?\s*",
+                        segment,
+                        re.DOTALL,
+                    )
+                else:
+                    match = re.fullmatch(
+                        r"\s*(" + _LUSTRE_IDENT + r")\s*"
+                        r"(:\s*[^=]+?)?\s*=\s*\S.*\s*",
+                        segment,
+                        re.DOTALL,
+                    )
+                if not match or match.group(1) in _LUSTRE_KEYWORDS:
+                    return []
+                if match.group(1) in seen_names:
+                    return []
+                seen_names.add(match.group(1))
+            body = "; ".join(_collapse(s) for s in segments)
+            rendered.append(f"{_LUSTRE_LABELS[keyword]} {keyword} {body};")
+            continue
+        extern = keyword == "extern"
+        if extern:
+            pos += len(keyword)
+            while pos < len(source) and source[pos].isspace():
+                pos += 1
+            head = re.match(r"[a-z]+", source[pos:])
+            keyword = head.group(0) if head else ""
+        if keyword not in ("node", "function"):
+            return []
+        end = _find_top_semicolon(pos)
+        if end < 0:
+            return []
+        name = _header(source[pos + len(keyword) : end])
+        if not name or name in seen_names:
+            return []
+        seen_names.add(name)
+        header_text = _collapse(source[pos:end])
+        pos = end + 1
+        label = ("外部" if extern else "") + _LUSTRE_LABELS[keyword]
+        if extern:
+            rendered.append(f"{label} extern {header_text};")
+            continue
+        # 可选 var 局部声明组，随后 let 方
+        # 程组以 tel 收尾（tel 后可带 ;）。
+        let_at = re.search(r"\blet\b", source[pos:])
+        if not let_at:
+            return []
+        locals_text = source[pos : pos + let_at.start()]
+        if locals_text.strip():
+            var_head = re.match(r"\s*var\b", locals_text)
+            if not var_head:
+                return []
+            decls = locals_text[var_head.end() :].strip()
+            if not decls.endswith(";"):
+                return []
+            if not _decl_names(decls[:-1], allow_empty=False):
+                return []
+        body_start = pos + let_at.end()
+        tel_at = re.search(r"\btel\b", source[body_start:])
+        if not tel_at:
+            return []
+        equations_text = source[body_start : body_start + tel_at.start()]
+        if re.search(
+            r"\b(node|function|extern|type|const|let)\b",
+            locals_text + equations_text,
+        ) or re.search(r"\bvar\b", equations_text):
+            return []
+        equations = _split_top(equations_text, ";")
+        if equations and not equations[-1].strip():
+            equations = equations[:-1]
+        if not equations:
+            return []
+        has_equation = False
+        for equation in equations:
+            stripped = equation.strip()
+            if not stripped:
+                return []
+            if re.match(r"assert\b", stripped):
+                if not stripped[len("assert") :].strip():
+                    return []
+                continue
+            lhs, eq, rhs = stripped.partition("=")
+            if not eq or not rhs.strip() or rhs.lstrip().startswith("="):
+                return []
+            if lhs.rstrip().endswith(("<", ">", "!")):
+                return []
+            lhs = lhs.strip()
+            if lhs.startswith("(") and lhs.endswith(")"):
+                targets = [t.strip() for t in lhs[1:-1].split(",")]
+            else:
+                targets = [lhs]
+            for target in targets:
+                if target == "_":
+                    continue
+                if not re.fullmatch(_LUSTRE_IDENT, target):
+                    return []
+                if target in _LUSTRE_KEYWORDS:
+                    return []
+            has_equation = True
+        if not has_equation:
+            return []
+        has_definition = True
+        unit_end = body_start + tel_at.end()
+        if unit_end < len(source) and source[unit_end] == ";":
+            unit_end += 1
+        unit = _collapse(
+            ("extern " if extern else "")
+            + header_text
+            + "; "
+            + _collapse(locals_text)
+            + (" " if locals_text.strip() else "")
+            + "let "
+            + _collapse(equations_text)
+            + " tel"
+        )
+        rendered.append(f"{label} {unit}")
+        pos = unit_end
+    if not has_definition:
+        return []
+    if len(rendered) > _MAX_LUSTRE_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_LUSTRE_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_lustre(document: Path) -> list[tuple[str, str]]:
+    """展开 Lustre 程序 → [(text, URL)]。
+
+    与 VDM-SL 同缓存口径（ADR-1054）：顶
+    层单元抽成单个纯文本 .txt 进
+    typetype-import-lustre 缓存；坏文件/
+    没有定义回 []，调用方按空包承接。只
+    读本地文件，不调 Lustre 编译器。行/
+    字数封顶同 VDM-SL。
+    """
+    if not document.name.lower().endswith(LUSTRE_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-lustre")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Lustre", _lustre_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -70328,6 +70718,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_vdmsl(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(LUSTRE_SUFFIXES):
+            # ADR-1054：Lustre 程序抽成单个文本进文本
+            # 组（占原文件在队列中的位置）；不存在的无从
+            # 展开、不按后缀照收（同 VDM-SL）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_lustre(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
