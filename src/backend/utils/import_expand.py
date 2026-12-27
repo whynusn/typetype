@@ -2212,6 +2212,16 @@ ATS_SUFFIXES = (".dats",)
 # 没有定义整份拒绝，不调 PVS、不跟
 # 随 IMPORTING。
 PVS_SUFFIXES = (".pvs",)
+# Boogie 程序后缀（ADR-1047）：.bpl 是
+# Boogie 中间验证语言的程序文件
+# （type/const/var/function/axiom/
+# procedure/implementation 顶层声明、
+# requires/ensures/modifies 规格、
+# {:...} 属性）。判定一律
+# name.lower().endswith；未知声明/
+# 没有定义整份拒绝，不调 Boogie、不
+# 验证。
+BPL_SUFFIXES = (".bpl",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3456,6 +3466,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1046：夹内 PVS 理论同顶层口径展开，抽
                 # 出的正文占原文件位置。
                 for member_kind, member_url in _expand_pvs(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(BPL_SUFFIXES):
+                # ADR-1047：夹内 Boogie 程序同顶层口径展开，
+                # 抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_bpl(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -65337,6 +65353,545 @@ def _expand_pvs(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "PVS", _pvs_lines(document))
 
 
+# ---- Boogie 程序展开（ADR-1047） ----
+_MAX_BPL_LINES = 100_000
+_MAX_BPL_TEXT_CHARS = 16_000_000
+_BPL_NAME = r"\$?[^\W\d][\w$.#']*"
+_BPL_KEYWORDS = {
+    "type",
+    "const",
+    "unique",
+    "var",
+    "function",
+    "axiom",
+    "procedure",
+    "implementation",
+    "requires",
+    "ensures",
+    "modifies",
+    "free",
+    "returns",
+    "where",
+    "if",
+    "then",
+    "else",
+    "while",
+    "break",
+    "return",
+    "call",
+    "assert",
+    "assume",
+    "havoc",
+    "goto",
+    "forall",
+    "exists",
+    "lambda",
+    "let",
+    "old",
+    "true",
+    "false",
+    "int",
+    "bool",
+    "real",
+    "bv8",
+    "bv16",
+    "bv32",
+    "bv64",
+}
+_BPL_SPECS = {"requires": "要求", "ensures": "保证", "modifies": "修改"}
+
+
+def _bpl_lines(document: Path) -> list[str]:
+    """一份 Boogie 程序 → 单元行（坏回空）。
+
+    .bpl 是 Boogie 中间验证语言的程序文件：
+    type/const/var/function/axiom/
+    procedure/implementation 顶层声明，
+    procedure 后可跟 requires/ensures/
+    modifies 规格（分号分隔、归过程同段），
+    {:...} 属性，
+    // 与 /* */ 注释，字符串字面量原样保
+    留。各声明逐条折成一行并带中文类别标
+    签，只渲染不调 Boogie、不验证。编码走
+    decode_local_text 单点；文件封顶
+    64MiB，行/字数封顶同 PVS 理论。未知声
+    明、声明形不符、括号不闭合、规格形不符、没有定义、重名整份拒绝。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_BPL_LINES:
+        return []
+    if len(text) > _MAX_BPL_TEXT_CHARS:
+        return []
+
+    # 去 // 与 /* */ 注释，字符串内不认注释。
+    # 未闭合字符串/块注释整份拒绝。
+    cleaned: list[str] = []
+    index = 0
+    in_string = False
+    while index < len(text):
+        char = text[index]
+        if in_string:
+            cleaned.append(char)
+            if char == "\\" and index + 1 < len(text):
+                cleaned.append(text[index + 1])
+                index += 2
+                continue
+            if char == '"':
+                in_string = False
+            elif char == "\n":
+                return []
+            index += 1
+            continue
+        if char == '"':
+            in_string = True
+            cleaned.append(char)
+            index += 1
+        elif text.startswith("//", index):
+            while index < len(text) and text[index] != "\n":
+                cleaned.append(" ")
+                index += 1
+        elif text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            if end < 0:
+                return []
+            for blank in text[index : end + 2]:
+                cleaned.append("\n" if blank == "\n" else " ")
+            index = end + 2
+        else:
+            cleaned.append(char)
+            index += 1
+    if in_string:
+        return []
+    source = "".join(cleaned)
+
+    # 分段：顶层声明关键字切声明（procedure
+    # 的 requires/ensures/modifies 规格以分
+    # 号分隔在体前，归同一段）；function/
+    # procedure/implementation 的体花括号
+    # 闭合切一段（{:...} 属性花括号不算
+    # 体）。括号深度不归零或为负整份拒绝；
+    # 无体声明须以分号收尾（校验段查）。
+    units: list[str] = []
+    current: list[str] = []
+    depth = 0
+    body_depth = 0
+    pos = 0
+    in_str = False
+    decl_keywords = {
+        "type",
+        "const",
+        "var",
+        "function",
+        "axiom",
+        "procedure",
+        "implementation",
+    }
+    while pos < len(source):
+        char = source[pos]
+        if in_str:
+            current.append(char)
+            if char == "\\" and pos + 1 < len(source):
+                current.append(source[pos + 1])
+                pos += 2
+                continue
+            if char == '"':
+                in_str = False
+            pos += 1
+            continue
+        if char == '"':
+            in_str = True
+            current.append(char)
+            pos += 1
+            continue
+        if depth == 0 and body_depth == 0 and (char.isalpha() or char == "_"):
+            word_match = re.match(_BPL_NAME, source[pos:])
+            word = word_match.group(0)
+            if word in decl_keywords and "".join(current).strip():
+                units.append("".join(current))
+                current = []
+            current.append(word)
+            pos += len(word)
+            continue
+        if char in "([{":
+            if char == "{" and depth == 0 and body_depth == 0:
+                head = "".join(current).strip()
+                keyword = re.match(_BPL_NAME, head)
+                is_attr = source[pos + 1 : pos + 2] == ":"
+                if (
+                    keyword
+                    and keyword.group(0) in {"function", "procedure", "implementation"}
+                    and not is_attr
+                ):
+                    body_depth = 1
+                    current.append(char)
+                    pos += 1
+                    continue
+            depth += 1
+            current.append(char)
+            pos += 1
+            continue
+        if char in ")]}":
+            if char == "}" and body_depth and depth == 0:
+                body_depth -= 1
+                current.append(char)
+                pos += 1
+                if body_depth == 0:
+                    units.append("".join(current))
+                    current = []
+                continue
+            depth -= 1
+            if depth < 0:
+                return []
+            current.append(char)
+            pos += 1
+            continue
+        current.append(char)
+        pos += 1
+    if depth or body_depth or in_str:
+        return []
+    if "".join(current).strip():
+        units.append("".join(current))
+    if not units:
+        return []
+
+    def _collapse(unit: str) -> str:
+        out: list[str] = []
+        quoted = False
+        pending_space = False
+        index = 0
+        while index < len(unit):
+            char = unit[index]
+            if quoted:
+                out.append(char)
+                if char == "\\" and index + 1 < len(unit):
+                    out.append(unit[index + 1])
+                    index += 2
+                    continue
+                if char == '"':
+                    quoted = False
+                index += 1
+                continue
+            if char == '"':
+                if pending_space and out:
+                    out.append(" ")
+                pending_space = False
+                quoted = True
+                out.append(char)
+            elif char.isspace():
+                pending_space = True
+            else:
+                if pending_space and out:
+                    out.append(" ")
+                pending_space = False
+                out.append(char)
+            index += 1
+        return "".join(out).strip()
+
+    def _strip_attrs(rest: str) -> str | None:
+        # 剥掉开头的 {:...} 属性组（可多组）。
+        rest = rest.strip()
+        while rest.startswith("{:"):
+            level = 0
+            quoted = False
+            end = -1
+            for at, char in enumerate(rest):
+                if quoted:
+                    if char == '"':
+                        quoted = False
+                elif char == '"':
+                    quoted = True
+                elif char == "{":
+                    level += 1
+                elif char == "}":
+                    level -= 1
+                    if level == 0:
+                        end = at
+                        break
+            if end < 0:
+                return None
+            rest = rest[end + 1 :].strip()
+        return rest
+
+    labels: list[tuple[str, str]] = []
+    names: set[str] = set()
+    procedures: set[str] = set()
+    implementations: set[str] = set()
+    definition_count = 0
+    for raw in units:
+        unit = _collapse(raw)
+        ended_semi = unit.endswith(";")
+        if ended_semi:
+            unit = unit[:-1].rstrip()
+        if not unit:
+            return []
+        word = re.match(_BPL_NAME, unit)
+        if not word:
+            return []
+        keyword = word.group(0)
+        rest = unit[len(keyword) :].strip()
+
+        def _named(name: str) -> bool:
+            if name in names or name in _BPL_KEYWORDS:
+                return False
+            names.add(name)
+            return True
+
+        if keyword == "axiom":
+            if not ended_semi:
+                return []
+            body = _strip_attrs(rest)
+            if body is None or not body:
+                return []
+            definition_count += 1
+            labels.append(("公理", unit))
+            continue
+        if keyword not in {
+            "type",
+            "const",
+            "var",
+            "function",
+            "procedure",
+            "implementation",
+        }:
+            return []
+        rest = _strip_attrs(rest)
+        if rest is None or not rest:
+            return []
+        if keyword == "const" and re.match(r"unique\b", rest):
+            rest = rest[len("unique") :].strip()
+            rest = _strip_attrs(rest)
+            if rest is None or not rest:
+                return []
+        if keyword in {"type", "const", "var"}:
+            if not ended_semi:
+                return []
+            if "{" in rest:
+                return []
+            if keyword == "type":
+                match = re.fullmatch(
+                    r"(" + _BPL_NAME + r")\s*(?:<[^<>]*>)?\s*(?:=\s*(\S.*))?",
+                    rest,
+                )
+                if not match or not _named(match.group(1)):
+                    return []
+                labels.append(("类型", unit))
+                continue
+            # const/var：名表 : 类型（var 可多组
+            # 以逗号分隔的 名表 : 类型）。
+            groups = []
+            level = 0
+            start = 0
+            for at, char in enumerate(rest):
+                if char in "([<":
+                    level += 1
+                elif char in ")]>":
+                    level -= 1
+                elif char == "," and level == 0:
+                    groups.append(rest[start:at].strip())
+                    start = at + 1
+            groups.append(rest[start:].strip())
+            pending: list[str] = []
+            typed = False
+            for group in groups:
+                if ":" in group:
+                    head, _, tail = group.partition(":")
+                    if not tail.strip():
+                        return []
+                    pending.extend(
+                        part.strip() for part in head.split(",") if part.strip()
+                    )
+                    typed = True
+                    for name in pending:
+                        if not re.fullmatch(_BPL_NAME, name) or not _named(name):
+                            return []
+                    pending = []
+                else:
+                    if not re.fullmatch(_BPL_NAME, group):
+                        return []
+                    pending.append(group)
+            if pending or not typed:
+                return []
+            labels.append(("常量" if keyword == "const" else "变量", unit))
+            continue
+        # function/procedure/implementation：
+        # 名 [<类型参数>] (参数) [returns (...)]
+        # [: 返回类型] [规格...] [{ 体 }]。
+        match = re.match(
+            r"(" + _BPL_NAME + r")\s*(?:<[^<>]*>)?\s*\(",
+            rest,
+        )
+        if not match:
+            return []
+        name = match.group(1)
+        if name in _BPL_KEYWORDS:
+            return []
+        # 参数表须闭合，其后非空（返回/规格/体）。
+        level = 0
+        quoted = False
+        close = -1
+        for at in range(match.end() - 1, len(rest)):
+            char = rest[at]
+            if quoted:
+                if char == '"':
+                    quoted = False
+            elif char == '"':
+                quoted = True
+            elif char == "(":
+                level += 1
+            elif char == ")":
+                level -= 1
+                if level == 0:
+                    close = at
+                    break
+        if close < 0:
+            return []
+        tail = rest[close + 1 :].strip()
+        has_body = False
+        # 体是尾部第一个非属性花括号组且以 }
+        # 收尾；规格在体前。
+        scan = tail
+        while True:
+            brace = scan.find("{")
+            if brace < 0:
+                break
+            if scan[brace + 1 : brace + 2] == ":":
+                stripped = _strip_attrs(scan[brace:])
+                if stripped is None:
+                    return []
+                scan = scan[:brace] + stripped
+                continue
+            if not scan.rstrip().endswith("}"):
+                return []
+            has_body = True
+            scan = scan[:brace].strip()
+            break
+        if keyword == "function":
+            if not has_body and not ended_semi:
+                return []
+            if has_body and ended_semi:
+                return []
+            if not scan.startswith(":") or not scan[1:].strip():
+                return []
+            if not _named(name):
+                return []
+            definition_count += 1
+            labels.append(("函数", unit))
+            continue
+        # procedure/implementation 尾部只许
+        # returns (...) 与规格词。
+        if scan:
+            returns = re.match(r"returns\s*\(", scan)
+            if returns:
+                level = 0
+                close = -1
+                for at in range(returns.end() - 1, len(scan)):
+                    if scan[at] == "(":
+                        level += 1
+                    elif scan[at] == ")":
+                        level -= 1
+                        if level == 0:
+                            close = at
+                            break
+                if close < 0:
+                    return []
+                scan = scan[close + 1 :].strip()
+            if scan:
+                segments = []
+                level = 0
+                quoted = False
+                start = 0
+                for at, char in enumerate(scan):
+                    if quoted:
+                        if char == '"':
+                            quoted = False
+                    elif char == '"':
+                        quoted = True
+                    elif char in "([{":
+                        level += 1
+                    elif char in ")]}":
+                        level -= 1
+                    elif char == ";" and level == 0:
+                        segments.append(scan[start:at])
+                        start = at + 1
+                segments.append(scan[start:])
+                for segment in segments:
+                    segment = segment.strip()
+                    if not segment:
+                        continue
+                    spec = re.match(
+                        r"(?:free\s+)?(requires|ensures|modifies)\b\s*(.*)$",
+                        segment,
+                    )
+                    if not spec:
+                        return []
+                    spec_body = _strip_attrs(spec.group(2))
+                    if spec_body is None or not spec_body:
+                        return []
+                    if spec.group(1) == "modifies" and not all(
+                        re.fullmatch(_BPL_NAME, part.strip())
+                        for part in spec_body.split(",")
+                    ):
+                        return []
+        if keyword == "procedure":
+            if not has_body and not ended_semi:
+                return []
+            if has_body and ended_semi:
+                return []
+            if name in procedures or name in names:
+                return []
+            procedures.add(name)
+            names.add(name)
+            definition_count += 1
+            labels.append(("过程", unit))
+            continue
+        # implementation 须有体；同名过程是配
+        # 对，其余重名拒绝。
+        if not has_body or ended_semi:
+            return []
+        if name in implementations:
+            return []
+        if name in names and name not in procedures:
+            return []
+        implementations.add(name)
+        names.add(name)
+        definition_count += 1
+        labels.append(("实现", unit))
+    if definition_count == 0:
+        return []
+    lines = ["Boogie 程序"]
+    for label, unit in labels:
+        lines.append(f"{label} {unit}")
+    if len(lines) > _MAX_BPL_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_BPL_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_bpl(document: Path) -> list[tuple[str, str]]:
+    """展开 Boogie 程序 → [(text, URL)]。
+
+    与 PVS 理论同缓存口径（ADR-1047）：声
+    明抽成单个纯文本 .txt 进 typetype-
+    import-bpl 缓存；坏文件/没有定义回
+    []，调用方按空包承接。只读本地文件，
+    不调 Boogie。行/字数封顶同 PVS 理论。
+    """
+    if not document.name.lower().endswith(BPL_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-bpl")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "BPL", _bpl_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -67148,6 +67703,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_pvs(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(BPL_SUFFIXES):
+            # ADR-1047：Boogie 程序抽成单个文本进文本组（占
+            # 原文件在队列中的位置）；不存在的无从展开、不按后
+            # 缀照收（同 PVS 理论）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_bpl(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
