@@ -1066,6 +1066,7 @@
 | 1047 | [Boogie 程序 .bpl 导入](./1047-bpl-import.md) | 2026-12-27 | accepted |
 | 1048 | [Viper 程序 .vpr 导入](./1048-vpr-import.md) | 2026-12-27 | accepted |
 | 1049 | [Why3 程序 .mlw 导入](./1049-mlw-import.md) | 2026-12-27 | accepted |
+| 1050 | [Maude 规约 .maude 导入](./1050-maude-import.md) | 2026-12-27 | accepted |
 
 ---
 

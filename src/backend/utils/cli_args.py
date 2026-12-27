@@ -212,6 +212,7 @@ from .import_expand import (
     BPL_SUFFIXES,
     VPR_SUFFIXES,
     MLW_SUFFIXES,
+    MAUDE_SUFFIXES,
     MCRL2_SUFFIXES,
     PRISM_SUFFIXES,
     SMV_SUFFIXES,
@@ -533,7 +534,8 @@ def usage_text(version: str) -> str:
         "  PVS 理论 .pvs 抽定义与定理为文本（至多 20 个）、\n"
         "  Boogie 程序 .bpl 抽定义与定理为文本（至多 20 个）、\n"
         "  Viper 程序 .vpr 抽定义与定理为文本（至多 20 个）、\n"
-        "  Why3 程序 .mlw 抽定义与定理为文本（至多 20 个）\n"
+        "  Why3 程序 .mlw 抽定义与定理为文本（至多 20 个）、\n"
+        "  Maude 规约 .maude 抽模块与方程为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -2855,6 +2857,19 @@ def _open_arg_kind(
                 "定义的文档读不出文字）"
             )
         return "mlw", None
+    if lowered.endswith(MAUDE_SUFFIXES):
+        # ADR-1050：Maude 规约与 Why3 程序同口径预扫分类
+        # 单点，无可抽文字/坏文件明说明退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"Maude 规约里没有可导入的文本: {_echo(arg)}"
+                "（抽模块与方程，损坏或没有"
+                "定义的文档读不出文字）"
+            )
+        return "maude", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -3172,6 +3187,7 @@ def evaluate_cli_args(
                 "bpl",
                 "vpr",
                 "mlw",
+                "maude",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -3507,6 +3523,8 @@ def evaluate_cli_args(
                 if kind == "vpr"
                 else "Why3 程序"
                 if kind == "mlw"
+                else "Maude 规约"
+                if kind == "maude"
                 else _KIND_LABELS[kind]
             )
             return _error(

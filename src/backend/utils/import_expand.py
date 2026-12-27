@@ -2240,6 +2240,15 @@ VPR_SUFFIXES = (".vpr",)
 # 没有定义整份拒绝，不调 Why3、不
 # 验证。
 MLW_SUFFIXES = (".mlw",)
+# Maude 规约后缀（ADR-1050）：.maude
+# 是 Maude 重写逻辑规约文件
+# （fmod/mod/omod/th 顶层块、
+# sort/op/eq/rl 等块内声明，每条以
+# 句点收尾）。判定一律
+# name.lower().endswith；未知顶层/
+# 没有定义整份拒绝，不调 Maude、不
+# 验证。
+MAUDE_SUFFIXES = (".maude",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3502,6 +3511,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1049：夹内 Why3 程序同顶层口径展开，
                 # 抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_mlw(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(MAUDE_SUFFIXES):
+                # ADR-1050：夹内 Maude 规约同顶层口径展开，
+                # 抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_maude(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -66846,6 +66861,474 @@ def _expand_mlw(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "MLW", _mlw_lines(document))
 
 
+# ---- Maude 规约展开（ADR-1050） ----
+_MAX_MAUDE_LINES = 100_000
+_MAX_MAUDE_TEXT_CHARS = 16_000_000
+_MAUDE_NAME = r"[A-Za-z0-9][\w-]*"
+_MAUDE_SORT = r"[A-Za-z][\w-]*\??(?:\{[^{}]*\})?"
+_MAUDE_BLOCKS = {
+    "fmod": "endfm",
+    "mod": "endm",
+    "omod": "endom",
+    "th": "endth",
+    "fth": "endfth",
+    "oth": "endoth",
+}
+_MAUDE_BLOCK_LABELS = {
+    "fmod": "功能模块",
+    "mod": "模块",
+    "omod": "对象模块",
+    "th": "理论",
+    "fth": "功能理论",
+    "oth": "对象理论",
+}
+_MAUDE_LABELS = {
+    "protecting": "保护导入",
+    "extending": "扩展导入",
+    "including": "包含导入",
+    "sort": "类",
+    "sorts": "类",
+    "subsort": "子类",
+    "subsorts": "子类",
+    "op": "运算",
+    "ops": "运算",
+    "var": "变量",
+    "vars": "变量",
+    "eq": "方程",
+    "ceq": "条件方程",
+    "rl": "规则",
+    "crl": "条件规则",
+    "mb": "成员",
+    "cmb": "条件成员",
+    "class": "对象类",
+    "subclass": "对象子类",
+    "msg": "消息",
+    "msgs": "消息",
+}
+_MAUDE_DEFS = {
+    "sort",
+    "sorts",
+    "subsort",
+    "subsorts",
+    "op",
+    "ops",
+    "eq",
+    "ceq",
+    "rl",
+    "crl",
+    "mb",
+    "cmb",
+    "class",
+    "subclass",
+    "msg",
+    "msgs",
+}
+_MAUDE_KEYWORDS = (
+    set(_MAUDE_LABELS)
+    | set(_MAUDE_BLOCKS)
+    | {
+        "endfm",
+        "endm",
+        "endom",
+        "endth",
+        "endfth",
+        "endoth",
+        "is",
+        "if",
+        "then",
+        "else",
+        "fi",
+        "and",
+        "or",
+        "not",
+        "true",
+        "false",
+        "load",
+        "in",
+        "set",
+        "show",
+        "red",
+        "reduce",
+        "rew",
+        "rewrite",
+        "search",
+        "eof",
+        "quit",
+    }
+)
+
+
+def _maude_lines(document: Path) -> list[str]:
+    """一份 Maude 规约 → 单元行（坏回空）。
+
+    .maude 是 Maude 重写逻辑规约文件：
+    fmod/mod/omod/th/fth/oth 顶层块以
+    endfm/endm/endom/endth/endfth/
+    endoth 收尾（块头可带 {参数表}），块
+    内 protecting/extending/including/
+    sort(s)/subsort(s)/op(s)/var(s)/
+    eq/ceq/rl/crl/mb/cmb/class/
+    subclass/msg(s) 声明，每条以空格加
+    句点收尾，*** 行注释与 ***( )
+    块注释（括号配平），字符串字面量原样
+    保留。块头与各声明逐条折成一行并带中
+    文类别标签，只渲染不调 Maude、不验
+    证。编码走 decode_local_text 单点；
+    文件封顶 64MiB，行/字数封顶同 Why3
+    程序。未知顶层内容、未知声明关键字、
+    声明未以句点收尾或形不符、块未闭合或
+    错配、没有定义、模块重名整份拒绝。块
+    内声明按句点收尾切分（深缩进续行折一
+    行，文字不丢）。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_MAUDE_LINES:
+        return []
+    if len(text) > _MAX_MAUDE_TEXT_CHARS:
+        return []
+
+    # 去 *** 行注释与 ***( ) 块注释（括
+    # 号配平），字符串内不认注释。未闭合
+    # 字符串/块注释整份拒绝。
+    cleaned: list[str] = []
+    index = 0
+    in_string = False
+    comment_depth = 0
+    while index < len(text):
+        char = text[index]
+        if comment_depth:
+            if char == "(":
+                comment_depth += 1
+                cleaned.append(" ")
+            elif char == ")":
+                comment_depth -= 1
+                cleaned.append(" ")
+            else:
+                cleaned.append("\n" if char == "\n" else " ")
+            index += 1
+            continue
+        if in_string:
+            cleaned.append(char)
+            if char == "\\" and index + 1 < len(text):
+                cleaned.append(text[index + 1])
+                index += 2
+                continue
+            if char == '"':
+                in_string = False
+            elif char == "\n":
+                return []
+            index += 1
+            continue
+        if char == '"':
+            in_string = True
+            cleaned.append(char)
+            index += 1
+        elif text.startswith("***(", index):
+            comment_depth = 1
+            cleaned.extend("    ")
+            index += 4
+        elif text.startswith("***", index):
+            while index < len(text) and text[index] != "\n":
+                cleaned.append(" ")
+                index += 1
+        else:
+            cleaned.append(char)
+            index += 1
+    if in_string or comment_depth:
+        return []
+    source = "".join(cleaned)
+
+    def _mask_strings(chunk: str) -> str:
+        out: list[str] = []
+        quoted = False
+        at = 0
+        while at < len(chunk):
+            char = chunk[at]
+            if quoted:
+                out.append("\n" if char == "\n" else " ")
+                if char == "\\" and at + 1 < len(chunk):
+                    out.append(" ")
+                    at += 2
+                    continue
+                if char == '"':
+                    quoted = False
+                at += 1
+                continue
+            if char == '"':
+                quoted = True
+                out.append(" ")
+            else:
+                out.append(char)
+            at += 1
+        return "".join(out)
+
+    masked = _mask_strings(source)
+    # 括号配平：深度为负或不归零拒绝（字符
+    # 串内不计）。
+    bracket_depth = 0
+    for char in masked:
+        if char in "([{":
+            bracket_depth += 1
+        elif char in ")]}":
+            bracket_depth -= 1
+            if bracket_depth < 0:
+                return []
+    if bracket_depth:
+        return []
+
+    def _collapse(unit: str) -> str:
+        out: list[str] = []
+        quoted = False
+        pending_space = False
+        at = 0
+        while at < len(unit):
+            char = unit[at]
+            if quoted:
+                out.append(char)
+                if char == "\\" and at + 1 < len(unit):
+                    out.append(unit[at + 1])
+                    at += 2
+                    continue
+                if char == '"':
+                    quoted = False
+                at += 1
+                continue
+            if char == '"':
+                if pending_space and out:
+                    out.append(" ")
+                pending_space = False
+                quoted = True
+                out.append(char)
+            elif char.isspace():
+                pending_space = True
+            else:
+                if pending_space and out:
+                    out.append(" ")
+                pending_space = False
+                out.append(char)
+            at += 1
+        return "".join(out).strip()
+
+    # 顶层切块：块头一行（可带 {参数表}），
+    # 块内行收集到配对的 end 行；错配的 end
+    # 行与块外非空行整份拒绝。
+    blocks: list[tuple[str, str, str, list[str]]] = []
+    lines_raw = source.splitlines()
+    at = 0
+    while at < len(lines_raw):
+        line = lines_raw[at]
+        if not line.strip():
+            at += 1
+            continue
+        header = re.fullmatch(
+            r"(fmod|mod|omod|th|fth|oth)\s+(" + _MAUDE_NAME + r")(\s*\{[^{}]*\})?\s+is",
+            line.strip(),
+        )
+        if not header or header.group(2) in _MAUDE_KEYWORDS:
+            return []
+        kind, name = header.group(1), header.group(2)
+        params = (header.group(3) or "").strip()
+        inner: list[str] = []
+        at += 1
+        closed = False
+        while at < len(lines_raw):
+            current = lines_raw[at]
+            stripped = current.strip()
+            if stripped in _MAUDE_BLOCKS.values():
+                if stripped != _MAUDE_BLOCKS[kind]:
+                    return []
+                closed = True
+                at += 1
+                break
+            inner.append(current)
+            at += 1
+        if not closed:
+            return []
+        blocks.append((kind, name, params, inner))
+    if not blocks:
+        return []
+    if len({name for _, name, _, _ in blocks}) != len(blocks):
+        return []
+
+    rendered: list[str] = ["Maude 规约"]
+    definition_count = 0
+    for kind, name, params, inner in blocks:
+        # 块内声明切分：以括号外「空格+句点」
+        # 为收尾逐条切（同行多条也切开），续
+        # 行（含深缩进）折进当前声明；收尾前
+        # 块就结束（声明缺句点）整份拒绝。
+        units: list[str] = []
+        current_parts: list[str] = []
+        depth = 0
+        for line in inner:
+            masked_line = _mask_strings(line)
+            start = 0
+            pos = 0
+            while pos < len(line):
+                char = masked_line[pos]
+                if char in "([{":
+                    depth += 1
+                elif char in ")]}":
+                    depth -= 1
+                elif (
+                    char == "."
+                    and depth == 0
+                    and pos > 0
+                    and masked_line[pos - 1] in " \t"
+                    and (pos + 1 == len(line) or masked_line[pos + 1] in " \t")
+                ):
+                    current_parts.append(line[start : pos + 1])
+                    units.append("\n".join(current_parts))
+                    current_parts = []
+                    start = pos + 1
+                pos += 1
+            if line[start:].strip() or current_parts:
+                current_parts.append(line[start:])
+        if any(part.strip() for part in current_parts):
+            return []
+        if not units:
+            return []
+        rendered.append(f"{_MAUDE_BLOCK_LABELS[kind]} {kind} {name}{params} is")
+        seen_sorts: set[str] = set()
+        seen_vars: set[str] = set()
+        for raw_unit in units:
+            unit = _collapse(raw_unit)
+            head = re.match(r"[A-Za-z]+", unit)
+            if not head:
+                return []
+            keyword = head.group(0)
+            if keyword not in _MAUDE_LABELS:
+                return []
+            rest = unit[len(keyword) :].strip()
+            if not rest.endswith(" ."):
+                return []
+            body = rest[:-2].strip()
+            if not body:
+                return []
+            masked_body = _mask_strings(body)
+            if keyword in {"protecting", "extending", "including"}:
+                target = re.match(_MAUDE_NAME, body)
+                if not target or target.group(0) in _MAUDE_KEYWORDS:
+                    return []
+                tail = re.sub(r"\([^()]*\)", " ", body[target.end() :])
+                for token in tail.split():
+                    if token in {"+", "*"}:
+                        continue
+                    if not re.fullmatch(
+                        _MAUDE_NAME + r"(?:\{[^{}]*\})?", token
+                    ) and not re.fullmatch(r"\{[^{}]*\}", token):
+                        return []
+            elif keyword in {"sort", "sorts"}:
+                names = body.split()
+                if keyword == "sort" and len(names) != 1:
+                    return []
+                for sort_name in names:
+                    if not re.fullmatch(_MAUDE_SORT, sort_name):
+                        return []
+                    if sort_name in _MAUDE_KEYWORDS or sort_name in seen_sorts:
+                        return []
+                    seen_sorts.add(sort_name)
+            elif keyword in {"subsort", "subsorts", "subclass"}:
+                sides = masked_body.split("<")
+                if len(sides) != 2:
+                    return []
+                for side in sides:
+                    names = side.split()
+                    if not names or any(
+                        not re.fullmatch(_MAUDE_SORT, item) for item in names
+                    ):
+                        return []
+            elif keyword in {"op", "ops", "msg", "msgs"}:
+                if ":" not in masked_body or "->" not in masked_body:
+                    return []
+                names_part, _, signature = masked_body.partition(":")
+                if not names_part.split():
+                    return []
+                if any(
+                    token in _MAUDE_LABELS or token in _MAUDE_BLOCKS
+                    for token in names_part.split()
+                ):
+                    return []
+                if not signature.split("->", 1)[1].strip():
+                    return []
+            elif keyword in {"var", "vars"}:
+                if ":" not in masked_body:
+                    return []
+                names_part, _, sort_part = masked_body.partition(":")
+                names = names_part.split()
+                if keyword == "var" and len(names) != 1:
+                    return []
+                if not names or not re.fullmatch(_MAUDE_SORT, sort_part.strip()):
+                    return []
+                for var_name in names:
+                    if not re.fullmatch(r"[A-Za-z_][\w']*", var_name):
+                        return []
+                    if var_name in _MAUDE_KEYWORDS or var_name in seen_vars:
+                        return []
+                    seen_vars.add(var_name)
+            elif keyword == "class":
+                class_name = re.match(_MAUDE_SORT, body)
+                if not class_name or class_name.group(0) in _MAUDE_KEYWORDS:
+                    return []
+                tail = body[class_name.end() :].strip()
+                if tail and not tail.startswith("|"):
+                    return []
+            elif keyword == "eq":
+                if not re.search(r"(?<![=<>!])=(?!=)", masked_body):
+                    return []
+            elif keyword == "ceq":
+                if not re.search(r"(?<![=<>!])=(?!=)", masked_body):
+                    return []
+                if not re.search(r"\bif\b", masked_body):
+                    return []
+            elif keyword == "rl":
+                if "=>" not in masked_body:
+                    return []
+            elif keyword == "crl":
+                if "=>" not in masked_body or not re.search(r"\bif\b", masked_body):
+                    return []
+            elif keyword == "mb":
+                if ":" not in masked_body:
+                    return []
+            elif keyword == "cmb":
+                if ":" not in masked_body or not re.search(r"\bif\b", masked_body):
+                    return []
+            if keyword in _MAUDE_DEFS:
+                definition_count += 1
+            rendered.append(f"{_MAUDE_LABELS[keyword]} {unit}")
+    if definition_count == 0:
+        return []
+    if len(rendered) > _MAX_MAUDE_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_MAUDE_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_maude(document: Path) -> list[tuple[str, str]]:
+    """展开 Maude 规约 → [(text, URL)]。
+
+    与 Why3 程序同缓存口径（ADR-1050）：
+    声明抽成单个纯文本 .txt 进 typetype-
+    import-maude 缓存；坏文件/没有定义回
+    []，调用方按空包承接。只读本地文件，
+    不调 Maude。行/字数封顶同 Why3 程序。
+    """
+    if not document.name.lower().endswith(MAUDE_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-maude")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "MAUDE", _maude_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -68684,6 +69167,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_mlw(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(MAUDE_SUFFIXES):
+            # ADR-1050：Maude 规约抽成单个文本进文本组（占
+            # 原文件在队列中的位置）；不存在的无从展开、不按后
+            # 缀照收（同 Why3 程序）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_maude(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
