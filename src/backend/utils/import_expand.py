@@ -2321,6 +2321,12 @@ PV_SUFFIXES = (".pv",)
 # name.lower().endswith；未知顶层
 # 命令整份拒绝，不调 EasyCrypt、不证明。
 EC_SUFFIXES = (".ec",)
+# Scyther 后缀（ADR-1061）：.spdl 是
+# 密码协议描述形（protocol/role 块）。
+# 判定一律 name.lower().endswith；
+# 未知顶层/角色语句头整份拒绝，
+# 不调 Scyther、不验证。
+SPDL_SUFFIXES = (".spdl",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3649,6 +3655,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1060：夹内 EasyCrypt 同顶层口径
                 # 展开，抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_ec(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(SPDL_SUFFIXES):
+                # ADR-1061：夹内 Scyther 同顶层口径
+                # 展开，抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_spdl(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -70802,6 +70814,367 @@ def _expand_ec(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "EasyCrypt", _ec_lines(document))
 
 
+# ---- Scyther 展开（ADR-1061） ----
+_MAX_SPDL_LINES = 100_000
+_MAX_SPDL_TEXT_CHARS = 16_000_000
+_SPDL_IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
+_SPDL_LABELS = {
+    "protocol": "协议",
+    "role": "角色",
+    "fresh": "新鲜值",
+    "var": "变量",
+    "send": "发送",
+    "recv": "接收",
+    "claim": "断言",
+    "usertype": "用户类型",
+    "hashfunction": "哈希函数",
+    "secret": "秘密",
+    "const": "常量",
+    "intruderknowledge": "攻击者知识",
+    "inverseKeys": "逆密钥",
+}
+_SPDL_TOP_HEADS = {
+    "usertype",
+    "hashfunction",
+    "secret",
+    "const",
+    "intruderknowledge",
+    "inverseKeys",
+}
+
+
+def _spdl_lines(document: Path) -> list[str]:
+    """一份 Scyther 协议 → 顶层单元行
+
+    .spdl 是 Scyther 密码协议描述：
+    protocol 名(参数) { role 名 {
+    fresh/var/send_N/recv_N/claim 语句; } }
+    加 usertype/hashfunction/secret/
+    const/intruderknowledge/inverseKeys
+    顶层声明（';' 结尾）。// 与 /* */
+    注释去掉，字符串原样保留。逐协议/
+    角色/语句带中文类别标签渲染，只渲
+    染不调 Scyther、不验证。编码走
+    decode_local_text 单点；文件封顶
+    64MiB，行/字数封顶同 EasyCrypt。
+    未知顶层/角色语句头、协议/角色/声
+    明名重名、没有协议或没有发送/接
+    收/断言整份拒绝；不读外部文件。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_SPDL_LINES:
+        return []
+    if len(text) > _MAX_SPDL_TEXT_CHARS:
+        return []
+
+    # 去 // 与 /* */ 注释，字符串内不动；
+    # 未闭合注释/字符串整份拒绝。
+    cleaned: list[str] = []
+    index = 0
+    in_string = False
+    while index < len(text):
+        char = text[index]
+        if in_string:
+            cleaned.append(char)
+            if char == "\\" and index + 1 < len(text):
+                cleaned.append(text[index + 1])
+                index += 2
+                continue
+            if char == '"':
+                in_string = False
+            index += 1
+            continue
+        if char == '"':
+            in_string = True
+            cleaned.append(char)
+            index += 1
+        elif text.startswith("//", index):
+            while index < len(text) and text[index] != "\n":
+                cleaned.append(" ")
+                index += 1
+        elif text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            if end < 0:
+                return []
+            cleaned.extend("\n" if c == "\n" else " " for c in text[index : end + 2])
+            index = end + 2
+        else:
+            cleaned.append(char)
+            index += 1
+    if in_string:
+        return []
+    source = "".join(cleaned)
+
+    # 掩码字符串内容（等长），供括号配平
+    # 与单元切分；原文按下标取段。
+    masked_chars = list(source)
+    index = 0
+    while index < len(source):
+        if source[index] != '"':
+            index += 1
+            continue
+        index += 1
+        while index < len(source) and source[index] != '"':
+            if source[index] == "\\":
+                masked_chars[index] = " "
+                index += 1
+                if index < len(source):
+                    masked_chars[index] = "\n" if source[index] == "\n" else " "
+                    index += 1
+                continue
+            if source[index] != "\n":
+                masked_chars[index] = " "
+            index += 1
+        index += 1
+    masked = "".join(masked_chars)
+
+    # 括号须同类配平，错位整份拒绝。
+    pairs = {")": "(", "]": "[", "}": "{"}
+    stack: list[str] = []
+    for char in masked:
+        if char in "([{":
+            stack.append(char)
+        elif char in pairs:
+            if not stack or stack[-1] != pairs[char]:
+                return []
+            stack.pop()
+    if stack:
+        return []
+
+    def _collapse(unit: str) -> str:
+        return " ".join(unit.split())
+
+    def _matching(open_at: int, limit: int) -> int:
+        depth = 0
+        for at in range(open_at, limit):
+            if masked[at] == "{":
+                depth += 1
+            elif masked[at] == "}":
+                depth -= 1
+                if depth == 0:
+                    return at
+        return -1
+
+    def _statement(seg: str, masked_seg: str) -> str | None:
+        match = re.match(r"([A-Za-z]+(?:_\d+)?)\b", masked_seg)
+        if not match:
+            return None
+        head = match.group(1)
+        base = head.split("_")[0]
+        rest = seg[match.end() :].strip()
+        masked_rest = masked_seg[match.end() :].strip()
+        if base in ("fresh", "var"):
+            if head != base or not re.fullmatch(
+                _SPDL_IDENT + r"(?:\s*,\s*" + _SPDL_IDENT + r")*"
+                r"\s*:\s*" + _SPDL_IDENT,
+                rest,
+            ):
+                return None
+        elif base in ("send", "recv", "claim"):
+            if base == "claim" and head != "claim":
+                return None
+            if not (
+                masked_rest.startswith("(")
+                and masked_rest.endswith(")")
+                and masked_rest[1:-1].strip()
+            ):
+                return None
+            if base == "claim" and not re.match(
+                r"\(\s*" + _SPDL_IDENT + r"\s*,\s*" + _SPDL_IDENT + r"\b",
+                masked_rest,
+            ):
+                return None
+        else:
+            return None
+        return f"{_SPDL_LABELS[base]} {_collapse(seg)};"
+
+    rendered: list[str] = [f"Scyther 协议 {document.stem}"]
+    seen_names: set[str] = set()
+    protocols = 0
+    actions = 0
+    pos = 0
+    limit = len(masked)
+    while True:
+        while pos < limit and masked[pos].isspace():
+            pos += 1
+        if pos >= limit:
+            break
+        head_match = re.match(_SPDL_IDENT, masked[pos:])
+        if not head_match:
+            return []
+        head = head_match.group(0)
+        if head == "protocol":
+            brace = masked.find("{", pos)
+            semi = masked.find(";", pos)
+            if brace < 0 or (0 <= semi < brace):
+                return []
+            header = source[pos:brace].strip()
+            header_match = re.fullmatch(
+                r"protocol\s+(" + _SPDL_IDENT + r")"
+                r"(?:\s*\(\s*"
+                + _SPDL_IDENT
+                + r"(?:\s*,\s*"
+                + _SPDL_IDENT
+                + r")*\s*\))?",
+                header,
+            )
+            if not header_match:
+                return []
+            name = header_match.group(1)
+            if name in seen_names:
+                return []
+            seen_names.add(name)
+            close = _matching(brace, limit)
+            if close < 0:
+                return []
+            protocols += 1
+            rendered.append(f"协议 {_collapse(header)} {{")
+            roles: set[str] = set()
+            inner = brace + 1
+            while True:
+                while inner < close and masked[inner].isspace():
+                    inner += 1
+                if inner >= close:
+                    break
+                role_match = re.match(
+                    r"role\s+(" + _SPDL_IDENT + r")\s*\{",
+                    masked[inner:close],
+                )
+                if not role_match:
+                    return []
+                role_name = role_match.group(1)
+                if role_name in roles:
+                    return []
+                roles.add(role_name)
+                role_brace = inner + role_match.end() - 1
+                role_close = _matching(role_brace, close)
+                if role_close < 0:
+                    return []
+                rendered.append(f"角色 role {role_name} {{")
+                body_start = role_brace + 1
+                depth = 0
+                start = body_start
+                statements = 0
+                for at in range(body_start, role_close):
+                    char = masked[at]
+                    if char in "([{":
+                        depth += 1
+                    elif char in ")]}":
+                        depth -= 1
+                    elif char == ";" and depth == 0:
+                        seg = source[start:at].strip()
+                        masked_seg = masked[start:at].strip()
+                        if not masked_seg:
+                            return []
+                        line = _statement(seg, masked_seg)
+                        if line is None:
+                            return []
+                        if line.split(" ", 1)[0] in (
+                            "发送",
+                            "接收",
+                            "断言",
+                        ):
+                            actions += 1
+                        rendered.append(line)
+                        statements += 1
+                        start = at + 1
+                if masked[start:role_close].strip() or not statements:
+                    return []
+                rendered.append("}")
+                inner = role_close + 1
+            if not roles:
+                return []
+            rendered.append("}")
+            pos = close + 1
+            continue
+        if head not in _SPDL_TOP_HEADS:
+            return []
+        # 顶层声明以深度 0 的 ';' 结尾；
+        # intruderknowledge 的 {..} 在内。
+        depth = 0
+        end = -1
+        for at in range(pos, limit):
+            char = masked[at]
+            if char in "([{":
+                depth += 1
+            elif char in ")]}":
+                depth -= 1
+                if depth < 0:
+                    return []
+            elif char == ";" and depth == 0:
+                end = at
+                break
+        if end < 0:
+            return []
+        seg = source[pos:end].strip()
+        masked_seg = masked[pos:end].strip()
+        rest = seg[len(head) :].strip()
+        masked_rest = masked_seg[len(head) :].strip()
+        if not masked_rest:
+            return []
+        declared: list[str] = []
+        if head in ("usertype", "hashfunction", "const"):
+            if not re.fullmatch(
+                _SPDL_IDENT + r"(?:\s*,\s*" + _SPDL_IDENT + r")*",
+                rest,
+            ):
+                return []
+            declared = re.findall(_SPDL_IDENT, rest)
+        elif head == "secret":
+            match = re.match(_SPDL_IDENT, rest)
+            if not match:
+                return []
+            tail = masked_rest[match.end() :].strip()
+            if tail and not (tail.startswith("(") and tail.endswith(")")):
+                return []
+            declared = [match.group(0)]
+        elif head == "inverseKeys":
+            if not re.fullmatch(
+                r"\(?\s*" + _SPDL_IDENT + r"\s*,\s*" + _SPDL_IDENT + r"\s*\)?",
+                rest,
+            ):
+                return []
+        # intruderknowledge：正文非空即可。
+        for name in declared:
+            if name in seen_names:
+                return []
+            seen_names.add(name)
+        rendered.append(f"{_SPDL_LABELS[head]} {_collapse(seg)};")
+        pos = end + 1
+    if not protocols or not actions:
+        return []
+    if len(rendered) > _MAX_SPDL_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_SPDL_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_spdl(document: Path) -> list[tuple[str, str]]:
+    """展开 Scyther 协议 → [(text, URL)]。
+
+    与 EasyCrypt 同缓存口径（ADR-1061）：
+    协议/角色/语句抽成单个纯文本 .txt 进
+    typetype-import-spdl 缓存；坏文件/没
+    有协议回 []，调用方按空包承接。只读
+    本地文件，不调 Scyther。行/字数封顶
+    同 EasyCrypt。
+    """
+    if not document.name.lower().endswith(SPDL_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-spdl")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Scyther", _spdl_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -72739,6 +73112,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_ec(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(SPDL_SUFFIXES):
+            # ADR-1061：Scyther 抽成单个文本进文本
+            # 组（占原文件在队列中的位置）；不存在的无从
+            # 展开、不按后缀照收（同 EasyCrypt）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_spdl(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
