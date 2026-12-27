@@ -2258,6 +2258,14 @@ MAUDE_SUFFIXES = (".maude",)
 # 没有定义整份拒绝，不调 K 工具、不
 # 验证。
 K_SUFFIXES = (".k",)
+# B 机器后缀（ADR-1052）：.mch 是 B
+# 方法机器文件（MACHINE 头、规范顺
+# 序子句、END 收尾，OPERATIONS 逐
+# 操作切分）。判定一律
+# name.lower().endswith；未知子句/
+# 没有定义整份拒绝，不调 B 工具、不
+# 验证。
+B_MACHINE_SUFFIXES = (".mch",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3532,6 +3540,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1051：夹内 K 规约同顶层口径展开，
                 # 抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_k(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(B_MACHINE_SUFFIXES):
+                # ADR-1052：夹内 B 机器同顶层口径展开，
+                # 抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_b_machine(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -67727,6 +67741,389 @@ def _expand_k(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "K", _k_lines(document))
 
 
+# ---- B 机器展开（ADR-1052） ----
+_MAX_B_MACHINE_LINES = 100_000
+_MAX_B_MACHINE_TEXT_CHARS = 16_000_000
+_B_MACHINE_IDENT = r"[A-Za-z][A-Za-z0-9_$]*"
+_B_MACHINE_LABELS = {
+    "CONSTRAINTS": "约束",
+    "SEES": "可见",
+    "INCLUDES": "包含",
+    "PROMOTES": "提升",
+    "EXTENDS": "扩展",
+    "USES": "使用",
+    "SETS": "集合",
+    "ABSTRACT_CONSTANTS": "抽象常量",
+    "CONCRETE_CONSTANTS": "具体常量",
+    "CONSTANTS": "常量",
+    "PROPERTIES": "性质",
+    "ABSTRACT_VARIABLES": "抽象变量",
+    "CONCRETE_VARIABLES": "具体变量",
+    "VARIABLES": "变量",
+    "INVARIANT": "不变式",
+    "ASSERTIONS": "断言",
+    "DEFINITIONS": "定义",
+    "INITIALISATION": "初始化",
+    "OPERATIONS": "操作",
+}
+# 子句规范顺序（DEFINITIONS 位置不
+# 定，不进顺序校验）。
+_B_MACHINE_ORDER = [
+    "CONSTRAINTS",
+    "SEES",
+    "INCLUDES",
+    "PROMOTES",
+    "EXTENDS",
+    "USES",
+    "SETS",
+    "ABSTRACT_CONSTANTS",
+    "CONCRETE_CONSTANTS",
+    "CONSTANTS",
+    "PROPERTIES",
+    "ABSTRACT_VARIABLES",
+    "CONCRETE_VARIABLES",
+    "VARIABLES",
+    "INVARIANT",
+    "ASSERTIONS",
+    "INITIALISATION",
+    "OPERATIONS",
+]
+_B_MACHINE_DEFS = {
+    "SETS",
+    "ABSTRACT_CONSTANTS",
+    "CONCRETE_CONSTANTS",
+    "CONSTANTS",
+    "PROPERTIES",
+    "ABSTRACT_VARIABLES",
+    "CONCRETE_VARIABLES",
+    "VARIABLES",
+    "INVARIANT",
+    "ASSERTIONS",
+    "DEFINITIONS",
+    "OPERATIONS",
+}
+_B_MACHINE_NAME_LISTS = {
+    "SEES",
+    "INCLUDES",
+    "PROMOTES",
+    "EXTENDS",
+    "USES",
+}
+_B_MACHINE_IDENT_LISTS = {
+    "ABSTRACT_CONSTANTS",
+    "CONCRETE_CONSTANTS",
+    "CONSTANTS",
+    "ABSTRACT_VARIABLES",
+    "CONCRETE_VARIABLES",
+    "VARIABLES",
+}
+
+
+def _b_machine_lines(document: Path) -> list[str]:
+    """一份 B 机器 → 单元行（坏回空）。
+
+    .mch 是 B 方法的机器文件：MACHINE
+    Name（可带参数）头、按规范顺序排列
+    的子句（CONSTRAINTS/SEES/INCLUDES/
+    PROMOTES/EXTENDS/USES/SETS/常量/
+    PROPERTIES/变量/INVARIANT/
+    ASSERTIONS/DEFINITIONS/
+    INITIALISATION/OPERATIONS）、END
+    收尾。/* */ 块注释可嵌套，字符串字
+    面量原样保留；括号 ()/[]/{} 配平。
+    子句逐条带中文类别标签渲染，
+    OPERATIONS 逐操作切分，只渲染不调
+    B 工具、不验证。编码走
+    decode_local_text 单点；文件封顶
+    64MiB，行/字数封顶同 K 规约。未知子
+    句、子句重复或乱序、子句体为空、没
+    有定义（仅引用子句）、机器头/END
+    形不符整份拒绝；REFINEMENT/
+    IMPLEMENTATION 不是 .mch，不认。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_B_MACHINE_LINES:
+        return []
+    if len(text) > _MAX_B_MACHINE_TEXT_CHARS:
+        return []
+
+    # 去 /* */ 块注释（可嵌套），字符串
+    # 内不认注释。未闭合字符串/块注释整
+    # 份拒绝。
+    cleaned: list[str] = []
+    index = 0
+    in_string = False
+    block_depth = 0
+    while index < len(text):
+        char = text[index]
+        if block_depth:
+            if text.startswith("/*", index):
+                cleaned.extend("  ")
+                index += 2
+                block_depth += 1
+            elif text.startswith("*/", index):
+                cleaned.extend("  ")
+                index += 2
+                block_depth -= 1
+            else:
+                cleaned.append("\n" if char == "\n" else " ")
+                index += 1
+            continue
+        if in_string:
+            cleaned.append(char)
+            if char == "\\" and index + 1 < len(text):
+                cleaned.append(text[index + 1])
+                index += 2
+                continue
+            if char == '"':
+                in_string = False
+            elif char == "\n":
+                return []
+            index += 1
+            continue
+        if char == '"':
+            in_string = True
+            cleaned.append(char)
+            index += 1
+        elif text.startswith("/*", index):
+            block_depth = 1
+            cleaned.extend("  ")
+            index += 2
+        else:
+            cleaned.append(char)
+            index += 1
+    if in_string or block_depth:
+        return []
+    source = "".join(cleaned)
+
+    def _mask_strings(chunk: str) -> str:
+        out: list[str] = []
+        quoted = False
+        at = 0
+        while at < len(chunk):
+            char = chunk[at]
+            if quoted:
+                out.append("\n" if char == "\n" else " ")
+                if char == "\\" and at + 1 < len(chunk):
+                    out.append(" ")
+                    at += 2
+                    continue
+                if char == '"':
+                    quoted = False
+                at += 1
+                continue
+            if char == '"':
+                quoted = True
+                out.append(" ")
+            else:
+                out.append(char)
+            at += 1
+        return "".join(out)
+
+    masked = _mask_strings(source)
+    bracket_depth = 0
+    for char in masked:
+        if char in "([{":
+            bracket_depth += 1
+        elif char in ")]}":
+            bracket_depth -= 1
+            if bracket_depth < 0:
+                return []
+    if bracket_depth:
+        return []
+
+    def _collapse(unit: str) -> str:
+        out: list[str] = []
+        quoted = False
+        pending_space = False
+        at = 0
+        while at < len(unit):
+            char = unit[at]
+            if quoted:
+                out.append(char)
+                if char == "\\" and at + 1 < len(unit):
+                    out.append(unit[at + 1])
+                    at += 2
+                    continue
+                if char == '"':
+                    quoted = False
+                at += 1
+                continue
+            if char == '"':
+                if pending_space and out:
+                    out.append(" ")
+                pending_space = False
+                quoted = True
+                out.append(char)
+            elif char.isspace():
+                pending_space = True
+            else:
+                if pending_space and out:
+                    out.append(" ")
+                pending_space = False
+                out.append(char)
+            at += 1
+        return "".join(out).strip()
+
+    lines_raw = source.splitlines()
+    nonempty = [
+        (len(line) - len(line.lstrip()), line.strip())
+        for line in lines_raw
+        if line.strip()
+    ]
+    if len(nonempty) < 3:
+        return []
+    header_indent, header_line = nonempty[0]
+    header = re.fullmatch(
+        r"MACHINE\s+("
+        + _B_MACHINE_IDENT
+        + r")(?:\s*\(\s*"
+        + _B_MACHINE_IDENT
+        + r"(?:\s*,\s*"
+        + _B_MACHINE_IDENT
+        + r")*\s*\))?",
+        header_line,
+    )
+    if not header or header.group(1) in _B_MACHINE_LABELS:
+        return []
+    if nonempty[-1][1] != "END":
+        return []
+
+    # 子句切分：与机器头同缩进、行首为子
+    # 句关键字起新子句；其余行折进当前子
+    # 句，首个子句之前的内容整份拒绝。
+    clauses: list[tuple[str, list[str]]] = []
+    for indent, stripped in nonempty[1:-1]:
+        head = re.match(r"[A-Z][A-Z_]*\b", stripped)
+        keyword = head.group(0) if head else ""
+        if indent == header_indent and keyword in _B_MACHINE_LABELS:
+            rest = stripped[len(keyword) :].strip()
+            clauses.append((keyword, [rest] if rest else []))
+        elif clauses:
+            clauses[-1][1].append(stripped)
+        else:
+            return []
+    if not clauses:
+        return []
+    keywords = [keyword for keyword, _ in clauses]
+    if len(set(keywords)) != len(keywords):
+        return []
+    ranks = [
+        _B_MACHINE_ORDER.index(keyword)
+        for keyword in keywords
+        if keyword in _B_MACHINE_ORDER
+    ]
+    if ranks != sorted(ranks):
+        return []
+    if not any(keyword in _B_MACHINE_DEFS for keyword in keywords):
+        return []
+
+    rendered: list[str] = ["B 机器", f"机器 {_collapse(header_line)}"]
+    for keyword, body_lines in clauses:
+        body = _collapse(" ".join(body_lines))
+        if not body:
+            return []
+        masked_body = _mask_strings(body)
+        if keyword in _B_MACHINE_NAME_LISTS:
+            # 引用子句：机器名（可带参数）逗
+            # 号表，PROMOTES 是操作名表。
+            if not re.fullmatch(
+                _B_MACHINE_IDENT
+                + r"(?:\s*\([^()]*\))?"
+                + r"(?:\s*,\s*"
+                + _B_MACHINE_IDENT
+                + r"(?:\s*\([^()]*\))?)*",
+                masked_body,
+            ):
+                return []
+        elif keyword in _B_MACHINE_IDENT_LISTS:
+            if not re.fullmatch(
+                _B_MACHINE_IDENT + r"(?:\s*,\s*" + _B_MACHINE_IDENT + r")*",
+                masked_body,
+            ):
+                return []
+            names = [part.strip() for part in masked_body.split(",")]
+            if len(set(names)) != len(names):
+                return []
+        elif keyword == "SETS":
+            segments = masked_body.split(";")
+            if any(not segment.strip() for segment in segments):
+                return []
+        elif keyword == "DEFINITIONS":
+            segments = masked_body.split(";")
+            if any("==" not in segment for segment in segments):
+                return []
+        elif keyword == "OPERATIONS":
+            # 逐操作切分：操作头行（可选出参
+            # <--）name（可带入参）= 起新操
+            # 作，其余行折进当前操作；首行不
+            # 是操作头整份拒绝。
+            operations: list[list[str]] = []
+            op_head = re.compile(
+                r"^(?:"
+                + _B_MACHINE_IDENT
+                + r"(?:\s*,\s*"
+                + _B_MACHINE_IDENT
+                + r")*\s*<--\s*)?"
+                + _B_MACHINE_IDENT
+                + r"(?:\s*\([^()]*\))?\s*=(?!=)\s*(.*)$"
+            )
+            for line in body_lines:
+                if op_head.match(line):
+                    operations.append([line])
+                elif operations:
+                    operations[-1].append(line)
+                else:
+                    return []
+            if not operations:
+                return []
+            seen_ops: set[str] = set()
+            for raw_op in operations:
+                op = _collapse(" ".join(raw_op))
+                # 操作名取 = 左侧最后一个标识
+                # 符（出参 <-- 之后）。
+                left = _mask_strings(op).split("=", 1)[0]
+                names = re.findall(_B_MACHINE_IDENT, left)
+                if not names or names[-1] in seen_ops:
+                    return []
+                seen_ops.add(names[-1])
+                if not op.split("=", 1)[1].strip().rstrip(";").strip():
+                    return []
+                rendered.append(f"操作 {op}")
+            continue
+        rendered.append(f"{_B_MACHINE_LABELS[keyword]} {keyword} {body}")
+    if len(rendered) > _MAX_B_MACHINE_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_B_MACHINE_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_b_machine(document: Path) -> list[tuple[str, str]]:
+    """展开 B 机器 → [(text, URL)]。
+
+    与 K 规约同缓存口径（ADR-1052）：子
+    句与操作抽成单个纯文本 .txt 进
+    typetype-import-bmachine 缓存；坏
+    文件/没有定义回 []，调用方按空包承
+    接。只读本地文件，不调 B 工具。行/
+    字数封顶同 K 规约。
+    """
+    if not document.name.lower().endswith(B_MACHINE_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-bmachine")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "B", _b_machine_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -69583,6 +69980,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_k(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(B_MACHINE_SUFFIXES):
+            # ADR-1052：B 机器抽成单个文本进文本组（占
+            # 原文件在队列中的位置）；不存在的无从展开、不按后
+            # 缀照收（同 K 规约）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_b_machine(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
