@@ -221,6 +221,7 @@ from .import_expand import (
     PNML_SUFFIXES,
     EVENTB_SUFFIXES,
     SPTHY_SUFFIXES,
+    PV_SUFFIXES,
     MCRL2_SUFFIXES,
     PRISM_SUFFIXES,
     SMV_SUFFIXES,
@@ -551,7 +552,8 @@ def usage_text(version: str) -> str:
         "  UPPAAL 模型 .xta 抽顶层单元为文本（至多 20 个）、\n"
         "  Petri 网 .pnml 抽网元素为文本（至多 20 个）、\n"
         "  Event-B .bum/.buc 抽模型元素为文本（至多 20 个）、\n"
-        "  Tamarin .spthy 抽顶层单元为文本（至多 20 个）\n"
+        "  Tamarin .spthy 抽顶层单元为文本（至多 20 个）、\n"
+        "  ProVerif .pv 抽顶层声明为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -2990,6 +2992,19 @@ def _open_arg_kind(
                 "规则的理论读不出文字）"
             )
         return "spthy", None
+    if lowered.endswith(PV_SUFFIXES):
+        # ADR-1059：ProVerif 与 Tamarin 同口径预扫
+        # 分类单点，无可抽文字/坏文件明说明退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"ProVerif 里没有可导入的文本: {_echo(arg)}"
+                "（抽顶层声明，损坏或没有"
+                "查询与进程的模型读不出文字）"
+            )
+        return "pv", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -3316,6 +3331,7 @@ def evaluate_cli_args(
                 "pnml",
                 "eventb",
                 "spthy",
+                "pv",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -3669,6 +3685,8 @@ def evaluate_cli_args(
                 if kind == "eventb"
                 else "Tamarin"
                 if kind == "spthy"
+                else "ProVerif"
+                if kind == "pv"
                 else _KIND_LABELS[kind]
             )
             return _error(

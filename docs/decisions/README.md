@@ -1075,6 +1075,7 @@
 | 1056 | [Petri 网 .pnml 导入](./1056-pnml-import.md) | 2026-12-27 | accepted |
 | 1057 | [Event-B .bum/.buc 导入](./1057-eventb-import.md) | 2026-12-28 | accepted |
 | 1058 | [Tamarin .spthy 导入](./1058-spthy-import.md) | 2026-12-28 | accepted |
+| 1059 | [ProVerif .pv 导入](./1059-proverif-import.md) | 2026-12-28 | accepted |
 
 ---
 

@@ -2309,6 +2309,12 @@ EVENTB_SUFFIXES = (".bum", ".buc")
 # name.lower().endswith；未知顶层
 # 单元整份拒绝，不调 Tamarin、不证明。
 SPTHY_SUFFIXES = (".spthy",)
+# ProVerif 后缀（ADR-1059）：.pv 是
+# 安全协议模型形（顶层声明以 '.'
+# 结尾）。判定一律
+# name.lower().endswith；未知顶层
+# 声明整份拒绝，不调 ProVerif、不证明。
+PV_SUFFIXES = (".pv",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3625,6 +3631,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1058：夹内 Tamarin 同顶层口径
                 # 展开，抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_spthy(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(PV_SUFFIXES):
+                # ADR-1059：夹内 ProVerif 同顶层口径
+                # 展开，抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_pv(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -70149,6 +70161,316 @@ def _expand_spthy(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Tamarin", _spthy_lines(document))
 
 
+# ---- ProVerif 展开（ADR-1059） ----
+_MAX_PV_LINES = 100_000
+_MAX_PV_TEXT_CHARS = 16_000_000
+_PV_IDENT = r"[A-Za-z][A-Za-z0-9_']*"
+_PV_LABELS = {
+    "type": "类型",
+    "fun": "函数",
+    "const": "常量",
+    "reduc": "归约",
+    "equation": "方程",
+    "event": "事件",
+    "table": "表",
+    "channel": "通道",
+    "free": "自由名",
+    "query": "查询",
+    "lemma": "引理",
+    "axiom": "公理",
+    "restriction": "限制",
+    "set": "设置",
+    "let": "进程定义",
+    "process": "主进程",
+}
+_PV_GOAL_HEADS = {"query", "lemma", "axiom", "restriction", "process"}
+
+
+def _pv_lines(document: Path) -> list[str]:
+    """一份 ProVerif 模型 → 顶层声明行（坏回空）。
+
+    .pv 是 ProVerif 安全协议模型：顶层
+    声明以 '.' 结尾，type/fun/const/
+    reduc/equation/event/table/channel/
+    free/query/lemma/axiom/restriction/
+    set/let/process。(* *) 块注释（可
+    嵌套）去掉，字符串原样保留。逐顶
+    层声明带中文类别标签渲染，只渲染
+    不调 ProVerif、不证明。编码走
+    decode_local_text 单点；文件封顶
+    64MiB，行/字数封顶同 Tamarin。未
+    知顶层声明头、声明名重名、主进程多
+    于一个、没有查询/引理/公理/限制/
+    主进程整份拒绝；不读外部文件
+    （include 形未知头拒绝）。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_PV_LINES:
+        return []
+    if len(text) > _MAX_PV_TEXT_CHARS:
+        return []
+
+    # 去 (* *) 块注释（嵌套），字符串内
+    # 不动；未闭合注释/字符串整份拒绝。
+    cleaned: list[str] = []
+    index = 0
+    depth = 0
+    in_string = False
+    while index < len(text):
+        char = text[index]
+        if depth:
+            if text.startswith("(*", index):
+                depth += 1
+                cleaned.extend("  ")
+                index += 2
+            elif text.startswith("*)", index):
+                depth -= 1
+                cleaned.extend("  ")
+                index += 2
+            else:
+                cleaned.append("\n" if char == "\n" else " ")
+                index += 1
+            continue
+        if in_string:
+            cleaned.append(char)
+            if char == "\\" and index + 1 < len(text):
+                cleaned.append(text[index + 1])
+                index += 2
+                continue
+            if char == '"':
+                in_string = False
+            index += 1
+            continue
+        if char == '"':
+            in_string = True
+            cleaned.append(char)
+            index += 1
+        elif text.startswith("(*", index):
+            depth = 1
+            cleaned.extend("  ")
+            index += 2
+        else:
+            cleaned.append(char)
+            index += 1
+    if depth or in_string:
+        return []
+    source = "".join(cleaned)
+
+    # 掩码字符串内容（等长），供括号配平
+    # 与顶层声明切分；原文按下标取段。
+    masked_chars = list(source)
+    index = 0
+    while index < len(source):
+        if source[index] != '"':
+            index += 1
+            continue
+        index += 1
+        while index < len(source) and source[index] != '"':
+            if source[index] == "\\":
+                masked_chars[index] = " "
+                index += 1
+                if index < len(source):
+                    masked_chars[index] = "\n" if source[index] == "\n" else " "
+                    index += 1
+                continue
+            if source[index] != "\n":
+                masked_chars[index] = " "
+            index += 1
+        index += 1
+    masked = "".join(masked_chars)
+
+    # 顶层声明边界：括号深度 0 处的 '.'
+    # （数字间小数点不算）；括号不配平、
+    # 末尾声明缺 '.' 整份拒绝。
+    bounds: list[int] = []
+    level = 0
+    for at, char in enumerate(masked):
+        if char in "([{":
+            level += 1
+        elif char in ")]}":
+            level -= 1
+            if level < 0:
+                return []
+        elif char == "." and level == 0:
+            prev = masked[at - 1] if at else ""
+            nxt = masked[at + 1] if at + 1 < len(masked) else ""
+            if prev.isdigit() and nxt.isdigit():
+                continue
+            bounds.append(at)
+    if level or not bounds:
+        return []
+    if masked[bounds[-1] + 1 :].strip():
+        return []
+
+    def _collapse(unit: str) -> str:
+        return " ".join(unit.split())
+
+    def _split_top(chunk: str, sep: str) -> list[str]:
+        parts: list[str] = []
+        depth_now = 0
+        start = 0
+        for at, char in enumerate(chunk):
+            if char in "([{":
+                depth_now += 1
+            elif char in ")]}":
+                depth_now -= 1
+            elif char == sep and depth_now == 0:
+                parts.append(chunk[start:at])
+                start = at + 1
+        parts.append(chunk[start:])
+        return parts
+
+    rendered: list[str] = [f"ProVerif 模型 {document.stem}"]
+    seen_names: set[str] = set()
+    goals = 0
+    processes = 0
+    types = _PV_IDENT + r"(?:\s*,\s*" + _PV_IDENT + r")*"
+    names = _PV_IDENT + r"(?:\s*,\s*" + _PV_IDENT + r")*"
+    start = 0
+    for bound in bounds:
+        segment = source[start:bound].strip()
+        masked_segment = masked[start:bound].strip()
+        start = bound + 1
+        head_match = re.match(r"([A-Za-z]+)\b", masked_segment)
+        if not head_match:
+            return []
+        head = head_match.group(1)
+        if head not in _PV_LABELS:
+            return []
+        rest = segment[len(head) :].strip()
+        masked_rest = masked_segment[len(head) :].strip()
+        declared: list[str] = []
+        if head == "type":
+            match = re.fullmatch(
+                r"(" + _PV_IDENT + r")"
+                r"(?:\s*\[\s*(?:large|fixed)"
+                r"(?:\s*,\s*(?:large|fixed))*\s*\])?",
+                rest,
+            )
+            if not match:
+                return []
+            declared = [match.group(1)]
+        elif head == "fun":
+            match = re.fullmatch(
+                r"(" + _PV_IDENT + r")"
+                r"(?:\s*\(\s*"
+                + types
+                + r"\s*\))?\s*:\s*"
+                + _PV_IDENT
+                + r"(?:\s*\[\s*(?:private|data)"
+                r"(?:\s*,\s*(?:private|data))*\s*\])?",
+                rest,
+            )
+            if not match:
+                return []
+            declared = [match.group(1)]
+        elif head in ("const", "free"):
+            match = re.fullmatch(
+                r"(" + names + r")\s*:\s*" + _PV_IDENT + r"(?:\s*\[\s*private\s*\])?",
+                rest,
+            )
+            if not match:
+                return []
+            declared = [part.strip() for part in match.group(1).split(",")]
+        elif head in ("reduc", "equation"):
+            lhs, eq, rhs = masked_rest.partition("=")
+            if not eq or not lhs.strip() or not rhs.strip():
+                return []
+            if rhs.lstrip().startswith("="):
+                return []
+        elif head == "event":
+            match = re.fullmatch(
+                r"(" + _PV_IDENT + r")"
+                r"(?:\s*\(\s*" + types + r"\s*\))?",
+                rest,
+            )
+            if not match:
+                return []
+            declared = [match.group(1)]
+        elif head == "table":
+            match = re.fullmatch(
+                r"(" + _PV_IDENT + r")\s*\(\s*" + types + r"\s*\)",
+                rest,
+            )
+            if not match:
+                return []
+            declared = [match.group(1)]
+        elif head == "channel":
+            if not re.fullmatch(names, rest):
+                return []
+            declared = [part.strip() for part in rest.split(",")]
+        elif head in ("query", "lemma", "axiom", "restriction"):
+            if not masked_rest:
+                return []
+        elif head == "set":
+            if not re.fullmatch(_PV_IDENT + r"\s*=\s*\S.*", rest, re.DOTALL):
+                return []
+        elif head == "let":
+            match = re.match(
+                r"(" + _PV_IDENT + r")"
+                r"(?:\s*\(([^()]*)\)\s*)?\s*=",
+                rest,
+            )
+            if not match:
+                return []
+            params = match.group(2)
+            if params is not None and params.strip():
+                for param in _split_top(params, ","):
+                    if not re.fullmatch(
+                        _PV_IDENT + r"(?:\s*:\s*" + _PV_IDENT + r")?",
+                        param.strip(),
+                    ):
+                        return []
+            if not rest[match.end() :].strip():
+                return []
+            declared = [match.group(1)]
+        elif head == "process":
+            if not masked_rest:
+                return []
+            processes += 1
+            if processes > 1:
+                return []
+        for name in declared:
+            if name in seen_names:
+                return []
+            seen_names.add(name)
+        if head in _PV_GOAL_HEADS:
+            goals += 1
+        rendered.append(f"{_PV_LABELS[head]} {_collapse(segment)}.")
+    if not goals:
+        return []
+    if len(rendered) > _MAX_PV_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_PV_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_pv(document: Path) -> list[tuple[str, str]]:
+    """展开 ProVerif 模型 → [(text, URL)]。
+
+    与 Tamarin 同缓存口径（ADR-1059）：
+    顶层声明抽成单个纯文本 .txt 进
+    typetype-import-pv 缓存；坏文件/没
+    有查询与进程回 []，调用方按空包承
+    接。只读本地文件，不调 ProVerif。
+    行/字数封顶同 Tamarin。
+    """
+    if not document.name.lower().endswith(PV_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-pv")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "ProVerif", _pv_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -72068,6 +72390,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_spthy(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(PV_SUFFIXES):
+            # ADR-1059：ProVerif 抽成单个文本进文本
+            # 组（占原文件在队列中的位置）；不存在的无从
+            # 展开、不按后缀照收（同 Tamarin）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_pv(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
