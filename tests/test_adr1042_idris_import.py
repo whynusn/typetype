@@ -260,7 +260,7 @@ def test_text_dialog_idris_expands_and_filter_lists_it(tmp_path):
     bridge.openTextFileDialog()
 
     assert (
-        "*.lean *.v *.thy *.agda *.idr *.dfy *.fst *.txt.gz"
+        "*.lean *.v *.thy *.agda *.idr *.dfy *.fst *.dats *.txt.gz"
         in (_FakeFileDialog.filters[0])
     )
     assert [Path(file_url_to_path(u) or u).name for u in previews] == ["Demo.txt"]

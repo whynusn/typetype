@@ -1061,6 +1061,7 @@
 | 1042 | [Idris 程序 .idr 导入](./1042-idris-import.md) | 2026-12-27 | accepted |
 | 1043 | [Dafny 程序 .dfy 导入](./1043-dafny-import.md) | 2026-12-27 | accepted |
 | 1044 | [F* 程序 .fst 导入](./1044-fstar-import.md) | 2026-12-27 | accepted |
+| 1045 | [ATS 程序 .dats 导入](./1045-ats-import.md) | 2026-12-27 | accepted |
 
 ---
 

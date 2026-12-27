@@ -2188,6 +2188,19 @@ DAFNY_SUFFIXES = (".dfy",)
 # 随 open。只认 .fst（.fsti 接口
 # 不在口径内）。
 FSTAR_SUFFIXES = (".fst",)
+# ATS 程序后缀（ADR-1045）：.dats 是
+# ATS 依赖类型语言的动态程序文件
+# （staload/dynload、#include 等指
+# 令、typedef/abstype/datatype、
+# fun/fn、val/var、implement、
+# macdef、sortdef/datasort、
+# stacst/stadef、praxi、assume、
+# exception 等顶层声明）。判定一律
+# name.lower().endswith；未知声明/
+# 没有定义整份拒绝，不调 ATS、不跟
+# 随 staload。只认 .dats（.sats 接
+# 口不在口径内）。
+ATS_SUFFIXES = (".dats",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3420,6 +3433,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1044：夹内 F* 程序同顶层口径展开，抽
                 # 出的正文占原文件位置。
                 for member_kind, member_url in _expand_fstar(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(ATS_SUFFIXES):
+                # ADR-1045：夹内 ATS 程序同顶层口径展开，抽
+                # 出的正文占原文件位置。
+                for member_kind, member_url in _expand_ats(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -64254,6 +64273,500 @@ def _expand_fstar(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "FStar", _fstar_lines(document))
 
 
+# ---- ATS 程序展开（ADR-1045） ----
+_MAX_ATS_LINES = 100_000
+_MAX_ATS_TEXT_CHARS = 16_000_000
+_ATS_IDENT = r"[^\W\d_][\w$#']*"
+_ATS_LOWER = r"[^\W\dA-Z_][\w$#']*"
+_ATS_UPPER = r"[A-Z][\w$#']*"
+_ATS_KEYWORDS = {
+    "staload",
+    "dynload",
+    "typedef",
+    "vtypedef",
+    "viewdef",
+    "viewtypedef",
+    "propdef",
+    "abstype",
+    "abst@ype",
+    "absvtype",
+    "absvt@ype",
+    "absview",
+    "absviewtype",
+    "absviewt@ype",
+    "datatype",
+    "dataview",
+    "dataviewtype",
+    "dataprop",
+    "exception",
+    "fun",
+    "fn",
+    "prfun",
+    "prfn",
+    "castfn",
+    "val",
+    "var",
+    "prval",
+    "implement",
+    "extern",
+    "static",
+    "inline",
+    "macdef",
+    "sortdef",
+    "datasort",
+    "stacst",
+    "stadef",
+    "praxi",
+    "assume",
+    "symintr",
+    "overload",
+    "infix",
+    "infixl",
+    "infixr",
+    "prefix",
+    "postfix",
+    "nonfix",
+    "local",
+    "in",
+    "end",
+    "let",
+    "where",
+    "if",
+    "then",
+    "else",
+    "case",
+    "of",
+    "and",
+    "with",
+    "begin",
+    "for",
+    "while",
+    "try",
+    "raise",
+    "lam",
+    "fix",
+    "int",
+    "bool",
+    "string",
+    "char",
+    "void",
+    "true",
+    "false",
+}
+_ATS_MODIFIERS = {"extern", "static", "inline"}
+_ATS_TYPE_DECLS = {
+    "typedef",
+    "vtypedef",
+    "viewdef",
+    "viewtypedef",
+    "propdef",
+    "abstype",
+    "abst@ype",
+    "absvtype",
+    "absvt@ype",
+    "absview",
+    "absviewtype",
+    "absviewt@ype",
+    "datatype",
+    "dataview",
+    "dataviewtype",
+    "dataprop",
+}
+_ATS_FUN_DECLS = {"fun", "fn", "prfun", "prfn", "castfn"}
+_ATS_VAL_DECLS = {"val", "var", "prval"}
+_ATS_FIXITY_DECLS = {"infix", "infixl", "infixr", "prefix", "postfix", "nonfix"}
+_ATS_DECL_STARTS = (
+    {
+        "staload",
+        "dynload",
+        "exception",
+        "implement",
+        "macdef",
+        "sortdef",
+        "datasort",
+        "stacst",
+        "stadef",
+        "praxi",
+        "assume",
+        "symintr",
+        "overload",
+        "local",
+    }
+    | _ATS_TYPE_DECLS
+    | _ATS_FUN_DECLS
+    | _ATS_VAL_DECLS
+    | _ATS_FIXITY_DECLS
+    | _ATS_MODIFIERS
+)
+_ATS_DIRECTIVES = {
+    "#include",
+    "#define",
+    "#undef",
+    "#ifdef",
+    "#ifndef",
+    "#if",
+    "#elif",
+    "#else",
+    "#endif",
+}
+
+
+def _ats_lines(document: Path) -> list[str]:
+    """一份 ATS 程序 → 单元行（坏回空）。
+
+    .dats 是 ATS 依赖类型语言的动态程序文
+    件：顶层声明有 staload/dynload、#include
+    等预处理指令、typedef/abstype/datatype
+    等类型声明、fun/fn、val/var、implement、
+    macdef、sortdef/datasort、stacst/stadef、
+    praxi、assume、exception、symintr/
+    overload 与 infix 等结合性声明，extern/
+    static/inline 可前置，(* *) 块注释可嵌
+    套、/* */ 块注释、// 行注释，字符串与字
+    符字面量原样保留。顶层声明须顶格、续行缩
+    进或以 and/| 顶格续接，local 块的 in/end
+    顶格续接；各声明逐条折成一行并带中文类别
+    标签，只渲染不调 ATS、不跟随 staload。编
+    码走 decode_local_text 单点；文件封顶
+    64MiB，行/字数封顶同 F* 程序。未知顶层
+    声明、声明形不符、括号不闭合、没有定义、
+    重名整份拒绝。只认 .dats（.sats 接口不在
+    口径内）。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_ATS_LINES:
+        return []
+    if len(text) > _MAX_ATS_TEXT_CHARS:
+        return []
+
+    # 去注释（(* *) 可嵌套、/* */、// 行注
+    # 释），字符串内不认注释，保留行结构供顶
+    # 格分段。未闭合注释/字符串整份拒绝。
+    cleaned: list[str] = []
+    index = 0
+    block_depth = 0
+    c_block = False
+    in_string = False
+    while index < len(text):
+        pair = text[index : index + 2]
+        char = text[index]
+        if block_depth:
+            if pair == "(*":
+                block_depth += 1
+                cleaned.append("  ")
+                index += 2
+            elif pair == "*)":
+                block_depth -= 1
+                cleaned.append("  ")
+                index += 2
+            else:
+                cleaned.append("\n" if char == "\n" else " ")
+                index += 1
+            continue
+        if c_block:
+            if pair == "*/":
+                c_block = False
+                cleaned.append("  ")
+                index += 2
+            else:
+                cleaned.append("\n" if char == "\n" else " ")
+                index += 1
+            continue
+        if in_string:
+            cleaned.append(char)
+            if char == "\\" and index + 1 < len(text):
+                cleaned.append(text[index + 1])
+                index += 2
+                continue
+            if char == '"':
+                in_string = False
+            elif char == "\n":
+                return []
+            index += 1
+            continue
+        if pair == "(*":
+            block_depth = 1
+            cleaned.append("  ")
+            index += 2
+        elif pair == "/*":
+            c_block = True
+            cleaned.append("  ")
+            index += 2
+        elif pair == "//":
+            while index < len(text) and text[index] != "\n":
+                cleaned.append(" ")
+                index += 1
+        elif char == '"':
+            in_string = True
+            cleaned.append(char)
+            index += 1
+        elif char == "'" and (
+            index == 0 or not (text[index - 1].isalnum() or text[index - 1] in "_'")
+        ):
+            match = re.match(r"'(?:\\.|[^'\\\n])'", text[index:])
+            if match:
+                cleaned.append(match.group(0))
+                index += len(match.group(0))
+            else:
+                cleaned.append(char)
+                index += 1
+        else:
+            cleaned.append(char)
+            index += 1
+    if block_depth or c_block or in_string:
+        return []
+
+    # 顶格分段：顶格以声明词/指令开头的行开
+    # 新单元，and/|/in/end 顶格续接，其余行
+    # 续接；空行不切。
+    units: list[list[str]] = []
+    for line in "".join(cleaned).splitlines():
+        expanded = line.expandtabs(8).rstrip()
+        if not expanded.strip():
+            continue
+        stripped = expanded.strip()
+        first = re.split(r"[\s(\[{]", stripped, maxsplit=1)[0]
+        starts = not expanded[:1].isspace() and (
+            first in _ATS_DECL_STARTS or first in _ATS_DIRECTIVES
+        )
+        if starts:
+            units.append([stripped])
+        elif units:
+            units[-1].append(stripped)
+        else:
+            return []
+    if not units:
+        return []
+
+    def _balanced(unit: str) -> bool:
+        stack: list[str] = []
+        pairs = {")": "(", "]": "[", "}": "{"}
+        in_str = False
+        pos = 0
+        while pos < len(unit):
+            char = unit[pos]
+            if in_str:
+                if char == "\\":
+                    pos += 1
+                elif char == '"':
+                    in_str = False
+            elif char == '"':
+                in_str = True
+            elif char == "'":
+                match = re.match(r"'(?:\\.|[^'\\\n])'", unit[pos:])
+                if match and (
+                    pos == 0 or not (unit[pos - 1].isalnum() or unit[pos - 1] in "_'")
+                ):
+                    pos += len(match.group(0)) - 1
+            elif char in "([{":
+                stack.append(char)
+            elif char in ")]}":
+                if not stack or stack.pop() != pairs[char]:
+                    return False
+            pos += 1
+        return not stack and not in_str
+
+    labels: list[tuple[str, str]] = []
+    names: set[str] = set()
+    definition_count = 0
+    for parts in units:
+        unit = " ".join(parts)
+        unit = re.sub(r"\s+", " ", unit).strip()
+        if not _balanced(unit):
+            return []
+        # 剥修饰词后同口径判声明头，渲染保留原
+        # 文；extern 声明可只有类型没有体。
+        head = unit
+        is_extern = False
+        while True:
+            word = re.split(r"[\s(\[{]", head, maxsplit=1)[0] if head else ""
+            if word in _ATS_MODIFIERS and len(head) > len(word):
+                is_extern = is_extern or word == "extern"
+                head = head[len(word) :].strip()
+                continue
+            break
+        if not head:
+            return []
+        first = re.split(r"[\s(\[{]", head, maxsplit=1)[0]
+        rest = head[len(first) :].strip()
+
+        def _named(name: str) -> bool:
+            if name in names or name in _ATS_KEYWORDS:
+                return False
+            names.add(name)
+            return True
+
+        def _eq_body(body: str) -> bool:
+            eq = re.search(r"(?<![<>=!:+])=(?![=>])", body)
+            return bool(eq and body[eq.end() :].strip())
+
+        if first in _ATS_DIRECTIVES:
+            if first == "#include":
+                if not re.fullmatch(r'#include\s+"[^"\n]+"', head):
+                    return []
+            elif first in {"#else", "#endif"}:
+                if rest:
+                    return []
+            elif not rest:
+                return []
+            labels.append(("指令", unit))
+            continue
+        if first in {"staload", "dynload"}:
+            if not re.fullmatch(
+                first + r"\s+(?:" + _ATS_IDENT + r'\s*=\s*|_\s*=\s*)?"[^"\n]+"',
+                head,
+            ):
+                return []
+            labels.append(("加载", unit))
+            continue
+        if first in _ATS_TYPE_DECLS:
+            match = re.match(first + r"\s+(" + _ATS_LOWER + r")\b(.*)$", head)
+            if not match or not _named(match.group(1)):
+                return []
+            tail = match.group(2).strip()
+            if "=" in tail and not tail.split("=", 1)[1].strip():
+                return []
+            definition_count += 1
+            labels.append(("类型", unit))
+            continue
+        if first == "exception":
+            match = re.match(
+                r"exception\s+(" + _ATS_UPPER + r")(?:\s+of\s+\S.*)?$",
+                head,
+            )
+            if not match or not _named(match.group(1)):
+                return []
+            definition_count += 1
+            labels.append(("异常", unit))
+            continue
+        if first in _ATS_FUN_DECLS:
+            body = rest
+            if body.startswith("{"):
+                close = body.find("}")
+                if close < 0:
+                    return []
+                body = body[close + 1 :].strip()
+            match = re.match(r"(" + _ATS_LOWER + r")\b(.*)$", body)
+            if not match or not _named(match.group(1)):
+                return []
+            if not _eq_body(match.group(2)):
+                if not (is_extern and ":" in match.group(2)):
+                    return []
+            for extra in re.finditer(r"\band\s+(" + _ATS_LOWER + r")\b[^=]*=", body):
+                if extra.group(1) != match.group(1) and not _named(extra.group(1)):
+                    return []
+            definition_count += 1
+            labels.append(("定义", unit))
+            continue
+        if first in _ATS_VAL_DECLS:
+            if not _eq_body(rest):
+                if not (is_extern and ":" in rest):
+                    return []
+            name_match = re.match(r"(" + _ATS_LOWER + r")\b", rest)
+            if name_match:
+                if not _named(name_match.group(1)):
+                    return []
+            elif not rest.startswith(("(", "_")):
+                return []
+            definition_count += 1
+            labels.append(("定义" if first != "var" else "变量", unit))
+            continue
+        if first == "implement":
+            body = rest
+            if body.startswith("{"):
+                close = body.find("}")
+                if close < 0:
+                    return []
+                body = body[close + 1 :].strip()
+            match = re.match(r"(" + _ATS_LOWER + r")\b(.*)$", body)
+            if not match or match.group(1) in _ATS_KEYWORDS:
+                return []
+            if not _eq_body(match.group(2)):
+                return []
+            definition_count += 1
+            labels.append(("实现", unit))
+            continue
+        if first in {"macdef", "sortdef", "datasort", "stadef", "assume"}:
+            match = re.match(first + r"\s+(" + _ATS_LOWER + r")\b(.*)$", head)
+            if not match or not _named(match.group(1)):
+                return []
+            if not _eq_body(match.group(2)):
+                return []
+            definition_count += 1
+            label = {
+                "macdef": "宏",
+                "sortdef": "类别",
+                "datasort": "类别",
+                "stadef": "静态定义",
+                "assume": "假设",
+            }[first]
+            labels.append((label, unit))
+            continue
+        if first in {"stacst", "praxi"}:
+            match = re.match(
+                first + r"\s+(" + _ATS_LOWER + r")\s*:\s*\S.*$",
+                head,
+            )
+            if not match or not _named(match.group(1)):
+                return []
+            definition_count += 1
+            labels.append(("静态常量" if first == "stacst" else "公理", unit))
+            continue
+        if first in {"symintr", "overload"} or first in _ATS_FIXITY_DECLS:
+            if not rest:
+                return []
+            label = (
+                "符号"
+                if first == "symintr"
+                else ("重载" if first == "overload" else "结合性")
+            )
+            labels.append((label, unit))
+            continue
+        if first == "local":
+            # local 块整体折成一条，块内声明不逐
+            # 条对账（与顶层同名合法）。
+            if not re.search(r"\bin\b", head) or not head.endswith("end"):
+                return []
+            definition_count += 1
+            labels.append(("局部", unit))
+            continue
+        return []
+    if definition_count == 0:
+        return []
+    lines = ["ATS 程序"]
+    for label, unit in labels:
+        lines.append(f"{label} {unit}")
+    if len(lines) > _MAX_ATS_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_ATS_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_ats(document: Path) -> list[tuple[str, str]]:
+    """展开 ATS 程序 → [(text, URL)]。
+
+    与 F* 程序同缓存口径（ADR-1045）：声明
+    抽成单个纯文本 .txt 进 typetype-import-
+    ats 缓存；坏文件/没有定义回 []，调用方按
+    空包承接。只读本地文件，不调 ATS。行/字
+    数封顶同 F* 程序。
+    """
+    if not document.name.lower().endswith(ATS_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-ats")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "ATS", _ats_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -66047,6 +66560,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_fstar(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(ATS_SUFFIXES):
+            # ADR-1045：ATS 程序抽成单个文本进文本组（占
+            # 原文件在队列中的位置）；不存在的无从展开、不按后
+            # 缀照收（同 F* 程序）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_ats(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
