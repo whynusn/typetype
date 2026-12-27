@@ -2201,6 +2201,17 @@ FSTAR_SUFFIXES = (".fst",)
 # 随 staload。只认 .dats（.sats 接
 # 口不在口径内）。
 ATS_SUFFIXES = (".dats",)
+# PVS 理论后缀（ADR-1046）：.pvs 是
+# PVS 定理证明器的理论文件（THEORY
+# BEGIN/END、IMPORTING、TYPE/
+# DATATYPE、VAR、ASSUMING、AXIOM/
+# LEMMA/THEOREM 等公式、带类型定义
+# 与声明、JUDGEMENT、CONVERSION/
+# EXPORTING）。判定一律
+# name.lower().endswith；未知声明/
+# 没有定义整份拒绝，不调 PVS、不跟
+# 随 IMPORTING。
+PVS_SUFFIXES = (".pvs",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3439,6 +3450,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1045：夹内 ATS 程序同顶层口径展开，抽
                 # 出的正文占原文件位置。
                 for member_kind, member_url in _expand_ats(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(PVS_SUFFIXES):
+                # ADR-1046：夹内 PVS 理论同顶层口径展开，抽
+                # 出的正文占原文件位置。
+                for member_kind, member_url in _expand_pvs(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -64767,6 +64784,559 @@ def _expand_ats(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "ATS", _ats_lines(document))
 
 
+# ---- PVS 理论展开（ADR-1046） ----
+_MAX_PVS_LINES = 100_000
+_MAX_PVS_TEXT_CHARS = 16_000_000
+_PVS_NAME = r"[^\W\d_][\w?!]*"
+_PVS_KEYWORDS = {
+    "theory",
+    "begin",
+    "end",
+    "importing",
+    "exporting",
+    "assuming",
+    "endassuming",
+    "type",
+    "var",
+    "datatype",
+    "codatatype",
+    "assumption",
+    "axiom",
+    "lemma",
+    "theorem",
+    "conjecture",
+    "corollary",
+    "proposition",
+    "claim",
+    "obligation",
+    "judgement",
+    "macro",
+    "recursive",
+    "inductive",
+    "conversion",
+    "auto_rewrite",
+    "cases",
+    "endcases",
+    "if",
+    "then",
+    "else",
+    "elsif",
+    "endif",
+    "let",
+    "in",
+    "forall",
+    "exists",
+    "lambda",
+    "measure",
+    "with",
+    "of",
+    "from",
+    "has_type",
+    "nat",
+    "int",
+    "bool",
+    "real",
+    "true",
+    "false",
+}
+_PVS_FORMULAS = {
+    "AXIOM": "公理",
+    "LEMMA": "引理",
+    "THEOREM": "定理",
+    "CONJECTURE": "猜想",
+    "COROLLARY": "推论",
+    "PROPOSITION": "命题",
+    "CLAIM": "断言",
+    "OBLIGATION": "义务",
+}
+
+
+def _pvs_lines(document: Path) -> list[str]:
+    """一份 PVS 理论 → 单元行（坏回空）。
+
+    .pvs 是 PVS 定理证明器的理论文件：
+    name: THEORY BEGIN ... END name 包住
+    IMPORTING、TYPE/DATATYPE/CODATATYPE、
+    VAR、ASSUMING/ASSUMPTION、AXIOM/
+    LEMMA/THEOREM 等公式、带类型与 = 的定
+    义（RECURSIVE/MACRO 同口径）、只有类型
+    的声明、JUDGEMENT、CONVERSION/
+    AUTO_REWRITE 与 EXPORTING，% 行注释，
+    字符串字面量原样保留，关键字大小写不
+    敏感。声明以顶层分号分段，各声明逐条折
+    成一行并带中文类别标签，只渲染不调
+    PVS、不跟随 IMPORTING。编码走
+    decode_local_text 单点；文件封顶
+    64MiB，行/字数封顶同 ATS 程序。未知声
+    明、声明形不符、括号不闭合、理论未闭
+    合、没有定义、重名整份拒绝。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_PVS_LINES:
+        return []
+    if len(text) > _MAX_PVS_TEXT_CHARS:
+        return []
+
+    # 去 % 行注释，字符串内不认注释。未闭合
+    # 字符串整份拒绝。
+    cleaned: list[str] = []
+    index = 0
+    in_string = False
+    while index < len(text):
+        char = text[index]
+        if in_string:
+            cleaned.append(char)
+            if char == '"':
+                in_string = False
+            elif char == "\n":
+                return []
+            index += 1
+            continue
+        if char == "%":
+            while index < len(text) and text[index] != "\n":
+                cleaned.append(" ")
+                index += 1
+        elif char == '"':
+            in_string = True
+            cleaned.append(char)
+            index += 1
+        else:
+            cleaned.append(char)
+            index += 1
+    if in_string:
+        return []
+    source = "".join(cleaned)
+
+    # 分段：顶层分号切声明；THEORY 的 BEGIN
+    # 切理论头；ENDASSUMING 自成一段；理论
+    # END name（后无分号）切收尾段， datatype
+    # 的 END name; 仍由分号切。括号深度不归
+    # 零或为负整份拒绝。
+    units: list[str] = []
+    current: list[str] = []
+    depth = 0
+    pos = 0
+    in_str = False
+    while pos < len(source):
+        char = source[pos]
+        if in_str:
+            current.append(char)
+            if char == '"':
+                in_str = False
+            pos += 1
+            continue
+        if char == '"':
+            in_str = True
+            current.append(char)
+            pos += 1
+            continue
+        if char in "([{":
+            depth += 1
+            current.append(char)
+            pos += 1
+            continue
+        if char in ")]}":
+            depth -= 1
+            if depth < 0:
+                return []
+            current.append(char)
+            pos += 1
+            continue
+        if depth == 0 and (char.isalpha() or char == "_"):
+            word_match = re.match(r"[^\W\d_][\w?!]*", source[pos:])
+            word = word_match.group(0)
+            upper = word.upper()
+            if upper == "BEGIN" and re.fullmatch(
+                r"\s*" + _PVS_NAME + r"\s*(?:\[[^\]]*\])?\s*:\s*THEORY\s*",
+                "".join(current),
+                re.IGNORECASE,
+            ):
+                current.append(word)
+                units.append("".join(current))
+                current = []
+                pos += len(word)
+                continue
+            if upper == "ENDASSUMING":
+                current.append(word)
+                units.append("".join(current))
+                current = []
+                pos += len(word)
+                continue
+            if upper == "END":
+                tail = re.match(
+                    r"END\s+(" + _PVS_NAME + r")(?![\w?!])",
+                    source[pos:],
+                    re.IGNORECASE,
+                )
+                if tail:
+                    after = source[pos + tail.end() :].lstrip()
+                    if not after.startswith(";"):
+                        current.append(tail.group(0))
+                        units.append("".join(current))
+                        current = []
+                        pos += tail.end()
+                        continue
+            current.append(word)
+            pos += len(word)
+            continue
+        if char == ";" and depth == 0:
+            current.append(char)
+            units.append("".join(current))
+            current = []
+            pos += 1
+            continue
+        current.append(char)
+        pos += 1
+    if depth or in_str:
+        return []
+    if "".join(current).strip():
+        return []
+    if not units:
+        return []
+
+    def _collapse(unit: str) -> str:
+        out: list[str] = []
+        quoted = False
+        pending_space = False
+        for char in unit:
+            if quoted:
+                out.append(char)
+                if char == '"':
+                    quoted = False
+                continue
+            if char == '"':
+                if pending_space and out:
+                    out.append(" ")
+                pending_space = False
+                quoted = True
+                out.append(char)
+            elif char.isspace():
+                pending_space = True
+            else:
+                if pending_space and out:
+                    out.append(" ")
+                pending_space = False
+                out.append(char)
+        return "".join(out).strip()
+
+    def _top_colon(unit: str) -> int:
+        level = 0
+        quoted = False
+        for at, char in enumerate(unit):
+            if quoted:
+                if char == '"':
+                    quoted = False
+            elif char == '"':
+                quoted = True
+            elif char in "([{":
+                level += 1
+            elif char in ")]}":
+                level -= 1
+            elif char == ":" and level == 0:
+                if unit[at + 1 : at + 2] == "=":
+                    continue
+                return at
+        return -1
+
+    def _top_eq(body: str) -> int:
+        level = 0
+        quoted = False
+        for at, char in enumerate(body):
+            if quoted:
+                if char == '"':
+                    quoted = False
+            elif char == '"':
+                quoted = True
+            elif char in "([{":
+                level += 1
+            elif char in ")]}":
+                level -= 1
+            elif char == "=" and level == 0:
+                before = body[at - 1] if at else ""
+                after = body[at + 1] if at + 1 < len(body) else ""
+                if (not before or before not in "<>/=") and (
+                    not after or after not in "=>"
+                ):
+                    return at
+        return -1
+
+    labels: list[tuple[str, str]] = []
+    theories: set[str] = set()
+    names: set[str] = set()
+    in_theory: str | None = None
+    assuming = False
+    definition_count = 0
+    theory_decls = 0
+    for raw in units:
+        unit = _collapse(raw)
+        if unit.endswith(";"):
+            unit = unit[:-1].rstrip()
+        if not unit:
+            return []
+
+        def _named(name: str) -> bool:
+            if name in names or name.lower() in _PVS_KEYWORDS:
+                return False
+            names.add(name)
+            return True
+
+        header = re.fullmatch(
+            r"(" + _PVS_NAME + r")\s*(?:\[[^\]]*\])?\s*:\s*THEORY\s+BEGIN",
+            unit,
+            re.IGNORECASE,
+        )
+        if header:
+            if in_theory is not None or assuming:
+                return []
+            if header.group(1) in theories:
+                return []
+            if header.group(1).lower() in _PVS_KEYWORDS:
+                return []
+            theories.add(header.group(1))
+            in_theory = header.group(1)
+            names = set()
+            theory_decls = 0
+            labels.append(("理论", unit))
+            continue
+        if in_theory is None:
+            return []
+        exporting = re.fullmatch(
+            r"EXPORTING\s+(.+?)\s+END\s+(" + _PVS_NAME + r")",
+            unit,
+            re.IGNORECASE,
+        )
+        if exporting:
+            if assuming or exporting.group(2) != in_theory:
+                return []
+            if theory_decls == 0:
+                return []
+            labels.append(("导出", unit))
+            in_theory = None
+            continue
+        ending = re.fullmatch(r"END\s+(" + _PVS_NAME + r")", unit, re.IGNORECASE)
+        if ending:
+            if assuming or ending.group(1) != in_theory:
+                return []
+            if theory_decls == 0:
+                return []
+            labels.append(("结束", unit))
+            in_theory = None
+            continue
+        if unit.upper() == "ENDASSUMING":
+            if not assuming:
+                return []
+            assuming = False
+            labels.append(("假设", unit))
+            continue
+        body = unit
+        if re.match(r"ASSUMING\b", body, re.IGNORECASE):
+            if assuming:
+                return []
+            assuming = True
+            body = body[len("ASSUMING") :].strip()
+            if not body:
+                return []
+        if re.match(r"IMPORTING\b", body, re.IGNORECASE):
+            if assuming or not body[len("IMPORTING") :].strip():
+                return []
+            labels.append(("导入", unit))
+            continue
+        directive = re.match(
+            r"(CONVERSION|AUTO_REWRITE[+-]?)\b\s*(.*)$",
+            body,
+            re.IGNORECASE,
+        )
+        if directive:
+            if assuming or not directive.group(2).strip():
+                return []
+            theory_decls += 1
+            label = "转换" if directive.group(1).upper() == "CONVERSION" else "重写"
+            labels.append((label, unit))
+            continue
+        colon = _top_colon(body)
+        if colon < 0:
+            return []
+        head = body[:colon].strip()
+        rest = body[colon + 1 :].strip()
+        if not head or not rest:
+            return []
+        # 数据类型：name[参数]: DATATYPE BEGIN
+        # ... END name，尾名须与声明名一致。
+        datatype = re.fullmatch(
+            r"(" + _PVS_NAME + r")\s*(?:\[[^\]]*\])?",
+            head,
+        )
+        data_rest = re.fullmatch(
+            r"(DATATYPE|CODATATYPE)\s+BEGIN\s+(.+)\s+END\s+(" + _PVS_NAME + r")",
+            rest,
+            re.IGNORECASE,
+        )
+        if data_rest:
+            if assuming or not datatype:
+                return []
+            if data_rest.group(3) != datatype.group(1):
+                return []
+            if not _named(datatype.group(1)):
+                return []
+            theory_decls += 1
+            definition_count += 1
+            label = (
+                "数据类型" if data_rest.group(1).upper() == "DATATYPE" else "余数据类型"
+            )
+            labels.append((label, unit))
+            continue
+        if re.match(r"(?:DATATYPE|CODATATYPE)\b", rest, re.IGNORECASE):
+            return []
+        # 声明头：单名（可带 ()/[] 参数）、运算
+        # 符名 (op)，或逗号分隔的多名（VAR/
+        # TYPE）。
+        decl_names: list[str] = []
+        single = re.fullmatch(
+            r"(" + _PVS_NAME + r")\s*(?:\([^()]*\)|\[[^\]]*\])?",
+            head,
+        )
+        operator = re.fullmatch(r"\(([^\w\s()]+)\)", head)
+        if single:
+            decl_names = [single.group(1)]
+        elif operator:
+            decl_names = [operator.group(1)]
+        else:
+            parts = [part.strip() for part in head.split(",")]
+            if len(parts) < 2 or not all(
+                re.fullmatch(_PVS_NAME, part) for part in parts
+            ):
+                return []
+            decl_names = parts
+        first_word = re.match(r"[^\W\d_][\w?!]*", rest)
+        kind = first_word.group(0).upper() if first_word else ""
+        after_kind = rest[len(kind) :].strip() if kind else rest
+        if kind in {"TYPE", "NONEMPTY_TYPE"} or rest.upper().startswith("TYPE+"):
+            if assuming:
+                return []
+            tail = after_kind
+            if rest.upper().startswith("TYPE+"):
+                tail = rest[len("TYPE+") :].strip()
+            if tail:
+                eq = _top_eq(tail)
+                if eq >= 0:
+                    if tail[:eq].strip() or not tail[eq + 1 :].strip():
+                        return []
+                elif not re.match(r"FROM\b\s*\S", tail, re.IGNORECASE):
+                    return []
+            for name in decl_names:
+                if not _named(name):
+                    return []
+            theory_decls += 1
+            definition_count += 1
+            labels.append(("类型", unit))
+            continue
+        if kind == "VAR":
+            if assuming or not after_kind:
+                return []
+            for name in decl_names:
+                if not _named(name):
+                    return []
+            theory_decls += 1
+            labels.append(("变量", unit))
+            continue
+        if len(decl_names) != 1:
+            return []
+        name = decl_names[0]
+        if kind == "ASSUMPTION":
+            if not assuming or not after_kind:
+                return []
+            if not _named(name):
+                return []
+            theory_decls += 1
+            labels.append(("假设", unit))
+            continue
+        if assuming:
+            return []
+        if kind in _PVS_FORMULAS:
+            if not after_kind or not _named(name):
+                return []
+            theory_decls += 1
+            definition_count += 1
+            labels.append((_PVS_FORMULAS[kind], unit))
+            continue
+        if kind == "JUDGEMENT":
+            if not after_kind or not _named(name):
+                return []
+            theory_decls += 1
+            definition_count += 1
+            labels.append(("判断", unit))
+            continue
+        if kind in {"MACRO", "RECURSIVE", "INDUCTIVE"}:
+            eq = _top_eq(after_kind)
+            if eq < 0 or not after_kind[eq + 1 :].strip():
+                return []
+            if not _named(name):
+                return []
+            theory_decls += 1
+            definition_count += 1
+            labels.append(("宏" if kind == "MACRO" else "定义", unit))
+            continue
+        if kind in {
+            "THEORY",
+            "BEGIN",
+            "END",
+            "IMPORTING",
+            "EXPORTING",
+            "ASSUMING",
+            "ENDASSUMING",
+        }:
+            return []
+        # 其余是带类型的定义或只有类型的声明。
+        eq = _top_eq(rest)
+        if eq >= 0:
+            if not rest[:eq].strip() or not rest[eq + 1 :].strip():
+                return []
+            label = "定义"
+        else:
+            label = "声明"
+        if not _named(name):
+            return []
+        theory_decls += 1
+        definition_count += 1
+        labels.append((label, unit))
+    if in_theory is not None or assuming or not theories:
+        return []
+    if definition_count == 0:
+        return []
+    lines = ["PVS 理论"]
+    for label, unit in labels:
+        lines.append(f"{label} {unit}")
+    if len(lines) > _MAX_PVS_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_PVS_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_pvs(document: Path) -> list[tuple[str, str]]:
+    """展开 PVS 理论 → [(text, URL)]。
+
+    与 ATS 程序同缓存口径（ADR-1046）：声明
+    抽成单个纯文本 .txt 进 typetype-import-
+    pvs 缓存；坏文件/没有定义回 []，调用方
+    按空包承接。只读本地文件，不调 PVS。行/
+    字数封顶同 ATS 程序。
+    """
+    if not document.name.lower().endswith(PVS_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-pvs")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "PVS", _pvs_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -66569,6 +67139,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_ats(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(PVS_SUFFIXES):
+            # ADR-1046：PVS 理论抽成单个文本进文本组（占
+            # 原文件在队列中的位置）；不存在的无从展开、不按后
+            # 缀照收（同 ATS 程序）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_pvs(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

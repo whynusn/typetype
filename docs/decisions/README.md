@@ -1062,6 +1062,7 @@
 | 1043 | [Dafny 程序 .dfy 导入](./1043-dafny-import.md) | 2026-12-27 | accepted |
 | 1044 | [F* 程序 .fst 导入](./1044-fstar-import.md) | 2026-12-27 | accepted |
 | 1045 | [ATS 程序 .dats 导入](./1045-ats-import.md) | 2026-12-27 | accepted |
+| 1046 | [PVS 理论 .pvs 导入](./1046-pvs-import.md) | 2026-12-27 | accepted |
 
 ---
 
