@@ -2157,6 +2157,16 @@ ISABELLE_SUFFIXES = (".thy",)
 # 拒绝，不调 Agda、不跟随 import。只认
 # .agda（.lagda 不认）。
 AGDA_SUFFIXES = (".agda",)
+# Idris 程序后缀（ADR-1042）：.idr 是
+# Idris / Idris 2 的模块文件（可选
+# module 名头、import、data/record/
+# interface/implementation、% 指令、
+# 签名与定义子句等顶层声明）。判定一律
+# name.lower().endswith；模块头形不符/
+# 未知声明/没有定义整份拒绝，不调
+# Idris、不跟随 import。只认 .idr
+# （.lidr 不认）。
+IDRIS_SUFFIXES = (".idr",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3371,6 +3381,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1041：夹内 Agda 证明同顶层口径展开，抽
                 # 出的正文占原文件位置。
                 for member_kind, member_url in _expand_agda(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(IDRIS_SUFFIXES):
+                # ADR-1042：夹内 Idris 程序同顶层口径展开，抽
+                # 出的正文占原文件位置。
+                for member_kind, member_url in _expand_idris(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -62805,6 +62821,458 @@ def _expand_agda(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Agda", _agda_lines(document))
 
 
+# ---- Idris 程序展开（ADR-1042） ----
+_MAX_IDRIS_LINES = 100_000
+_MAX_IDRIS_TEXT_CHARS = 16_000_000
+_IDRIS_IDENT = r"[^\W\d_][\w'’]*"
+_IDRIS_DOTTED = _IDRIS_IDENT + r"(?:\." + _IDRIS_IDENT + r")*"
+_IDRIS_KEYWORDS = {
+    "module",
+    "import",
+    "data",
+    "record",
+    "interface",
+    "implementation",
+    "namespace",
+    "mutual",
+    "parameters",
+    "using",
+    "where",
+    "let",
+    "in",
+    "case",
+    "of",
+    "if",
+    "then",
+    "else",
+    "do",
+    "with",
+    "rewrite",
+    "public",
+    "export",
+    "private",
+    "abstract",
+    "total",
+    "partial",
+    "covering",
+    "infix",
+    "infixl",
+    "infixr",
+    "prefix",
+    "postfix",
+    "syntax",
+    "constructor",
+    "forall",
+    "auto",
+    "implicit",
+    "Type",
+}
+_IDRIS_DIRECTIVES = {
+    "default",
+    "access",
+    "hide",
+    "name",
+    "language",
+    "flag",
+    "lib",
+    "link",
+    "include",
+    "dynamic",
+    "transform",
+    "freeze",
+    "unfreeze",
+    "builtin",
+    "foreign",
+    "export",
+    "ambiguity_depth",
+    "auto_implicit",
+    "prefix_record_projections",
+    "search_timeout",
+    "tcinline",
+    "inline",
+    "noinline",
+    "spec",
+    "unbound_implicits",
+    "logging",
+    "pair",
+    "rewrite",
+    "integerLit",
+    "stringLit",
+    "charLit",
+    "doubleLit",
+    "extern",
+    "macro",
+    "runElab",
+    "deprecated",
+    "hint",
+    "globalhint",
+    "defaulthint",
+    "mode",
+    "allow_overloads",
+    "overloadable",
+    "cg",
+    "codegen",
+    "eval",
+    "used",
+    "totality",
+    "partial_eval",
+    "unsafe",
+    "syntactic",
+    "void",
+    "world",
+    "canonically",
+    "noImplicit",
+    "implicits",
+}
+_IDRIS_PREFIX_WORDS = {
+    "public",
+    "export",
+    "private",
+    "abstract",
+    "total",
+    "partial",
+    "covering",
+    "inline",
+    "tcinline",
+    "noinline",
+}
+
+
+def _idris_lines(document: Path) -> list[str]:
+    """一份 Idris 程序 → 单元行（坏回空）。
+
+    .idr 是 Idris / Idris 2 的模块文件：可选
+    module 名头（无 where）、import、data/
+    record/interface/implementation、
+    namespace/mutual/parameters 块、% 指令、
+    infixl 等结合性声明、签名 name : Type 与
+    定义子句（name 模式 = 表达式，where/守卫
+    续行缩进）等顶层声明，-- 与 ||| 行注释、
+    {- -} 块注释可嵌套，字符串原样保留。顶
+    层声明须顶格、续行须缩进；各声明逐条折
+    成一行并带中文类别标签，只渲染不调
+    Idris、不求值、不跟随 import。编码走
+    decode_local_text 单点；文件封顶
+    64MiB，行/字数封顶同 Agda 证明。模块头
+    形不符、未知顶层声明、声明形不符、括号
+    不闭合、没有定义、重名整份拒绝。只认
+    .idr（.lidr 是 literate 形，不认）。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_IDRIS_LINES:
+        return []
+    if len(text) > _MAX_IDRIS_TEXT_CHARS:
+        return []
+
+    # 去注释（{- -} 可嵌套、-- 与 ||| 行注
+    # 释），字符串内不认注释，保留行结构供顶
+    # 格分段。未闭合注释/字符串整份拒绝。
+    cleaned: list[str] = []
+    index = 0
+    block_depth = 0
+    in_string = False
+    while index < len(text):
+        pair = text[index : index + 2]
+        char = text[index]
+        if block_depth:
+            if pair == "{-":
+                block_depth += 1
+                cleaned.append("  ")
+                index += 2
+            elif pair == "-}":
+                block_depth -= 1
+                cleaned.append("  ")
+                index += 2
+            else:
+                cleaned.append("\n" if char == "\n" else " ")
+                index += 1
+            continue
+        if in_string:
+            cleaned.append(char)
+            if char == "\\" and index + 1 < len(text):
+                cleaned.append(text[index + 1])
+                index += 2
+                continue
+            if char == '"':
+                in_string = False
+            elif char == "\n":
+                return []
+            index += 1
+            continue
+        if pair == "{-":
+            block_depth = 1
+            cleaned.append("  ")
+            index += 2
+        elif pair == "--" and (index + 2 >= len(text) or text[index + 2] in " \t\n"):
+            while index < len(text) and text[index] != "\n":
+                cleaned.append(" ")
+                index += 1
+        elif text[index : index + 3] == "|||":
+            while index < len(text) and text[index] != "\n":
+                cleaned.append(" ")
+                index += 1
+        elif char == '"':
+            in_string = True
+            cleaned.append(char)
+            index += 1
+        else:
+            cleaned.append(char)
+            index += 1
+    if block_depth or in_string:
+        return []
+
+    # 顶格分段：顶格行开新单元，缩进行续接；
+    # 空行不切单元。
+    units: list[list[str]] = []
+    for line in "".join(cleaned).splitlines():
+        expanded = line.expandtabs(8).rstrip()
+        if not expanded.strip():
+            continue
+        if not expanded[:1].isspace():
+            units.append([expanded.strip()])
+        elif units:
+            units[-1].append(expanded.strip())
+        else:
+            return []
+    if not units:
+        return []
+    # public export 等前缀可独占一行顶格，
+    # 与下一单元并成同一声明。
+    merged: list[list[str]] = []
+    pending: list[str] = []
+    for parts in units:
+        if len(parts) == 1 and all(
+            word in _IDRIS_PREFIX_WORDS for word in parts[0].split()
+        ):
+            pending.extend(parts)
+            continue
+        merged.append(pending + parts)
+        pending = []
+    if pending:
+        return []
+    units = merged
+
+    def _balanced(unit: str) -> bool:
+        stack: list[str] = []
+        pairs = {")": "(", "]": "[", "}": "{"}
+        in_str = False
+        pos = 0
+        while pos < len(unit):
+            char = unit[pos]
+            if in_str:
+                if char == "\\":
+                    pos += 1
+                elif char == '"':
+                    in_str = False
+            elif char == '"':
+                in_str = True
+            elif char in "([{":
+                stack.append(char)
+            elif char in ")]}":
+                if not stack or stack.pop() != pairs[char]:
+                    return False
+            pos += 1
+        return not stack and not in_str
+
+    labels: list[tuple[str, str]] = []
+    names: set[str] = set()
+    signed: set[str] = set()
+    definition_count = 0
+    seen_module = False
+    seen_declaration = False
+    for parts in units:
+        unit = " ".join(parts)
+        unit = re.sub(r"\s+", " ", unit).strip()
+        if not _balanced(unit):
+            return []
+        first = unit.split(None, 1)[0]
+        rest = unit[len(first) :].strip()
+        # 可见性/全称性前缀修饰其后的声明，剥
+        # 掉后同口径判（public export 两词连写
+        # 同款）。
+        prefix = ""
+        while first in _IDRIS_PREFIX_WORDS and rest:
+            prefix += first + " "
+            unit = rest
+            first = unit.split(None, 1)[0]
+            rest = unit[len(first) :].strip()
+        if first == "module":
+            if seen_declaration or seen_module or prefix:
+                return []
+            if len(parts) > 1 or not re.fullmatch(r"module\s+" + _IDRIS_DOTTED, unit):
+                return []
+            seen_module = True
+            labels.append(("模块", unit))
+            continue
+        seen_declaration = True
+        if first == "import":
+            if prefix or not re.fullmatch(
+                r"import\s+(?:public\s+)?"
+                + _IDRIS_DOTTED
+                + r"(?:\s+as\s+"
+                + _IDRIS_IDENT
+                + r")?",
+                unit,
+            ):
+                return []
+            labels.append(("导入", unit))
+        elif first.startswith("%"):
+            word = first[1:]
+            if prefix or word not in _IDRIS_DIRECTIVES or not rest:
+                return []
+            labels.append(("指令", unit))
+        elif first in {"data", "record", "interface"}:
+            match = re.match(first + r"\s+(" + _IDRIS_IDENT + r")\b(.*)", unit)
+            if not match:
+                return []
+            name = match.group(1)
+            tail = match.group(2).strip()
+            if name in names or name in _IDRIS_KEYWORDS:
+                return []
+            if first == "data":
+                # data N = C | … 或 data N : T
+                # where C : … 或 data N params
+                # where …，三形须有构造子。
+                if "=" in parts[0]:
+                    if not parts[0].split("=", 1)[1].strip():
+                        return []
+                elif parts[0].endswith("where"):
+                    if len(parts) < 2 or not any(
+                        " : " in f" {ctor} " for ctor in parts[1:]
+                    ):
+                        return []
+                else:
+                    return []
+            elif first == "record":
+                if not parts[0].endswith("where") or len(parts) < 2:
+                    return []
+                if not any(
+                    " : " in f" {field} " or field.startswith("constructor ")
+                    for field in parts[1:]
+                ):
+                    return []
+            else:
+                if not parts[0].endswith("where") or len(parts) < 2:
+                    return []
+                if not any(" : " in f" {meth} " for meth in parts[1:]):
+                    return []
+            if not tail:
+                return []
+            names.add(name)
+            signed.add(name)
+            definition_count += 1
+            label = {"data": "数据", "record": "记录", "interface": "接口"}[first]
+            labels.append((label, prefix + unit))
+        elif first == "implementation":
+            if not rest:
+                return []
+            if parts[0].endswith("where") and len(parts) < 2:
+                return []
+            if not parts[0].endswith("where") and len(parts) > 1:
+                return []
+            definition_count += 1
+            labels.append(("实现", prefix + unit))
+        elif first in {"namespace", "mutual", "parameters", "using"}:
+            if first == "namespace" and not re.fullmatch(
+                r"namespace\s+" + _IDRIS_DOTTED, parts[0]
+            ):
+                return []
+            if first == "mutual" and parts[0] != "mutual":
+                return []
+            if first in {"parameters", "using"} and not rest:
+                return []
+            if len(parts) < 2:
+                return []
+            definition_count += 1
+            label = {
+                "namespace": "命名空间",
+                "mutual": "互递归",
+                "parameters": "参数",
+                "using": "使用",
+            }[first]
+            labels.append((label, prefix + unit))
+        elif first in {"infix", "infixl", "infixr", "prefix", "postfix"}:
+            if not re.fullmatch(first + r"\s+\d+\s+\S+(?:\s*,\s*\S+)*", unit):
+                return []
+            label = {
+                "infix": "中缀",
+                "infixl": "中缀",
+                "infixr": "中缀",
+                "prefix": "前缀",
+                "postfix": "后缀",
+            }[first]
+            labels.append((label, unit))
+        elif first == "syntax":
+            if not rest or "=" not in rest:
+                return []
+            labels.append(("语法", unit))
+        elif re.fullmatch(_IDRIS_IDENT + r"|\([^()\s]+\)", first) and (
+            rest.startswith(":") or rest.startswith(" :")
+        ):
+            # 签名 name : Type（算子名 (+) 同款）。
+            name = first.strip("()")
+            if name in _IDRIS_KEYWORDS or name in names:
+                return []
+            if not rest.lstrip(":").strip():
+                return []
+            names.add(name)
+            signed.add(name)
+            definition_count += 1
+            labels.append(("签名", prefix + unit))
+        elif " = " in f" {unit} " and (
+            first in signed
+            or re.fullmatch(_IDRIS_IDENT, first)
+            and first not in _IDRIS_KEYWORDS
+        ):
+            # 定义子句 name 模式 = 表达式（守卫
+            # |、with、where 续行同单元）；Idris
+            # 允许无先行签名，首次出现即登记。
+            name = first
+            if name not in signed:
+                if name in names:
+                    return []
+                names.add(name)
+                signed.add(name)
+                definition_count += 1
+            labels.append(("定义", prefix + unit))
+        else:
+            return []
+    if definition_count == 0:
+        return []
+    lines = ["Idris 程序"]
+    for label, unit in labels:
+        lines.append(f"{label} {unit}")
+    if len(lines) > _MAX_IDRIS_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_IDRIS_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_idris(document: Path) -> list[tuple[str, str]]:
+    """展开 Idris 程序 → [(text, URL)]。
+
+    与 Agda 证明同缓存口径（ADR-1042）：声
+    明抽成单个纯文本 .txt 进 typetype-
+    import-idris 缓存；坏文件/没有定义回
+    []，调用方按空包承接。只读本地文件，
+    不调 Idris。行/字数封顶同 Agda 证明。
+    """
+    if not document.name.lower().endswith(IDRIS_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-idris")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Idris", _idris_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -64571,6 +65039,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_agda(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(IDRIS_SUFFIXES):
+            # ADR-1042：Idris 程序抽成单个文本进文本组（占
+            # 原文件在队列中的位置）；不存在的无从展开、不按后
+            # 缀照收（同 Agda 证明）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_idris(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
