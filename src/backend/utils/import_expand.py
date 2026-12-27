@@ -2249,6 +2249,15 @@ MLW_SUFFIXES = (".mlw",)
 # 没有定义整份拒绝，不调 Maude、不
 # 验证。
 MAUDE_SUFFIXES = (".maude",)
+# K 规约后缀（ADR-1051）：.k 是 K
+# Framework 重写规约文件（requires
+# 文件依赖、module/endmodule 模块、
+# syntax/configuration/rule 等声明
+# 以行首关键字切分）。判定一律
+# name.lower().endswith；未知顶层/
+# 没有定义整份拒绝，不调 K 工具、不
+# 验证。
+K_SUFFIXES = (".k",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3517,6 +3526,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1050：夹内 Maude 规约同顶层口径展开，
                 # 抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_maude(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(K_SUFFIXES):
+                # ADR-1051：夹内 K 规约同顶层口径展开，
+                # 抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_k(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -67329,6 +67344,389 @@ def _expand_maude(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "MAUDE", _maude_lines(document))
 
 
+# ---- K 规约展开（ADR-1051） ----
+_MAX_K_LINES = 100_000
+_MAX_K_TEXT_CHARS = 16_000_000
+_K_MODULE_NAME = r"[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*"
+_K_SORT = r"#?[A-Z][A-Za-z0-9]*(?:\{[^{}]*\})?"
+_K_LABELS = {
+    "imports": "导入",
+    "syntax": "语法",
+    "configuration": "配置",
+    "rule": "规则",
+    "context": "上下文",
+    "alias": "规则别名",
+    "claim": "断言",
+}
+_K_DEFS = {"syntax", "configuration", "rule", "context", "alias", "claim"}
+_K_KEYWORDS = set(_K_LABELS) | {
+    "module",
+    "endmodule",
+    "requires",
+    "priority",
+    "left",
+    "right",
+    "non-assoc",
+    "public",
+    "private",
+    "ensures",
+    "HOLE",
+}
+
+
+def _k_lines(document: Path) -> list[str]:
+    """一份 K 规约 → 单元行（坏回空）。
+
+    .k 是 K Framework 重写规约文件：顶层
+    requires "file.k" 文件依赖（只许在模块
+    之前）与 module NAME ... endmodule
+    模块（模块名可含连字符/数字；参数化
+    module NAME{Sort} 不认，整份拒绝），模
+    块内 imports/syntax（含 priority/
+    left/right/non-assoc 形）/
+    configuration/rule/context/alias/
+    claim 声明以行首关键字切分，深缩进续
+    行折一行，// 行注释与 /* */ 块注释
+    （字符串内不认），字符串字面量原样保
+    留。括号 ()/[]/{} 配平；尖括号不计入
+    括号配平，configuration 的
+    <tag>...</tag> 单独校验标签配对。模
+    块头与各声明逐条带中文类别标签，只渲
+    染不调 K 工具、不验证。编码走
+    decode_local_text 单点；文件封顶
+    64MiB，行/字数封顶同 Maude 规约。未
+    知顶层、未知声明关键字、声明形不符、
+    模块未闭合、没有定义（仅
+    imports/requires）、模块重名整份拒
+    绝。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_K_LINES:
+        return []
+    if len(text) > _MAX_K_TEXT_CHARS:
+        return []
+
+    # 去 // 行注释与 /* */ 块注释（不嵌
+    # 套），字符串内不认注释。未闭合字符
+    # 串/块注释整份拒绝。
+    cleaned: list[str] = []
+    index = 0
+    in_string = False
+    in_block = False
+    while index < len(text):
+        char = text[index]
+        if in_block:
+            if text.startswith("*/", index):
+                cleaned.extend("  ")
+                index += 2
+                in_block = False
+            else:
+                cleaned.append("\n" if char == "\n" else " ")
+                index += 1
+            continue
+        if in_string:
+            cleaned.append(char)
+            if char == "\\" and index + 1 < len(text):
+                cleaned.append(text[index + 1])
+                index += 2
+                continue
+            if char == '"':
+                in_string = False
+            elif char == "\n":
+                return []
+            index += 1
+            continue
+        if char == '"':
+            in_string = True
+            cleaned.append(char)
+            index += 1
+        elif text.startswith("/*", index):
+            in_block = True
+            cleaned.extend("  ")
+            index += 2
+        elif text.startswith("//", index):
+            while index < len(text) and text[index] != "\n":
+                cleaned.append(" ")
+                index += 1
+        else:
+            cleaned.append(char)
+            index += 1
+    if in_string or in_block:
+        return []
+    source = "".join(cleaned)
+
+    def _mask_strings(chunk: str) -> str:
+        out: list[str] = []
+        quoted = False
+        at = 0
+        while at < len(chunk):
+            char = chunk[at]
+            if quoted:
+                out.append("\n" if char == "\n" else " ")
+                if char == "\\" and at + 1 < len(chunk):
+                    out.append(" ")
+                    at += 2
+                    continue
+                if char == '"':
+                    quoted = False
+                at += 1
+                continue
+            if char == '"':
+                quoted = True
+                out.append(" ")
+            else:
+                out.append(char)
+            at += 1
+        return "".join(out)
+
+    masked = _mask_strings(source)
+    # 括号配平：深度为负或不归零拒绝（字符
+    # 串内不计；尖括号不计，configuration
+    # 标签另行配对）。
+    bracket_depth = 0
+    for char in masked:
+        if char in "([{":
+            bracket_depth += 1
+        elif char in ")]}":
+            bracket_depth -= 1
+            if bracket_depth < 0:
+                return []
+    if bracket_depth:
+        return []
+
+    def _collapse(unit: str) -> str:
+        out: list[str] = []
+        quoted = False
+        pending_space = False
+        at = 0
+        while at < len(unit):
+            char = unit[at]
+            if quoted:
+                out.append(char)
+                if char == "\\" and at + 1 < len(unit):
+                    out.append(unit[at + 1])
+                    at += 2
+                    continue
+                if char == '"':
+                    quoted = False
+                at += 1
+                continue
+            if char == '"':
+                if pending_space and out:
+                    out.append(" ")
+                pending_space = False
+                quoted = True
+                out.append(char)
+            elif char.isspace():
+                pending_space = True
+            else:
+                if pending_space and out:
+                    out.append(" ")
+                pending_space = False
+                out.append(char)
+            at += 1
+        return "".join(out).strip()
+
+    # 顶层切分：requires 行（模块之前）与
+    # module 头一行、endmodule 行收尾；其
+    # 余顶层非空行整份拒绝。
+    requires: list[str] = []
+    modules: list[tuple[str, list[str]]] = []
+    lines_raw = source.splitlines()
+    at = 0
+    while at < len(lines_raw):
+        line = lines_raw[at].strip()
+        if not line:
+            at += 1
+            continue
+        req = re.fullmatch(r'requires\s+"([^"\\]+)"', line)
+        if req:
+            if modules or not req.group(1).lower().endswith(".k"):
+                return []
+            if req.group(1) in requires:
+                return []
+            requires.append(req.group(1))
+            at += 1
+            continue
+        header = re.fullmatch(r"module\s+(" + _K_MODULE_NAME + r")", line)
+        if not header or header.group(1) in _K_KEYWORDS:
+            return []
+        name = header.group(1)
+        inner: list[str] = []
+        at += 1
+        closed = False
+        while at < len(lines_raw):
+            current = lines_raw[at]
+            if current.strip() == "endmodule":
+                closed = True
+                at += 1
+                break
+            inner.append(current)
+            at += 1
+        if not closed:
+            return []
+        modules.append((name, inner))
+    if not modules:
+        return []
+    if len({name for name, _ in modules}) != len(modules):
+        return []
+
+    rendered: list[str] = ["K 规约"]
+    for dep in requires:
+        rendered.append(f'文件依赖 requires "{dep}"')
+    definition_count = 0
+    for name, inner in modules:
+        # 模块内声明切分：行首（去缩进后）关
+        # 键字起新声明；深于声明行的续行与
+        # |/requires/ensures 起头的续行折进
+        # 当前声明；其余行（未知声明关键字
+        # 等）整份拒绝。
+        units: list[list[str]] = []
+        decl_indent = 0
+        for line in inner:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            indent = len(line) - len(line.lstrip())
+            head = re.match(r"[A-Za-z]+(?:-[A-Za-z]+)?(?=[\s\[]|$)", stripped)
+            keyword = head.group(0) if head else ""
+            if keyword in _K_LABELS:
+                units.append([line])
+                decl_indent = indent
+            elif units and (
+                indent > decl_indent
+                or stripped.startswith("|")
+                or re.match(r"(?:requires|ensures)\b", stripped)
+            ):
+                units[-1].append(line)
+            else:
+                return []
+        if not units:
+            return []
+        rendered.append(f"模块 module {name}")
+        for raw_unit in units:
+            unit = _collapse("\n".join(raw_unit))
+            keyword = re.match(r"[A-Za-z]+", unit).group(0)
+            body = unit[len(keyword) :].strip()
+            if not body:
+                return []
+            masked_body = _mask_strings(body)
+            if keyword == "imports":
+                if not re.fullmatch(
+                    r"(?:(?:public|private)\s+)?" + _K_MODULE_NAME, body
+                ):
+                    return []
+                target = body.split()[-1]
+                if target in _K_KEYWORDS:
+                    return []
+            elif keyword == "syntax":
+                prio = re.fullmatch(r"priority\s+(.+)", body)
+                assoc = re.fullmatch(r"(?:left|right|non-assoc)\s+(.+)", masked_body)
+                if prio:
+                    sides = masked_body[prio.start(1) :].split(">")
+                    start = prio.start(1)
+                    orig = []
+                    for side in sides:
+                        orig.append(body[start : start + len(side)])
+                        start += len(side) + 1
+                    if len(sides) < 2 or any(not side.strip() for side in orig):
+                        return []
+                elif assoc:
+                    if "::=" in masked_body:
+                        return []
+                else:
+                    decl = re.fullmatch(_K_SORT + r"\s*::=\s*(.+)", body)
+                    if not decl:
+                        return []
+                    # 产生式按顶层 | 切分，每段非空。
+                    depth = 0
+                    segment = ""
+                    segments: list[str] = []
+                    offset = decl.start(1)
+                    for pos, char in enumerate(masked_body[offset:]):
+                        if char in "([{":
+                            depth += 1
+                        elif char in ")]}":
+                            depth -= 1
+                        if char == "|" and depth == 0:
+                            segments.append(segment)
+                            segment = ""
+                        else:
+                            segment += body[offset + pos]
+                    segments.append(segment)
+                    if any(not seg.strip() for seg in segments):
+                        return []
+            elif keyword == "configuration":
+                # 尖括号标签配对：<tag ...> 与
+                # </tag> 栈式配平，至少一对。
+                tags = re.findall(
+                    r"<(/?)([A-Za-z][\w-]*)"
+                    r"(?:\s[^<>]*)?(/?)>",
+                    masked_body,
+                )
+                if not tags:
+                    return []
+                stack: list[str] = []
+                pairs = 0
+                for closing, tag, self_closing in tags:
+                    if self_closing:
+                        pairs += 1
+                    elif closing:
+                        if not stack or stack.pop() != tag:
+                            return []
+                        pairs += 1
+                    else:
+                        stack.append(tag)
+                if stack or pairs == 0:
+                    return []
+            elif keyword in {"rule", "alias", "claim"}:
+                at_arrow = masked_body.find("=>")
+                if at_arrow < 0:
+                    return []
+                lhs = re.sub(r"^\[[^\]]*\]\s*:\s*", "", body[:at_arrow]).strip()
+                if not lhs or not body[at_arrow + 2 :].strip():
+                    return []
+            elif keyword == "context":
+                if not re.search(r"\bHOLE\b", masked_body) and (
+                    "=>" not in masked_body
+                ):
+                    return []
+            if keyword in _K_DEFS:
+                definition_count += 1
+            rendered.append(f"{_K_LABELS[keyword]} {unit}")
+    if definition_count == 0:
+        return []
+    if len(rendered) > _MAX_K_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_K_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_k(document: Path) -> list[tuple[str, str]]:
+    """展开 K 规约 → [(text, URL)]。
+
+    与 Maude 规约同缓存口径（ADR-1051）：
+    声明抽成单个纯文本 .txt 进 typetype-
+    import-k 缓存；坏文件/没有定义回 []，
+    调用方按空包承接。只读本地文件，不调
+    K 工具。行/字数封顶同 Maude 规约。
+    """
+    if not document.name.lower().endswith(K_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-k")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "K", _k_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -69176,6 +69574,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_maude(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(K_SUFFIXES):
+            # ADR-1051：K 规约抽成单个文本进文本组（占
+            # 原文件在队列中的位置）；不存在的无从展开、不按后
+            # 缀照收（同 Maude 规约）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_k(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

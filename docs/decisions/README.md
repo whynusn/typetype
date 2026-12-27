@@ -1067,6 +1067,7 @@
 | 1048 | [Viper 程序 .vpr 导入](./1048-vpr-import.md) | 2026-12-27 | accepted |
 | 1049 | [Why3 程序 .mlw 导入](./1049-mlw-import.md) | 2026-12-27 | accepted |
 | 1050 | [Maude 规约 .maude 导入](./1050-maude-import.md) | 2026-12-27 | accepted |
+| 1051 | [K 规约 .k 导入](./1051-k-import.md) | 2026-12-27 | accepted |
 
 ---
 
