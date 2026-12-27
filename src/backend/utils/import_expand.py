@@ -2303,6 +2303,12 @@ PNML_SUFFIXES = (".pnml",)
 # 根与后缀不对账整份拒绝，不调
 # Rodin、不生成证明义务。
 EVENTB_SUFFIXES = (".bum", ".buc")
+# Tamarin 后缀（ADR-1058）：.spthy 是
+# 安全协议理论形（theory … begin …
+# end）。判定一律
+# name.lower().endswith；未知顶层
+# 单元整份拒绝，不调 Tamarin、不证明。
+SPTHY_SUFFIXES = (".spthy",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3613,6 +3619,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1057：夹内 Event-B 同顶层口径
                 # 展开，抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_eventb(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(SPTHY_SUFFIXES):
+                # ADR-1058：夹内 Tamarin 同顶层口径
+                # 展开，抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_spthy(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -69813,6 +69825,330 @@ def _expand_eventb(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Event-B", _eventb_lines(document))
 
 
+# ---- Tamarin 展开（ADR-1058） ----
+_MAX_SPTHY_LINES = 100_000
+_MAX_SPTHY_TEXT_CHARS = 16_000_000
+_SPTHY_IDENT = r"[A-Za-z][A-Za-z0-9_]*"
+_SPTHY_BUILTINS = {
+    "asymmetric-encryption",
+    "bilinear-pairing",
+    "diffie-hellman",
+    "hashing",
+    "multiset",
+    "natural-numbers",
+    "reliable-channel",
+    "revealing-signing",
+    "signing",
+    "symmetric-encryption",
+    "xor",
+}
+_SPTHY_HEADS = (
+    "builtins",
+    "functions",
+    "equations",
+    "rule",
+    "lemma",
+    "restriction",
+    "predicates",
+    "options",
+)
+
+
+def _spthy_lines(document: Path) -> list[str]:
+    """一份 Tamarin 理论 → 顶层单元行（坏回空）。
+
+    .spthy 是 Tamarin 安全协议理论：
+    theory 名 begin … end，内含
+    builtins/functions/equations 声明、
+    rule 规则（[前提] --[动作]-> [结论]）、
+    lemma/restriction 引理与限制（公式
+    在双引号里）、predicates 谓词与
+    options。/* */ 块注释（可嵌套）去
+    掉，字符串原样保留。逐顶层单元带
+    中文类别标签渲染，只渲染不调
+    Tamarin、不证明。编码走
+    decode_local_text 单点；文件封顶
+    64MiB，行/字数封顶同 Event-B。理
+    论头尾不对账、没有规则、规则/引理/
+    限制重名、未知顶层单元、未知
+    builtin、公式缺失整份拒绝；不读外
+    部文件（无 include 形）。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_SPTHY_LINES:
+        return []
+    if len(text) > _MAX_SPTHY_TEXT_CHARS:
+        return []
+
+    # 去 /* */ 块注释（嵌套），字符串内
+    # 不动；未闭合注释/字符串整份拒绝。
+    cleaned: list[str] = []
+    index = 0
+    depth = 0
+    in_string = False
+    while index < len(text):
+        char = text[index]
+        if depth:
+            if text.startswith("/*", index):
+                depth += 1
+                cleaned.extend("  ")
+                index += 2
+            elif text.startswith("*/", index):
+                depth -= 1
+                cleaned.extend("  ")
+                index += 2
+            else:
+                cleaned.append("\n" if char == "\n" else " ")
+                index += 1
+            continue
+        if in_string:
+            cleaned.append(char)
+            if char == "\\" and index + 1 < len(text):
+                cleaned.append(text[index + 1])
+                index += 2
+                continue
+            if char == '"':
+                in_string = False
+            index += 1
+            continue
+        if char == '"':
+            in_string = True
+            cleaned.append(char)
+            index += 1
+        elif text.startswith("/*", index):
+            depth = 1
+            cleaned.extend("  ")
+            index += 2
+        else:
+            cleaned.append(char)
+            index += 1
+    if depth or in_string:
+        return []
+    source = "".join(cleaned)
+
+    # 掩码字符串内容（等长），供括号配平
+    # 与顶层单元切分；原文按下标取段。
+    masked_chars = list(source)
+    index = 0
+    while index < len(source):
+        if source[index] != '"':
+            index += 1
+            continue
+        index += 1
+        while index < len(source) and source[index] != '"':
+            if source[index] == "\\":
+                masked_chars[index] = " "
+                index += 1
+                if index < len(source):
+                    masked_chars[index] = "\n" if source[index] == "\n" else " "
+                    index += 1
+                continue
+            if source[index] != "\n":
+                masked_chars[index] = " "
+            index += 1
+        index += 1
+    masked = "".join(masked_chars)
+
+    bracket_depth = 0
+    for char in masked:
+        if char in "([{":
+            bracket_depth += 1
+        elif char in ")]}":
+            bracket_depth -= 1
+            if bracket_depth < 0:
+                return []
+    if bracket_depth:
+        return []
+
+    def _collapse(unit: str) -> str:
+        return " ".join(unit.split())
+
+    def _split_top(chunk: str, sep: str) -> list[str]:
+        parts: list[str] = []
+        level = 0
+        start = 0
+        for at, char in enumerate(chunk):
+            if char in "([{":
+                level += 1
+            elif char in ")]}":
+                level -= 1
+            elif char == sep and level == 0:
+                parts.append(chunk[start:at])
+                start = at + 1
+        parts.append(chunk[start:])
+        return parts
+
+    header = re.match(
+        r"\s*theory\s+(" + _SPTHY_IDENT + r")\s+begin\b",
+        masked,
+    )
+    if not header:
+        return []
+    theory_name = header.group(1)
+    body_start = header.end()
+
+    # 顶层单元边界：括号深度 0 处的单元
+    # 关键字（掩码后公式里的词不算）。
+    starts: list[tuple[int, str]] = []
+    level = 0
+    for match in re.finditer(r"[A-Za-z]+|[\[\](){}]", masked):
+        token = match.group(0)
+        if token in "([{":
+            level += 1
+        elif token in ")]}":
+            level -= 1
+        elif (
+            level == 0
+            and match.start() >= body_start
+            and token in _SPTHY_HEADS + ("end",)
+        ):
+            starts.append((match.start(), token))
+    if not starts or starts[-1][1] != "end":
+        return []
+    end_at, _ = starts[-1]
+    if masked[end_at + 3 :].strip():
+        return []
+    if masked[body_start : starts[0][0]].strip():
+        return []
+
+    rendered: list[str] = [f"Tamarin 理论 {theory_name}"]
+    seen_names: set[str] = set()
+    rules = 0
+    labels = {
+        "builtins": "内置",
+        "functions": "函数",
+        "equations": "方程",
+        "rule": "规则",
+        "lemma": "引理",
+        "restriction": "限制",
+        "predicates": "谓词",
+        "options": "选项",
+    }
+    for pos, (start, head) in enumerate(starts[:-1]):
+        stop = starts[pos + 1][0]
+        segment = source[start:stop].strip()
+        masked_segment = masked[start:stop].strip()
+        rest = segment[len(head) :].strip()
+        masked_rest = masked_segment[len(head) :].strip()
+        if head == "builtins":
+            if not rest.startswith(":"):
+                return []
+            names = [part.strip() for part in rest[1:].split(",")]
+            if not names or any(name not in _SPTHY_BUILTINS for name in names):
+                return []
+        elif head == "functions":
+            if not rest.startswith(":"):
+                return []
+            items = [part.strip() for part in _split_top(rest[1:], ",")]
+            if not items or any(not item for item in items):
+                return []
+            for item in items:
+                if not re.fullmatch(
+                    _SPTHY_IDENT + r"\s*/\s*[0-9]+"
+                    r"(?:\s*\[\s*private\s*\])?",
+                    item,
+                ):
+                    return []
+        elif head == "equations":
+            if not rest.startswith(":"):
+                return []
+            items = [part.strip() for part in _split_top(rest[1:], ",")]
+            if not items or any(not item for item in items):
+                return []
+            for item in items:
+                lhs, eq, rhs = item.partition("=")
+                if not eq or not lhs.strip() or not rhs.strip():
+                    return []
+                if rhs.lstrip().startswith("="):
+                    return []
+        elif head == "rule":
+            match = re.fullmatch(
+                r"(?:\([^()]*\)\s*)?(" + _SPTHY_IDENT + r")"
+                r"(?:\s*\[[^\]]*\])?\s*:\s*"
+                r"(?:let\b.*?\bin\s+)?"
+                r"\[([^\]]*)\]\s*(?:--\[([^\]]*)\]->|-->)\s*"
+                r"\[([^\]]*)\]",
+                rest,
+                re.DOTALL,
+            )
+            if not match:
+                return []
+            name = match.group(1)
+            if name in seen_names:
+                return []
+            seen_names.add(name)
+            conclusion = match.group(4).strip()
+            if not conclusion:
+                return []
+            for facts in (match.group(2), match.group(4)):
+                if facts.strip():
+                    items = [p.strip() for p in _split_top(facts, ",")]
+                    if any(not re.match(r"!?[A-Za-z]", item) for item in items):
+                        return []
+            rules += 1
+        elif head in ("lemma", "restriction"):
+            match = re.fullmatch(
+                r"(" + _SPTHY_IDENT + r")"
+                r"(?:\s*\[[^\]]*\])?\s*:\s*"
+                r"(?:(?:all-traces|exists-trace)\s+)?"
+                r'"(.*)"',
+                rest,
+                re.DOTALL,
+            )
+            if not match or not match.group(2).strip():
+                return []
+            if head == "restriction" and re.search(
+                r"\b(?:all-traces|exists-trace)\b", masked_rest
+            ):
+                return []
+            name = match.group(1)
+            if name in seen_names:
+                return []
+            seen_names.add(name)
+        elif head == "predicates":
+            if not rest.startswith(":") or "<=>" not in rest:
+                return []
+            body = rest[1:].strip()
+            if not re.match(_SPTHY_IDENT + r"\s*\(", body):
+                return []
+        elif head == "options":
+            if not rest.startswith(":") or not rest[1:].strip():
+                return []
+        rendered.append(f"{labels[head]} {_collapse(segment)}")
+    if not rules:
+        return []
+    if len(rendered) > _MAX_SPTHY_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_SPTHY_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_spthy(document: Path) -> list[tuple[str, str]]:
+    """展开 Tamarin 理论 → [(text, URL)]。
+
+    与 Event-B 同缓存口径（ADR-1058）：
+    顶层单元抽成单个纯文本 .txt 进
+    typetype-import-spthy 缓存；坏文件/
+    没有规则回 []，调用方按空包承接。
+    只读本地文件，不调 Tamarin。行/字
+    数封顶同 Event-B。
+    """
+    if not document.name.lower().endswith(SPTHY_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-spthy")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Tamarin", _spthy_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -71723,6 +72059,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_eventb(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(SPTHY_SUFFIXES):
+            # ADR-1058：Tamarin 抽成单个文本进文本
+            # 组（占原文件在队列中的位置）；不存在的无从
+            # 展开、不按后缀照收（同 Event-B）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_spthy(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
