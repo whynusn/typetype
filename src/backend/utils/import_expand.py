@@ -2289,6 +2289,13 @@ LUSTRE_SUFFIXES = (".lus",)
 # 顶层/没有进程或系统整份拒绝，不调
 # UPPAAL 验证器、不验证。
 XTA_SUFFIXES = (".xta",)
+# Petri 网后缀（ADR-1056）：.pnml 是
+# Petri 网交换形（net/page/
+# place/transition/arc）。
+# 判定一律 name.lower().endswith；未知
+# 元素/弧两端不对账整份拒绝，不调
+# Petri 网工具、不做可达性分析。
+PNML_SUFFIXES = (".pnml",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3587,6 +3594,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1055：夹内 UPPAAL 模型同顶层口径
                 # 展开，抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_xta(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(PNML_SUFFIXES):
+                # ADR-1056：夹内 Petri 网同顶层口径
+                # 展开，抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_pnml(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -69283,6 +69296,288 @@ def _expand_xta(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "UPPAAL", _xta_lines(document))
 
 
+# ---- Petri 网展开（ADR-1056） ----
+_MAX_PNML_LINES = 100_000
+_MAX_PNML_TEXT_CHARS = 16_000_000
+_PNML_NS = "http://www.pnml.org/version-2009/grammar/pnml"
+
+
+def _pnml_lines(document: Path) -> list[str]:
+    """一份 Petri 网 PNML → 网元素行（坏回空）。
+
+    .pnml 是 Petri 网交换形（根 pnml，
+    net 内 page/place/transition/arc，
+    库所可带 initialMarking、弧可带
+    inscription，另有 referencePlace/
+    referenceTransition 跨页引用）。
+    逐元素带中文类别标签渲染，只渲染
+    不调 Petri 网工具、不做可达性分
+    析。XML 走 _parse_outline_xml 有界
+    单点（ENTITY 声明拒绝、GBK 编码声
+    明回落）；文件封顶 64MiB，行/字数
+    封顶同 UPPAAL。根不对、命名空间不
+    对、没有 net、id 缺失或重名、弧两
+    端未声明或同为库所/同为变迁（Petri
+    网须二部）、引用指向错类、初始标记
+    非非负整数、未知元素整份拒绝；不读
+    外部文件，graphics/toolspecific 只
+    跳过不渲染。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None:
+        return []
+
+    def uri_of(element: ElementTree.Element) -> str:
+        if element.tag.startswith("{"):
+            return element.tag[1:].split("}", 1)[0]
+        return ""
+
+    root_uri = uri_of(root)
+    if _local_tag(root.tag).lower() != "pnml":
+        return []
+    if root_uri not in ("", _PNML_NS):
+        return []
+
+    class Bad(Exception):
+        pass
+
+    lines: list[str] = ["Petri 网"]
+    state = {"total": len(lines[0]), "nodes": 0}
+
+    def add(line: str) -> None:
+        line = " ".join(line.split())
+        if not line:
+            return
+        if len(lines) >= _MAX_PNML_LINES:
+            raise Bad
+        if state["total"] + len(line) > _MAX_PNML_TEXT_CHARS:
+            raise Bad
+        state["total"] += len(line)
+        lines.append(line)
+
+    def tick(depth: int) -> None:
+        state["nodes"] += 1
+        if depth > 100 or state["nodes"] > 1_000_000:
+            raise Bad
+
+    def is_pn(element: ElementTree.Element) -> bool:
+        uri = uri_of(element)
+        if uri == _PNML_NS:
+            return True
+        return uri == "" and root_uri == ""
+
+    def tag_of(element: ElementTree.Element) -> str:
+        if not is_pn(element):
+            raise Bad
+        return _local_tag(element.tag)
+
+    def attr(element: ElementTree.Element, name: str) -> str:
+        return _xmi_attr(element, name).strip()
+
+    def required_id(element: ElementTree.Element) -> str:
+        value = attr(element, "id")
+        if not value or any(ch.isspace() for ch in value):
+            raise Bad
+        return value
+
+    def text_of(element: ElementTree.Element) -> str:
+        # name/initialMarking/inscription 的
+        # 形是单个 text 子元素装文字；空文
+        # 字或多余子元素整份拒绝。
+        texts = [child for child in element if tag_of(child) == "text"]
+        others = [child for child in element if tag_of(child) != "text"]
+        if len(texts) != 1 or others:
+            raise Bad
+        value = " ".join("".join(texts[0].itertext()).split())
+        if not value:
+            raise Bad
+        return value
+
+    def label_of(element: ElementTree.Element, allowed: set[str]) -> dict[str, str]:
+        # 元素子项对账：name 至多一，allowed
+        # 里的标注（initialMarking 等）至多
+        # 一，graphics/toolspecific 跳过，
+        # 其余未知整份拒绝。回标注文字表。
+        found: dict[str, str] = {}
+        for child in element:
+            tag = tag_of(child)
+            if tag in ("graphics", "toolspecific"):
+                continue
+            if tag != "name" and tag not in allowed:
+                raise Bad
+            if tag in found:
+                raise Bad
+            found[tag] = text_of(child)
+        return found
+
+    try:
+        nets = []
+        for child in root:
+            if tag_of(child) != "net":
+                raise Bad
+            nets.append(child)
+        if not nets:
+            return []
+        seen_net_ids: set[str] = set()
+        for net in nets:
+            net_id = required_id(net)
+            if net_id in seen_net_ids:
+                raise Bad
+            seen_net_ids.add(net_id)
+            net_type = attr(net, "type")
+            # 先收齐本网全部节点再对账弧与引
+            # 用（弧可先于节点出现）。
+            places: dict[str, str] = {}
+            transitions: dict[str, str] = {}
+            references: dict[str, tuple[str, str]] = {}
+            arcs: list[tuple[str, str, str, str]] = []
+            seen_ids: set[str] = set()
+            pending: list[tuple[str, str]] = []
+
+            def claim(element_id: str) -> None:
+                if element_id in seen_ids:
+                    raise Bad
+                seen_ids.add(element_id)
+
+            def walk(container: ElementTree.Element, depth: int) -> None:
+                tick(depth)
+                for child in container:
+                    tag = tag_of(child)
+                    if tag in ("graphics", "toolspecific"):
+                        continue
+                    if tag == "name":
+                        # 网/页的名字在渲染时单独取，
+                        # 这里只验形（至多一由调用方
+                        # 计数）。
+                        text_of(child)
+                        continue
+                    if tag == "page":
+                        page_id = required_id(child)
+                        claim(page_id)
+                        names = [c for c in child if tag_of(c) == "name"]
+                        if len(names) > 1:
+                            raise Bad
+                        page_name = text_of(names[0]) if names else ""
+                        pending.append(("页", f"{page_id} {page_name}".strip()))
+                        walk(child, depth + 1)
+                        continue
+                    if tag in ("place", "transition"):
+                        element_id = required_id(child)
+                        claim(element_id)
+                        allowed = {"initialMarking"} if tag == "place" else set()
+                        labels = label_of(child, allowed)
+                        marking = labels.get("initialMarking", "")
+                        if marking and not marking.isdigit():
+                            raise Bad
+                        name = labels.get("name", "")
+                        if tag == "place":
+                            places[element_id] = name
+                            suffix = f" 初始标记 {marking}" if marking else ""
+                            pending.append(
+                                (
+                                    "库所",
+                                    f"{element_id} {name}{suffix}".strip(),
+                                )
+                            )
+                        else:
+                            transitions[element_id] = name
+                            pending.append(("变迁", f"{element_id} {name}".strip()))
+                        continue
+                    if tag in ("referencePlace", "referenceTransition"):
+                        element_id = required_id(child)
+                        claim(element_id)
+                        ref = attr(child, "ref")
+                        if not ref or any(ch.isspace() for ch in ref):
+                            raise Bad
+                        label_of(child, set())
+                        kind = "place" if tag == "referencePlace" else "transition"
+                        references[element_id] = (kind, ref)
+                        label = "引用库所" if kind == "place" else "引用变迁"
+                        pending.append((label, f"{element_id} -> {ref}"))
+                        continue
+                    if tag == "arc":
+                        arc_id = required_id(child)
+                        claim(arc_id)
+                        source = attr(child, "source")
+                        target = attr(child, "target")
+                        if not source or not target:
+                            raise Bad
+                        labels = label_of(child, {"inscription", "type", "arctype"})
+                        inscription = labels.get("inscription", "")
+                        arc_type = labels.get("type") or labels.get("arctype", "")
+                        note = inscription or arc_type
+                        arcs.append((arc_id, source, target, note))
+                        suffix = f" {note}" if note else ""
+                        pending.append(("弧", f"{arc_id} {source} -> {target}{suffix}"))
+                        continue
+                    raise Bad
+
+            net_names = [c for c in net if tag_of(c) == "name"]
+            if len(net_names) > 1:
+                raise Bad
+            walk(net, 0)
+            if not places or not transitions or not arcs:
+                raise Bad
+            for kind, ref in references.values():
+                pool = places if kind == "place" else transitions
+                if ref not in pool:
+                    raise Bad
+
+            def node_kind(node_id: str) -> str:
+                if node_id in places:
+                    return "place"
+                if node_id in transitions:
+                    return "transition"
+                if node_id in references:
+                    return references[node_id][0]
+                return ""
+
+            for _arc_id, source, target, _note in arcs:
+                source_kind = node_kind(source)
+                target_kind = node_kind(target)
+                if not source_kind or not target_kind:
+                    raise Bad
+                if source_kind == target_kind:
+                    raise Bad
+            net_name = text_of(net_names[0]) if net_names else ""
+            header = f"网 {net_id} {net_name}".strip()
+            if net_type:
+                header = f"{header} {net_type}"
+            add(header)
+            for label, body in pending:
+                add(f"{label} {body}")
+    except Bad:
+        return []
+    if len(lines) < 2:
+        return []
+    return lines
+
+
+def _expand_pnml(document: Path) -> list[tuple[str, str]]:
+    """展开 Petri 网 → [(text, URL)]。
+
+    与 UPPAAL 同缓存口径（ADR-1056）：网
+    元素抽成单个纯文本 .txt 进
+    typetype-import-pnml 缓存；坏文件/没
+    有库所变迁弧回 []，调用方按空包承
+    接。只读本地文件，不调 Petri 网工
+    具。行/字数封顶同 UPPAAL。
+    """
+    if not document.name.lower().endswith(PNML_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-pnml")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Petri网", _pnml_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -71175,6 +71470,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_xta(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(PNML_SUFFIXES):
+            # ADR-1056：Petri 网抽成单个文本进文本
+            # 组（占原文件在队列中的位置）；不存在的无从
+            # 展开、不按后缀照收（同 UPPAAL）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_pnml(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
