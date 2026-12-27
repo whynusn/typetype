@@ -1057,6 +1057,7 @@
 | 1038 | [Lean 证明 .lean 导入](./1038-lean-import.md) | 2026-12-27 | accepted |
 | 1039 | [Coq 证明 .v 导入](./1039-coq-import.md) | 2026-12-27 | accepted |
 | 1040 | [Isabelle 证明 .thy 导入](./1040-isabelle-import.md) | 2026-12-27 | accepted |
+| 1041 | [Agda 证明 .agda 导入](./1041-agda-import.md) | 2026-12-27 | accepted |
 
 ---
 

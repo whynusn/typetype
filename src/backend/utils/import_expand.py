@@ -2148,6 +2148,15 @@ COQ_SUFFIXES = (".v",)
 # context 不配平整份拒绝，不调 Isabelle、
 # 不跟随 imports。只认 .thy。
 ISABELLE_SUFFIXES = (".thy",)
+# Agda 证明后缀（ADR-1041）：.agda 是
+# Agda 的模块文件（可选 module 名 where
+# 头、open import、data/record … where、
+# 签名与定义子句等顶层声明）。判定一律
+# name.lower().endswith；模块头形不符/
+# 未知声明/子句无先行签名/没有定义整份
+# 拒绝，不调 Agda、不跟随 import。只认
+# .agda（.lagda 不认）。
+AGDA_SUFFIXES = (".agda",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3356,6 +3365,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1040：夹内 Isabelle 证明同顶层口径展开，抽
                 # 出的正文占原文件位置。
                 for member_kind, member_url in _expand_isabelle(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(AGDA_SUFFIXES):
+                # ADR-1041：夹内 Agda 证明同顶层口径展开，抽
+                # 出的正文占原文件位置。
+                for member_kind, member_url in _expand_agda(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -62380,6 +62395,416 @@ def _expand_isabelle(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Isabelle", _isabelle_lines(document))
 
 
+# ---- Agda 证明展开（ADR-1041） ----
+_MAX_AGDA_LINES = 100_000
+_MAX_AGDA_TEXT_CHARS = 16_000_000
+_AGDA_IDENT = r"[^\W\d_][\w'’\-]*"
+_AGDA_DOTTED = _AGDA_IDENT + r"(?:\." + _AGDA_IDENT + r")*"
+_AGDA_KEYWORDS = {
+    "module",
+    "open",
+    "import",
+    "data",
+    "record",
+    "postulate",
+    "primitive",
+    "variable",
+    "mutual",
+    "abstract",
+    "instance",
+    "private",
+    "opaque",
+    "infix",
+    "infixl",
+    "infixr",
+    "syntax",
+    "pattern",
+    "field",
+    "constructor",
+    "where",
+    "let",
+    "in",
+    "with",
+    "rewrite",
+    "using",
+    "hiding",
+    "renaming",
+    "public",
+    "forall",
+    "Set",
+    "Prop",
+}
+_AGDA_BLOCK_WORDS = {
+    "mutual": "互递归",
+    "abstract": "抽象",
+    "instance": "实例",
+    "private": "私有",
+    "opaque": "不透明",
+}
+_AGDA_PRAGMAS = {
+    "OPTIONS",
+    "BUILTIN",
+    "COMPILE",
+    "FOREIGN",
+    "REWRITE",
+    "INLINE",
+    "NOINLINE",
+    "DISPLAY",
+    "CATCHALL",
+    "ETA",
+    "WARNING_ON_USAGE",
+    "WARNING_ON_IMPORT",
+    "COVERAGE",
+    "NO_COVERAGE",
+    "POLARITY",
+    "STATIC",
+    "INJECTIVE",
+    "INJECTIVE_FOR_INFERENCE",
+    "NOT_PROJECTION_LIKE",
+    "OVERLAPPING",
+    "OVERLAPS",
+    "INCOHERENT",
+    "TERMINATING",
+    "NON_TERMINATING",
+    "MEASURE",
+    "SIZED_TYPES",
+}
+
+
+def _agda_lines(document: Path) -> list[str]:
+    """一份 Agda 证明 → 单元行（坏回空）。
+
+    .agda 是 Agda 的模块文件：可选 module 名
+    where 头、open import、data/record …
+    where、postulate/variable 块、签名
+    name : Type 与其定义子句（name 模式 =
+    表达式，with/where 续行缩进）、infix/
+    syntax/pattern、{-# … #-} 编译指示等
+    顶层声明，-- 行注释与 {- -} 块注释可
+    嵌套，字符串原样保留。顶层声明须顶格、
+    续行须缩进；各声明逐条折成一行并带中文
+    类别标签，只渲染不调 Agda、不求值、不
+    跟随 import。编码走 decode_local_text
+    单点；文件封顶 64MiB，行/字数封顶同
+    Isabelle 证明。模块头形不符、未知顶层
+    声明、声明形不符、括号不闭合、定义子句
+    无先行签名、没有定义、重名整份拒绝。
+    只认 .agda（.lagda 是 literate 形，不认）。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_AGDA_LINES:
+        return []
+    if len(text) > _MAX_AGDA_TEXT_CHARS:
+        return []
+
+    # 编译指示 {-# … #-} 须整行顶格，先摘出
+    # 占位；其余去注释（{- -} 可嵌套、-- 行
+    # 注释），字符串内不认注释，保留行结构供
+    # 顶格分段。未闭合注释/字符串整份拒绝。
+    pragmas: dict[int, str] = {}
+    raw_lines = text.splitlines()
+    for number, raw in enumerate(raw_lines):
+        stripped = raw.strip()
+        if stripped.startswith("{-#"):
+            if raw[:1].isspace() or not stripped.endswith("#-}"):
+                return []
+            inner = stripped[3:-3].strip()
+            word = inner.split(None, 1)[0] if inner else ""
+            if word not in _AGDA_PRAGMAS:
+                return []
+            pragmas[number] = stripped
+            raw_lines[number] = ""
+    text = "\n".join(raw_lines)
+    cleaned: list[str] = []
+    index = 0
+    block_depth = 0
+    in_string = False
+    while index < len(text):
+        pair = text[index : index + 2]
+        char = text[index]
+        if block_depth:
+            if pair == "{-":
+                block_depth += 1
+                cleaned.append("  ")
+                index += 2
+            elif pair == "-}":
+                block_depth -= 1
+                cleaned.append("  ")
+                index += 2
+            else:
+                cleaned.append("\n" if char == "\n" else " ")
+                index += 1
+            continue
+        if in_string:
+            cleaned.append(char)
+            if char == "\\" and index + 1 < len(text):
+                cleaned.append(text[index + 1])
+                index += 2
+                continue
+            if char == '"':
+                in_string = False
+            elif char == "\n":
+                return []
+            index += 1
+            continue
+        if pair == "{-":
+            block_depth = 1
+            cleaned.append("  ")
+            index += 2
+        elif pair == "--" and (index + 2 >= len(text) or text[index + 2] in " \t\n"):
+            while index < len(text) and text[index] != "\n":
+                cleaned.append(" ")
+                index += 1
+        elif char == '"':
+            in_string = True
+            cleaned.append(char)
+            index += 1
+        else:
+            cleaned.append(char)
+            index += 1
+    if block_depth or in_string:
+        return []
+
+    # 顶格分段：顶格行开新单元，缩进行续接；
+    # 空行不切单元。编译指示自成单元并保持
+    # 原位置（以行号并回）。
+    units: list[tuple[int, list[str]]] = []
+    for number, line in enumerate("".join(cleaned).splitlines()):
+        expanded = line.expandtabs(8).rstrip()
+        if number in pragmas:
+            units.append((number, [pragmas[number]]))
+            continue
+        if not expanded.strip():
+            continue
+        if not expanded[:1].isspace():
+            units.append((number, [expanded.strip()]))
+        elif units and units[-1][1][0] not in pragmas.values():
+            units[-1][1].append(expanded.strip())
+        else:
+            return []
+    if not units:
+        return []
+
+    def _balanced(unit: str) -> bool:
+        stack: list[str] = []
+        pairs = {")": "(", "]": "[", "}": "{"}
+        in_str = False
+        pos = 0
+        while pos < len(unit):
+            char = unit[pos]
+            if in_str:
+                if char == "\\":
+                    pos += 1
+                elif char == '"':
+                    in_str = False
+            elif char == '"':
+                in_str = True
+            elif char in "([{":
+                stack.append(char)
+            elif char in ")]}":
+                if not stack or stack.pop() != pairs[char]:
+                    return False
+            pos += 1
+        return not stack and not in_str
+
+    labels: list[tuple[str, str]] = []
+    names: set[str] = set()
+    signed: set[str] = set()
+    definition_count = 0
+    seen_module = False
+    seen_declaration = False
+    for position, (_number, parts) in enumerate(units):
+        unit = " ".join(parts)
+        unit = re.sub(r"\s+", " ", unit).strip()
+        if not _balanced(unit):
+            return []
+        if unit.startswith("{-#"):
+            labels.append(("编译指示", unit))
+            continue
+        first = unit.split(None, 1)[0]
+        rest = unit[len(first) :].strip()
+        if parts[0] in _AGDA_BLOCK_WORDS:
+            if len(parts) < 2:
+                return []
+            seen_declaration = True
+            definition_count += 1
+            labels.append((_AGDA_BLOCK_WORDS[parts[0]], unit))
+            continue
+        # private/abstract/instance/opaque 可作
+        # 前缀修饰其后的声明，剥掉后同口径判。
+        prefix = ""
+        while first in {"private", "abstract", "instance", "opaque"} and rest:
+            prefix += first + " "
+            unit = rest
+            first = unit.split(None, 1)[0]
+            rest = unit[len(first) :].strip()
+            if first in _AGDA_BLOCK_WORDS and not rest:
+                break
+        if first == "module":
+            if seen_declaration or seen_module or prefix:
+                return []
+            if not re.fullmatch(
+                r"module\s+" + _AGDA_DOTTED + r"(?:\s+.+)?\s+where", unit
+            ):
+                return []
+            if len(parts) > 1:
+                return []
+            seen_module = True
+            labels.append(("模块", unit))
+            continue
+        seen_declaration = True
+        if first in _AGDA_BLOCK_WORDS:
+            if rest or len(parts) < 2:
+                return []
+            definition_count += 1
+            labels.append((_AGDA_BLOCK_WORDS[first], unit))
+        elif first == "open":
+            if (
+                prefix
+                or unit in {"open", "open import"}
+                or not re.fullmatch(
+                    r"open\s+(?:import\s+)?"
+                    + _AGDA_DOTTED
+                    + r"(?:\s+(?:using|hiding|renaming)\s*\(.*\)|\s+public)*",
+                    unit,
+                )
+            ):
+                return []
+            labels.append(("打开", unit))
+        elif first == "import":
+            if prefix or not re.fullmatch(
+                r"import\s+"
+                + _AGDA_DOTTED
+                + r"(?:\s+as\s+"
+                + _AGDA_IDENT
+                + r")?(?:\s+(?:using|hiding|renaming)\s*\(.*\))?",
+                unit,
+            ):
+                return []
+            labels.append(("导入", unit))
+        elif first in {"data", "record"}:
+            match = re.match(first + r"\s+(" + _AGDA_IDENT + r")\b(.*)", unit)
+            if not match or ":" not in parts[0]:
+                return []
+            name = match.group(1)
+            if name in names or name in _AGDA_KEYWORDS:
+                return []
+            if first == "record":
+                if not parts[0].endswith("where") or len(parts) < 2:
+                    return []
+            elif parts[0].endswith("where"):
+                if len(parts) < 2:
+                    return []
+                if not any(" : " in f" {ctor} " for ctor in parts[1:]):
+                    return []
+            elif len(parts) > 1:
+                return []
+            names.add(name)
+            signed.add(name)
+            definition_count += 1
+            labels.append(("数据" if first == "data" else "记录", prefix + unit))
+        elif first in {"postulate", "primitive", "variable"}:
+            if rest:
+                if ":" not in rest and first != "variable":
+                    return []
+            elif len(parts) < 2 or (
+                first != "variable"
+                and not any(" : " in f" {part} " for part in parts[1:])
+            ):
+                return []
+            definition_count += 1
+            label = {
+                "postulate": "公设",
+                "primitive": "原语",
+                "variable": "变量",
+            }[first]
+            labels.append((label, prefix + unit))
+        elif first in {"infix", "infixl", "infixr"}:
+            if not re.fullmatch(first + r"\s+\d+(?:\.\d+)?\s+\S+(?:\s+\S+)*", unit):
+                return []
+            labels.append(("中缀", unit))
+        elif first == "syntax":
+            if not rest or "_" not in rest:
+                return []
+            labels.append(("语法", unit))
+        elif first == "pattern":
+            match = re.match(r"pattern\s+(" + _AGDA_IDENT + r")\b(.*)", unit)
+            if not match or "=" not in match.group(2):
+                return []
+            name = match.group(1)
+            if name in names:
+                return []
+            names.add(name)
+            definition_count += 1
+            labels.append(("模式", unit))
+        elif re.fullmatch(_AGDA_IDENT + r"|_\S+?_|\S+?_", first) and (
+            rest.startswith(":") or rest.startswith(" :")
+        ):
+            # 签名 name : Type（算子名 _+_ 同款）。
+            name = first
+            if name in _AGDA_KEYWORDS or name in names:
+                return []
+            if not rest.lstrip(":").strip():
+                return []
+            names.add(name)
+            signed.add(name)
+            definition_count += 1
+            labels.append(("签名", prefix + unit))
+        elif first in signed or (
+            {part for name in signed for part in (name, name.strip("_"))}
+            & set(unit.split(" = ", 1)[0].split())
+            and " = " in f" {unit} "
+        ):
+            # 定义子句：须有 = / with / 守卫 |，
+            # 或以 where 收尾带缩进辅助定义；无
+            # 先行签名的同形行在下面整份拒绝。
+            if not (
+                " = " in f" {unit} "
+                or re.search(r"\bwith\b", unit)
+                or " | " in f" {unit} "
+                or unit.endswith("where")
+                or re.fullmatch(re.escape(first) + r"\s+\(\s*\)(?:\s+.*)?", unit)
+            ):
+                return []
+            labels.append(("定义", prefix + unit))
+        else:
+            return []
+    if definition_count == 0:
+        return []
+    lines = ["Agda 证明"]
+    for label, unit in labels:
+        lines.append(f"{label} {unit}")
+    if len(lines) > _MAX_AGDA_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_AGDA_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_agda(document: Path) -> list[tuple[str, str]]:
+    """展开 Agda 证明 → [(text, URL)]。
+
+    与 Isabelle 证明同缓存口径（ADR-1041）：
+    声明抽成单个纯文本 .txt 进 typetype-
+    import-agda 缓存；坏文件/没有定义回
+    []，调用方按空包承接。只读本地文件，
+    不调 Agda。行/字数封顶同 Isabelle 证明。
+    """
+    if not document.name.lower().endswith(AGDA_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-agda")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Agda", _agda_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -64137,6 +64562,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_isabelle(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(AGDA_SUFFIXES):
+            # ADR-1041：Agda 证明抽成单个文本进文本组（占
+            # 原文件在队列中的位置）；不存在的无从展开、不按后
+            # 缀照收（同 Isabelle 证明）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_agda(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
