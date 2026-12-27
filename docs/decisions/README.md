@@ -1069,6 +1069,7 @@
 | 1050 | [Maude 规约 .maude 导入](./1050-maude-import.md) | 2026-12-27 | accepted |
 | 1051 | [K 规约 .k 导入](./1051-k-import.md) | 2026-12-27 | accepted |
 | 1052 | [B 机器 .mch 导入](./1052-b-machine-import.md) | 2026-12-27 | accepted |
+| 1053 | [VDM-SL 规约 .vdmsl 导入](./1053-vdmsl-import.md) | 2026-12-27 | accepted |
 
 ---
 

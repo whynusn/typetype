@@ -2266,6 +2266,14 @@ K_SUFFIXES = (".k",)
 # 没有定义整份拒绝，不调 B 工具、不
 # 验证。
 B_MACHINE_SUFFIXES = (".mch",)
+# VDM-SL 规约后缀（ADR-1053）：.vdmsl 是
+# VDM-SL 规约（可选 module 头尾、
+# types/state/values/functions/
+# operations 定义节）。判定一律
+# name.lower().endswith；未知顶层/
+# 没有定义整份拒绝，不调 VDM 工具、
+# 不验证。
+VDMSL_SUFFIXES = (".vdmsl",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3546,6 +3554,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1052：夹内 B 机器同顶层口径展开，
                 # 抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_b_machine(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(VDMSL_SUFFIXES):
+                # ADR-1053：夹内 VDM-SL 规约同顶层口径
+                # 展开，抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_vdmsl(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -68124,6 +68138,322 @@ def _expand_b_machine(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "B", _b_machine_lines(document))
 
 
+# ---- VDM-SL 规约展开（ADR-1053） ----
+_MAX_VDMSL_LINES = 100_000
+_MAX_VDMSL_TEXT_CHARS = 16_000_000
+_VDMSL_IDENT = r"[A-Za-z][A-Za-z0-9_']*"
+_VDMSL_LABELS = {
+    "types": "类型",
+    "state": "状态",
+    "values": "值",
+    "functions": "函数",
+    "operations": "操作",
+}
+# VDM++ / 模块接口关键字不是 .vdmsl
+# 的定义节，行首出现整份拒绝，不折进
+# 上一节冒充正文。
+_VDMSL_UNSUPPORTED = {
+    "class",
+    "traces",
+    "instance",
+    "sync",
+    "thread",
+    "imports",
+    "exports",
+    "definitions",
+    "module",
+}
+
+
+def _vdmsl_lines(document: Path) -> list[str]:
+    """一份 VDM-SL 规约 → 单元行（坏回空）。
+
+    .vdmsl 是 VDM-SL 规约：可选 module
+    Name 头与 end Name 收尾（扁平规约无
+    头尾），其间是 types/state/values/
+    functions/operations 定义节（可重
+    复出现、顺序不限，state 至多一节且
+    以 end 闭合）。-- 行注释与 /* */ 块
+    注释去掉，字符串字面量原样保留；括
+    号 ()/[]/{} 配平。逐节带中文类别标
+    签渲染，只渲染不调 VDM 工具、不验
+    证。编码走 decode_local_text 单点；
+    文件封顶 64MiB，行/字数封顶同 B 机
+    器。未知顶层/不支持关键字/节体为空/
+    节形不符（values 缺 =、functions 与
+    operations 缺 == 且非 is not yet
+    specified、state 缺 of/字段冒号或未
+    闭合）/没有定义节整份拒绝；module
+    的 imports/exports 接口与 VDM++ 的
+    class/traces 不是本口径，不认。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_VDMSL_LINES:
+        return []
+    if len(text) > _MAX_VDMSL_TEXT_CHARS:
+        return []
+
+    # 去 -- 行注释与 /* */ 块注释，字符串
+    # 内不认注释。未闭合字符串/块注释整
+    # 份拒绝。
+    cleaned: list[str] = []
+    index = 0
+    in_string = False
+    in_block = False
+    while index < len(text):
+        char = text[index]
+        if in_block:
+            if text.startswith("*/", index):
+                cleaned.extend("  ")
+                index += 2
+                in_block = False
+            else:
+                cleaned.append("\n" if char == "\n" else " ")
+                index += 1
+            continue
+        if in_string:
+            cleaned.append(char)
+            if char == "\\" and index + 1 < len(text):
+                cleaned.append(text[index + 1])
+                index += 2
+                continue
+            if char == '"':
+                in_string = False
+            elif char == "\n":
+                return []
+            index += 1
+            continue
+        if char == '"':
+            in_string = True
+            cleaned.append(char)
+            index += 1
+        elif text.startswith("/*", index):
+            in_block = True
+            cleaned.extend("  ")
+            index += 2
+        elif text.startswith("--", index):
+            while index < len(text) and text[index] != "\n":
+                cleaned.append(" ")
+                index += 1
+        else:
+            cleaned.append(char)
+            index += 1
+    if in_string or in_block:
+        return []
+    source = "".join(cleaned)
+
+    def _mask_strings(chunk: str) -> str:
+        out: list[str] = []
+        quoted = False
+        at = 0
+        while at < len(chunk):
+            char = chunk[at]
+            if quoted:
+                out.append("\n" if char == "\n" else " ")
+                if char == "\\" and at + 1 < len(chunk):
+                    out.append(" ")
+                    at += 2
+                    continue
+                if char == '"':
+                    quoted = False
+                at += 1
+                continue
+            if char == '"':
+                quoted = True
+                out.append(" ")
+            else:
+                out.append(char)
+            at += 1
+        return "".join(out)
+
+    masked = _mask_strings(source)
+    bracket_depth = 0
+    for char in masked:
+        if char in "([{":
+            bracket_depth += 1
+        elif char in ")]}":
+            bracket_depth -= 1
+            if bracket_depth < 0:
+                return []
+    if bracket_depth:
+        return []
+
+    def _collapse(unit: str) -> str:
+        out: list[str] = []
+        quoted = False
+        pending_space = False
+        at = 0
+        while at < len(unit):
+            char = unit[at]
+            if quoted:
+                out.append(char)
+                if char == "\\" and at + 1 < len(unit):
+                    out.append(unit[at + 1])
+                    at += 2
+                    continue
+                if char == '"':
+                    quoted = False
+                at += 1
+                continue
+            if char == '"':
+                if pending_space and out:
+                    out.append(" ")
+                pending_space = False
+                quoted = True
+                out.append(char)
+            elif char.isspace():
+                pending_space = True
+            else:
+                if pending_space and out:
+                    out.append(" ")
+                pending_space = False
+                out.append(char)
+            at += 1
+        return "".join(out).strip()
+
+    nonempty = [
+        (len(line) - len(line.lstrip()), line.strip())
+        for line in source.splitlines()
+        if line.strip()
+    ]
+    if not nonempty:
+        return []
+
+    module_name = ""
+    base_indent = nonempty[0][0]
+    body = nonempty
+    first = re.fullmatch(r"module\s+(" + _VDMSL_IDENT + r")", nonempty[0][1])
+    if first:
+        module_name = first.group(1)
+        if module_name in _VDMSL_LABELS or module_name in _VDMSL_UNSUPPORTED:
+            return []
+        if len(nonempty) < 3:
+            return []
+        closing = re.fullmatch(r"end\s+(" + _VDMSL_IDENT + r")", nonempty[-1][1])
+        if not closing or closing.group(1) != module_name:
+            return []
+        body = nonempty[1:-1]
+    elif nonempty[0][1].split(None, 1)[0] not in _VDMSL_LABELS:
+        return []
+
+    # 定义节切分：与基准同缩进、行首为节
+    # 关键字起新节；state 节以单独 end 行
+    # 闭合，闭合后只许新节。首节之前的内
+    # 容、不支持关键字整份拒绝。
+    sections: list[tuple[str, list[str]]] = []
+    state_closed = True
+    for indent, stripped in body:
+        head = re.match(r"[a-z]+", stripped)
+        keyword = head.group(0) if head else ""
+        if sections and sections[-1][0] == "state" and not state_closed:
+            if stripped == "end":
+                state_closed = True
+                continue
+            sections[-1][1].append(stripped)
+            continue
+        if indent == base_indent and keyword in _VDMSL_LABELS:
+            rest = stripped[len(keyword) :].strip()
+            if rest and not re.match(r"[\s;:]", stripped[len(keyword) :]):
+                return []
+            sections.append((keyword, [rest] if rest else []))
+            if keyword == "state":
+                state_closed = False
+        elif indent == base_indent and keyword in _VDMSL_UNSUPPORTED:
+            return []
+        elif sections:
+            sections[-1][1].append(stripped)
+        else:
+            return []
+    if not sections or not state_closed:
+        return []
+    if [k for k, _ in sections].count("state") > 1:
+        return []
+
+    rendered: list[str] = ["VDM-SL 规约"]
+    if module_name:
+        rendered.append(f"模块 module {module_name}")
+    for keyword, body_lines in sections:
+        section_body = _collapse(" ".join(body_lines))
+        if not section_body:
+            return []
+        masked_body = _mask_strings(section_body)
+        if keyword == "state":
+            state = re.match(r"^(" + _VDMSL_IDENT + r")\s+of\s+(.+)$", masked_body)
+            if not state:
+                return []
+            rest = state.group(2)
+            inv_at = re.search(r"\binv\b", rest)
+            init_at = re.search(r"\binit\b", rest)
+            fields_end = len(rest)
+            if inv_at:
+                fields_end = min(fields_end, inv_at.start())
+            if init_at:
+                fields_end = min(fields_end, init_at.start())
+            if ":" not in rest[:fields_end]:
+                return []
+            if inv_at and init_at and init_at.start() < inv_at.start():
+                return []
+            if inv_at:
+                inv_body = rest[
+                    inv_at.end() : init_at.start() if init_at else len(rest)
+                ]
+                if not inv_body.strip():
+                    return []
+            if init_at and not rest[init_at.end() :].strip():
+                return []
+            rendered.append(f"状态 state {section_body} end")
+            continue
+        if keyword in ("types", "values"):
+            segments = masked_body.split(";")
+            if segments and not segments[-1].strip():
+                segments = segments[:-1]
+            if not segments or any(not s.strip() for s in segments):
+                return []
+            for segment in segments:
+                if keyword == "values" and not re.search(r"(?<![=<>])=(?!=)", segment):
+                    return []
+                if keyword == "types" and not re.search(_VDMSL_IDENT, segment):
+                    return []
+        elif keyword in ("functions", "operations"):
+            if "==" not in masked_body and not re.search(
+                r"\bis\s+not\s+yet\s+specified\b", masked_body
+            ):
+                return []
+        rendered.append(f"{_VDMSL_LABELS[keyword]} {keyword} {section_body}")
+    if module_name:
+        rendered.append(f"模块 end {module_name}")
+    if len(rendered) > _MAX_VDMSL_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_VDMSL_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_vdmsl(document: Path) -> list[tuple[str, str]]:
+    """展开 VDM-SL 规约 → [(text, URL)]。
+
+    与 B 机器同缓存口径（ADR-1053）：定
+    义节抽成单个纯文本 .txt 进
+    typetype-import-vdmsl 缓存；坏文件/
+    没有定义回 []，调用方按空包承接。只
+    读本地文件，不调 VDM 工具。行/字数
+    封顶同 B 机器。
+    """
+    if not document.name.lower().endswith(VDMSL_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-vdmsl")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "VDM-SL", _vdmsl_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -69989,6 +70319,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_b_machine(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(VDMSL_SUFFIXES):
+            # ADR-1053：VDM-SL 规约抽成单个文本进文本
+            # 组（占原文件在队列中的位置）；不存在的无从
+            # 展开、不按后缀照收（同 B 机器）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_vdmsl(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
