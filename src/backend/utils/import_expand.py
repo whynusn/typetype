@@ -2222,6 +2222,15 @@ PVS_SUFFIXES = (".pvs",)
 # 没有定义整份拒绝，不调 Boogie、不
 # 验证。
 BPL_SUFFIXES = (".bpl",)
+# Viper 程序后缀（ADR-1048）：.vpr 是
+# Viper 验证语言的程序文件
+# （field/function/method/predicate/
+# domain/import 顶层声明、requires/
+# ensures/decreases 规格）。判定一律
+# name.lower().endswith；未知声明/
+# 没有定义整份拒绝，不调 Viper、不
+# 验证。
+VPR_SUFFIXES = (".vpr",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3472,6 +3481,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1047：夹内 Boogie 程序同顶层口径展开，
                 # 抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_bpl(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(VPR_SUFFIXES):
+                # ADR-1048：夹内 Viper 程序同顶层口径展开，
+                # 抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_vpr(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -65892,6 +65907,446 @@ def _expand_bpl(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "BPL", _bpl_lines(document))
 
 
+# ---- Viper 程序展开（ADR-1048） ----
+_MAX_VPR_LINES = 100_000
+_MAX_VPR_TEXT_CHARS = 16_000_000
+_VPR_NAME = r"[^\W\d][\w']*"
+_VPR_KEYWORDS = {
+    "field",
+    "function",
+    "method",
+    "predicate",
+    "domain",
+    "import",
+    "axiom",
+    "requires",
+    "ensures",
+    "decreases",
+    "returns",
+    "invariant",
+    "if",
+    "else",
+    "while",
+    "var",
+    "new",
+    "acc",
+    "old",
+    "forall",
+    "exists",
+    "let",
+    "in",
+    "true",
+    "false",
+    "null",
+    "Int",
+    "Bool",
+    "Perm",
+    "Ref",
+    "Rational",
+    "Seq",
+    "Set",
+    "Multiset",
+    "Map",
+}
+_VPR_SPECS = {"requires", "ensures", "decreases"}
+
+
+def _vpr_lines(document: Path) -> list[str]:
+    """一份 Viper 程序 → 单元行（坏回空）。
+
+    .vpr 是 Viper 验证语言的程序文件：
+    field/function/method/predicate/
+    domain/import 顶层声明，function 与
+    method 后可跟 requires/ensures/
+    decreases 规格（无分号、归同段），
+    domain 体内是 function/axiom，
+    // 与 /* */ 注释，字符串字面量原样保
+    留。各声明逐条折成一行并带中文类别标
+    签，只渲染不调 Viper、不验证。编码走
+    decode_local_text 单点；文件封顶
+    64MiB，行/字数封顶同 Boogie 程序。未知
+    声明、声明形不符、括号不闭合、规格形
+    不符、没有定义、重名整份拒绝。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_VPR_LINES:
+        return []
+    if len(text) > _MAX_VPR_TEXT_CHARS:
+        return []
+
+    # 去 // 与 /* */ 注释，字符串内不认注释。
+    # 未闭合字符串/块注释整份拒绝。
+    cleaned: list[str] = []
+    index = 0
+    in_string = False
+    while index < len(text):
+        char = text[index]
+        if in_string:
+            cleaned.append(char)
+            if char == "\\" and index + 1 < len(text):
+                cleaned.append(text[index + 1])
+                index += 2
+                continue
+            if char == '"':
+                in_string = False
+            elif char == "\n":
+                return []
+            index += 1
+            continue
+        if char == '"':
+            in_string = True
+            cleaned.append(char)
+            index += 1
+        elif text.startswith("//", index):
+            while index < len(text) and text[index] != "\n":
+                cleaned.append(" ")
+                index += 1
+        elif text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            if end < 0:
+                return []
+            for blank in text[index : end + 2]:
+                cleaned.append("\n" if blank == "\n" else " ")
+            index = end + 2
+        else:
+            cleaned.append(char)
+            index += 1
+    if in_string:
+        return []
+    source = "".join(cleaned)
+
+    # 分段：顶层声明关键字切声明（规格归同
+    # 段）；function/method/predicate/
+    # domain 的体花括号闭合切一段，domain
+    # 体内的 function/axiom 不切。括号深度
+    # 不归零或为负整份拒绝。
+    units: list[str] = []
+    current: list[str] = []
+    depth = 0
+    body_depth = 0
+    pos = 0
+    in_str = False
+    decl_keywords = {
+        "field",
+        "function",
+        "method",
+        "predicate",
+        "domain",
+        "import",
+    }
+    while pos < len(source):
+        char = source[pos]
+        if in_str:
+            current.append(char)
+            if char == "\\" and pos + 1 < len(source):
+                current.append(source[pos + 1])
+                pos += 2
+                continue
+            if char == '"':
+                in_str = False
+            pos += 1
+            continue
+        if char == '"':
+            in_str = True
+            current.append(char)
+            pos += 1
+            continue
+        if depth == 0 and body_depth == 0 and (char.isalpha() or char == "_"):
+            word_match = re.match(_VPR_NAME, source[pos:])
+            word = word_match.group(0)
+            if word in decl_keywords and "".join(current).strip():
+                units.append("".join(current))
+                current = []
+            current.append(word)
+            pos += len(word)
+            continue
+        if char in "([{":
+            if char == "{" and depth == 0 and body_depth == 0:
+                head = "".join(current).strip()
+                keyword = re.match(_VPR_NAME, head)
+                if keyword and keyword.group(0) in {
+                    "function",
+                    "method",
+                    "predicate",
+                    "domain",
+                }:
+                    body_depth = 1
+                    current.append(char)
+                    pos += 1
+                    continue
+            depth += 1
+            current.append(char)
+            pos += 1
+            continue
+        if char in ")]}":
+            if char == "}" and body_depth and depth == 0:
+                body_depth -= 1
+                current.append(char)
+                pos += 1
+                if body_depth == 0:
+                    units.append("".join(current))
+                    current = []
+                continue
+            depth -= 1
+            if depth < 0:
+                return []
+            current.append(char)
+            pos += 1
+            continue
+        current.append(char)
+        pos += 1
+    if depth or body_depth or in_str:
+        return []
+    if "".join(current).strip():
+        units.append("".join(current))
+    if not units:
+        return []
+
+    def _collapse(unit: str) -> str:
+        out: list[str] = []
+        quoted = False
+        pending_space = False
+        index = 0
+        while index < len(unit):
+            char = unit[index]
+            if quoted:
+                out.append(char)
+                if char == "\\" and index + 1 < len(unit):
+                    out.append(unit[index + 1])
+                    index += 2
+                    continue
+                if char == '"':
+                    quoted = False
+                index += 1
+                continue
+            if char == '"':
+                if pending_space and out:
+                    out.append(" ")
+                pending_space = False
+                quoted = True
+                out.append(char)
+            elif char.isspace():
+                pending_space = True
+            else:
+                if pending_space and out:
+                    out.append(" ")
+                pending_space = False
+                out.append(char)
+            index += 1
+        return "".join(out).strip()
+
+    def _close_paren(text_: str, start: int) -> int:
+        # start 指向 "("，回匹配 ")" 下标，无回 -1。
+        level = 0
+        quoted = False
+        for at in range(start, len(text_)):
+            char = text_[at]
+            if quoted:
+                if char == '"':
+                    quoted = False
+            elif char == '"':
+                quoted = True
+            elif char == "(":
+                level += 1
+            elif char == ")":
+                level -= 1
+                if level == 0:
+                    return at
+        return -1
+
+    def _split_specs(scan: str) -> bool:
+        # 规格段只许 requires/ensures/
+        # decreases 逐条（无分号分隔），每条
+        # 正文非空；空段合法（无规格）。
+        scan = scan.strip()
+        if not scan:
+            return True
+        marks: list[tuple[int, str]] = []
+        level = 0
+        quoted = False
+        pos_ = 0
+        while pos_ < len(scan):
+            char = scan[pos_]
+            if quoted:
+                if char == '"':
+                    quoted = False
+                pos_ += 1
+                continue
+            if char == '"':
+                quoted = True
+                pos_ += 1
+                continue
+            if char in "([{":
+                level += 1
+                pos_ += 1
+                continue
+            if char in ")]}":
+                level -= 1
+                pos_ += 1
+                continue
+            if level == 0 and (char.isalpha() or char == "_"):
+                match = re.match(_VPR_NAME, scan[pos_:])
+                word = match.group(0)
+                if word in _VPR_SPECS:
+                    marks.append((pos_, word))
+                pos_ += len(word)
+                continue
+            pos_ += 1
+        if not marks or marks[0][0] != 0:
+            return False
+        for at, (start, word) in enumerate(marks):
+            end = marks[at + 1][0] if at + 1 < len(marks) else len(scan)
+            if not scan[start + len(word) : end].strip():
+                return False
+        return True
+
+    labels: list[tuple[str, str]] = []
+    names: set[str] = set()
+    definition_count = 0
+    for raw in units:
+        unit = _collapse(raw)
+        if unit.endswith(";"):
+            unit = unit[:-1].rstrip()
+        if not unit:
+            return []
+        word = re.match(_VPR_NAME, unit)
+        if not word:
+            return []
+        keyword = word.group(0)
+        rest = unit[len(keyword) :].strip()
+        if keyword not in decl_keywords or not rest:
+            return []
+
+        def _named(name: str) -> bool:
+            if name in names or name in _VPR_KEYWORDS:
+                return False
+            names.add(name)
+            return True
+
+        if keyword == "import":
+            if not re.fullmatch(r'"(?:[^"\\]|\\.)*"', rest):
+                return []
+            labels.append(("导入", unit))
+            continue
+        if keyword == "field":
+            match = re.fullmatch(r"(" + _VPR_NAME + r")\s*:\s*(\S.*)", rest)
+            if not match or "{" in rest or not _named(match.group(1)):
+                return []
+            labels.append(("字段", unit))
+            continue
+        if keyword == "domain":
+            match = re.match(
+                r"(" + _VPR_NAME + r")\s*(?:\[[^\[\]]*\])?\s*\{",
+                rest,
+            )
+            if not match or not rest.rstrip().endswith("}"):
+                return []
+            inner = rest[match.end() : -1].strip()
+            if not inner or not re.search(r"\b(?:function|axiom)\b", inner):
+                return []
+            if not _named(match.group(1)):
+                return []
+            definition_count += 1
+            labels.append(("域", unit))
+            continue
+        # function/method/predicate：名 (参数)
+        # 后接返回/规格/体。
+        match = re.match(r"(" + _VPR_NAME + r")\s*\(", rest)
+        if not match:
+            return []
+        name = match.group(1)
+        close = _close_paren(rest, match.end() - 1)
+        if close < 0:
+            return []
+        tail = rest[close + 1 :].strip()
+        # 体是尾部第一个花括号组且以 } 收尾；
+        # 规格在体前。
+        scan = tail
+        brace = scan.find("{")
+        if brace >= 0:
+            if not scan.rstrip().endswith("}"):
+                return []
+            scan = scan[:brace].strip()
+        if keyword == "predicate":
+            if scan:
+                return []
+            if not _named(name):
+                return []
+            definition_count += 1
+            labels.append(("谓词", unit))
+            continue
+        if keyword == "function":
+            if not scan.startswith(":"):
+                return []
+            after = scan[1:].strip()
+            # 返回类型到第一个规格词为止。
+            spec_at = None
+            for spec in _VPR_SPECS:
+                found = re.search(r"\b" + spec + r"\b", after)
+                if found and (spec_at is None or found.start() < spec_at):
+                    spec_at = found.start()
+            if spec_at is None:
+                return_type, specs = after, ""
+            else:
+                return_type = after[:spec_at].strip()
+                specs = after[spec_at:]
+            if not return_type or not _split_specs(specs):
+                return []
+            if not _named(name):
+                return []
+            definition_count += 1
+            labels.append(("函数", unit))
+            continue
+        # method：尾部只许 returns (...) 与规格。
+        if scan:
+            returns = re.match(r"returns\s*\(", scan)
+            if returns:
+                close = _close_paren(scan, returns.end() - 1)
+                if close < 0:
+                    return []
+                scan = scan[close + 1 :].strip()
+            if not _split_specs(scan):
+                return []
+        if not _named(name):
+            return []
+        definition_count += 1
+        labels.append(("方法", unit))
+    if definition_count == 0:
+        return []
+    lines = ["Viper 程序"]
+    for label, unit in labels:
+        lines.append(f"{label} {unit}")
+    if len(lines) > _MAX_VPR_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_VPR_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_vpr(document: Path) -> list[tuple[str, str]]:
+    """展开 Viper 程序 → [(text, URL)]。
+
+    与 Boogie 程序同缓存口径（ADR-1048）：
+    声明抽成单个纯文本 .txt 进 typetype-
+    import-vpr 缓存；坏文件/没有定义回
+    []，调用方按空包承接。只读本地文件，
+    不调 Viper。行/字数封顶同 Boogie 程序。
+    """
+    if not document.name.lower().endswith(VPR_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-vpr")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "VPR", _vpr_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -67712,6 +68167,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_bpl(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(VPR_SUFFIXES):
+            # ADR-1048：Viper 程序抽成单个文本进文本组（占
+            # 原文件在队列中的位置）；不存在的无从展开、不按后
+            # 缀照收（同 Boogie 程序）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_vpr(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

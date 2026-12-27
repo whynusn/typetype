@@ -1064,6 +1064,7 @@
 | 1045 | [ATS 程序 .dats 导入](./1045-ats-import.md) | 2026-12-27 | accepted |
 | 1046 | [PVS 理论 .pvs 导入](./1046-pvs-import.md) | 2026-12-27 | accepted |
 | 1047 | [Boogie 程序 .bpl 导入](./1047-bpl-import.md) | 2026-12-27 | accepted |
+| 1048 | [Viper 程序 .vpr 导入](./1048-vpr-import.md) | 2026-12-27 | accepted |
 
 ---
 
