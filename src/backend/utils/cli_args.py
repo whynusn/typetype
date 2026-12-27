@@ -206,6 +206,7 @@ from .import_expand import (
     AGDA_SUFFIXES,
     IDRIS_SUFFIXES,
     DAFNY_SUFFIXES,
+    FSTAR_SUFFIXES,
     MCRL2_SUFFIXES,
     PRISM_SUFFIXES,
     SMV_SUFFIXES,
@@ -521,7 +522,8 @@ def usage_text(version: str) -> str:
         "  Isabelle 证明 .thy 抽定义与定理为文本（至多 20 个）、\n"
         "  Agda 证明 .agda 抽定义与定理为文本（至多 20 个）、\n"
         "  Idris 程序 .idr 抽定义与定理为文本（至多 20 个）、\n"
-        "  Dafny 程序 .dfy 抽定义与定理为文本（至多 20 个）\n"
+        "  Dafny 程序 .dfy 抽定义与定理为文本（至多 20 个）、\n"
+        "  F* 程序 .fst 抽定义与定理为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -2765,6 +2767,19 @@ def _open_arg_kind(
                 "定义的文档读不出文字）"
             )
         return "dafny", None
+    if lowered.endswith(FSTAR_SUFFIXES):
+        # ADR-1044：F* 程序与 Dafny 程序同口径预扫分类
+        # 单点，无可抽文字/坏文件明说明退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"F* 程序里没有可导入的文本: {_echo(arg)}"
+                "（抽定义与定理，损坏或没有"
+                "定义的文档读不出文字）"
+            )
+        return "fstar", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -3076,6 +3091,7 @@ def evaluate_cli_args(
                 "agda",
                 "idris",
                 "dafny",
+                "fstar",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -3399,6 +3415,8 @@ def evaluate_cli_args(
                 if kind == "idris"
                 else "Dafny 程序"
                 if kind == "dafny"
+                else "F* 程序"
+                if kind == "fstar"
                 else _KIND_LABELS[kind]
             )
             return _error(

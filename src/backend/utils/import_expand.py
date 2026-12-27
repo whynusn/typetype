@@ -2177,6 +2177,17 @@ IDRIS_SUFFIXES = (".idr",)
 # 绝，不调 Dafny、不跟随 import/
 # include。只认 .dfy。
 DAFNY_SUFFIXES = (".dfy",)
+# F* 程序后缀（ADR-1044）：.fst 是
+# F* 验证语言的程序文件（module/
+# open/friend、type、let/let rec、
+# val、assume、exception、
+# new_effect/effect、class/
+# instance 等顶层声明）。判定一律
+# name.lower().endswith；未知声明/
+# 没有定义整份拒绝，不调 F*、不跟
+# 随 open。只认 .fst（.fsti 接口
+# 不在口径内）。
+FSTAR_SUFFIXES = (".fst",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3403,6 +3414,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1043：夹内 Dafny 程序同顶层口径展开，抽
                 # 出的正文占原文件位置。
                 for member_kind, member_url in _expand_dafny(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(FSTAR_SUFFIXES):
+                # ADR-1044：夹内 F* 程序同顶层口径展开，抽
+                # 出的正文占原文件位置。
+                for member_kind, member_url in _expand_fstar(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -63812,6 +63829,431 @@ def _expand_dafny(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Dafny", _dafny_lines(document))
 
 
+# ---- F* 程序展开（ADR-1044） ----
+_MAX_FSTAR_LINES = 100_000
+_MAX_FSTAR_TEXT_CHARS = 16_000_000
+_FSTAR_IDENT = r"[^\W\d_][\w']*"
+_FSTAR_LOWER = r"[^\W\dA-Z_][\w']*"
+_FSTAR_UPPER = r"[A-Z][\w']*"
+_FSTAR_DOTTED = _FSTAR_UPPER + r"(?:\." + _FSTAR_UPPER + r")*"
+_FSTAR_KEYWORDS = {
+    "module",
+    "open",
+    "friend",
+    "let",
+    "rec",
+    "and",
+    "val",
+    "assume",
+    "type",
+    "exception",
+    "new_effect",
+    "effect",
+    "class",
+    "instance",
+    "private",
+    "abstract",
+    "unfold",
+    "inline_for_extraction",
+    "noeq",
+    "unopteq",
+    "irreducible",
+    "override",
+    "in",
+    "match",
+    "with",
+    "if",
+    "then",
+    "else",
+    "fun",
+    "function",
+    "forall",
+    "exists",
+    "of",
+    "as",
+    "begin",
+    "end",
+    "try",
+    "raise",
+    "assert",
+    "ensures",
+    "requires",
+    "decreases",
+    "total",
+    "nat",
+    "int",
+    "bool",
+    "string",
+    "unit",
+    "list",
+    "option",
+    "true",
+    "false",
+}
+_FSTAR_MODIFIERS = {
+    "private",
+    "abstract",
+    "unfold",
+    "inline_for_extraction",
+    "noeq",
+    "unopteq",
+    "irreducible",
+    "override",
+}
+_FSTAR_DECL_STARTS = {
+    "module",
+    "open",
+    "friend",
+    "let",
+    "val",
+    "assume",
+    "type",
+    "exception",
+    "new_effect",
+    "effect",
+    "class",
+    "instance",
+} | _FSTAR_MODIFIERS
+_FSTAR_DIRECTIVES = {
+    "#set-options",
+    "#push-options",
+    "#pop-options",
+    "#restart-solver",
+    "#print-effects",
+}
+
+
+def _fstar_lines(document: Path) -> list[str]:
+    """一份 F* 程序 → 单元行（坏回空）。
+
+    .fst 是 F* 验证语言的程序文件：顶层声
+    明有 module/open/friend、type、let/
+    let rec、val、assume、exception、
+    new_effect/effect、class/instance，
+    private/abstract/unfold/noeq 等修饰与
+    [@@ ...] 属性可前置，#set-options 等
+    指令行，(* *) 块注释可嵌套、// 行注
+    释，字符串与字符字面量原样保留。顶层声
+    明须顶格、续行缩进或以 and/| 顶格续
+    接；各声明逐条折成一行并带中文类别标
+    签，只渲染不调 F*、不验证、不跟随
+    open。编码走 decode_local_text 单
+    点；文件封顶 64MiB，行/字数封顶同
+    Dafny 程序。未知顶层声明、声明形不
+    符、括号不闭合、没有定义、重名整份拒
+    绝。只认 .fst（.fsti 接口不在口径
+    内）。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_FSTAR_LINES:
+        return []
+    if len(text) > _MAX_FSTAR_TEXT_CHARS:
+        return []
+
+    # 去注释（(* *) 可嵌套、// 行注释），字
+    # 符串内不认注释，保留行结构供顶格分
+    # 段。未闭合注释/字符串整份拒绝。
+    cleaned: list[str] = []
+    index = 0
+    block_depth = 0
+    in_string = False
+    while index < len(text):
+        pair = text[index : index + 2]
+        char = text[index]
+        if block_depth:
+            if pair == "(*":
+                block_depth += 1
+                cleaned.append("  ")
+                index += 2
+            elif pair == "*)":
+                block_depth -= 1
+                cleaned.append("  ")
+                index += 2
+            else:
+                cleaned.append("\n" if char == "\n" else " ")
+                index += 1
+            continue
+        if in_string:
+            cleaned.append(char)
+            if char == "\\" and index + 1 < len(text):
+                cleaned.append(text[index + 1])
+                index += 2
+                continue
+            if char == '"':
+                in_string = False
+            elif char == "\n":
+                return []
+            index += 1
+            continue
+        if pair == "(*":
+            block_depth = 1
+            cleaned.append("  ")
+            index += 2
+        elif pair == "//":
+            while index < len(text) and text[index] != "\n":
+                cleaned.append(" ")
+                index += 1
+        elif char == '"':
+            in_string = True
+            cleaned.append(char)
+            index += 1
+        elif char == "'" and (
+            index == 0 or not (text[index - 1].isalnum() or text[index - 1] in "_'")
+        ):
+            # 字符字面量 'a' / '\n'（类型变量
+            # 'a 无闭合撇号，不在此列）；形不符
+            # 按普通字符走，后续对账兜底。
+            match = re.match(r"'(?:\\.|[^'\\\n])'", text[index:])
+            if match:
+                cleaned.append(match.group(0))
+                index += len(match.group(0))
+            else:
+                cleaned.append(char)
+                index += 1
+        else:
+            cleaned.append(char)
+            index += 1
+    if block_depth or in_string:
+        return []
+
+    # 顶格分段：顶格以声明词/指令/属性开头
+    # 的行开新单元，and/| 顶格续接，其余行
+    # 续接；空行不切。
+    units: list[list[str]] = []
+    for line in "".join(cleaned).splitlines():
+        expanded = line.expandtabs(8).rstrip()
+        if not expanded.strip():
+            continue
+        stripped = expanded.strip()
+        first = re.split(r"[\s(\[]", stripped, maxsplit=1)[0]
+        starts = not expanded[:1].isspace() and (
+            first in _FSTAR_DECL_STARTS
+            or first in _FSTAR_DIRECTIVES
+            or stripped.startswith("[@@")
+        )
+        if starts:
+            units.append([stripped])
+        elif units:
+            units[-1].append(stripped)
+        else:
+            return []
+    if not units:
+        return []
+    # 属性独占一行顶格时与下一单元并成同一
+    # 声明。
+    merged: list[list[str]] = []
+    pending: list[str] = []
+    for parts in units:
+        if len(parts) == 1 and re.fullmatch(r"(?:\[@@[^\]]*\]\s*)+", parts[0]):
+            pending.extend(parts)
+            continue
+        merged.append(pending + parts)
+        pending = []
+    if pending:
+        return []
+    units = merged
+
+    def _balanced(unit: str) -> bool:
+        stack: list[str] = []
+        pairs = {")": "(", "]": "[", "}": "{"}
+        in_str = False
+        pos = 0
+        while pos < len(unit):
+            char = unit[pos]
+            if in_str:
+                if char == "\\":
+                    pos += 1
+                elif char == '"':
+                    in_str = False
+            elif char == '"':
+                in_str = True
+            elif char == "'":
+                match = re.match(r"'(?:\\.|[^'\\\n])'", unit[pos:])
+                if match and (
+                    pos == 0 or not (unit[pos - 1].isalnum() or unit[pos - 1] in "_'")
+                ):
+                    pos += len(match.group(0)) - 1
+            elif char in "([{":
+                stack.append(char)
+            elif char in ")]}":
+                if not stack or stack.pop() != pairs[char]:
+                    return False
+            pos += 1
+        return not stack and not in_str
+
+    labels: list[tuple[str, str]] = []
+    names: set[str] = set()
+    definition_count = 0
+    for parts in units:
+        unit = " ".join(parts)
+        unit = re.sub(r"\s+", " ", unit).strip()
+        if not _balanced(unit):
+            return []
+        # 剥属性与修饰词后同口径判声明头，渲
+        # 染保留原文。
+        head = unit
+        while True:
+            attr = re.match(r"\[@@[^\]]*\]\s*", head)
+            if attr:
+                head = head[attr.end() :]
+                continue
+            word = head.split(None, 1)[0] if head else ""
+            if word in _FSTAR_MODIFIERS and " " in head:
+                head = head[len(word) :].strip()
+                continue
+            break
+        if not head:
+            return []
+        first = re.split(r"[\s(\[]", head, maxsplit=1)[0]
+        rest = head[len(first) :].strip()
+
+        def _named(name: str) -> bool:
+            if name in names or name in _FSTAR_KEYWORDS:
+                return False
+            names.add(name)
+            return True
+
+        if first in _FSTAR_DIRECTIVES:
+            if first in {"#set-options", "#push-options"}:
+                if not re.fullmatch(re.escape(first) + r'\s+"[^"\n]*"', head):
+                    return []
+            elif rest:
+                return []
+            labels.append(("选项", unit))
+            continue
+        if first == "module":
+            match = re.fullmatch(r"module\s+(" + _FSTAR_DOTTED + r")", head)
+            if not match:
+                return []
+            labels.append(("模块", unit))
+            continue
+        if first in {"open", "friend"}:
+            if not re.fullmatch(first + r"\s+" + _FSTAR_DOTTED, head):
+                return []
+            labels.append(("打开" if first == "open" else "友元", unit))
+            continue
+        if first == "type":
+            match = re.match(r"type\s+(" + _FSTAR_LOWER + r")\b(.*)$", head)
+            if not match or not _named(match.group(1)):
+                return []
+            tail = match.group(2).strip()
+            if "=" in tail and not tail.split("=", 1)[1].strip():
+                return []
+            definition_count += 1
+            labels.append(("类型", unit))
+            continue
+        if first == "let":
+            body = rest
+            if body.startswith("rec "):
+                body = body[len("rec ") :].strip()
+            eq = re.search(r"(?<![<>=!:+])=(?![=>])", body)
+            if not eq or not body[eq.end() :].strip():
+                return []
+            name_match = re.match(r"(" + _FSTAR_LOWER + r")\b", body)
+            if name_match:
+                if not _named(name_match.group(1)):
+                    return []
+            elif not body.startswith("("):
+                return []
+            # let rec 的 and 互递归名同样对账。
+            for extra in re.finditer(r"\band\s+(" + _FSTAR_LOWER + r")\b[^=]*=", body):
+                if not _named(extra.group(1)):
+                    return []
+            definition_count += 1
+            labels.append(("定义", unit))
+            continue
+        if first == "val":
+            match = re.match(r"val\s+(" + _FSTAR_LOWER + r")\s*:\s*\S.*$", head)
+            if not match or not _named(match.group(1)):
+                return []
+            definition_count += 1
+            labels.append(("声明", unit))
+            continue
+        if first == "assume":
+            match = re.match(
+                r"assume\s+(?:val\s+)?(" + _FSTAR_LOWER + r")\s*:\s*\S.*$",
+                head,
+            )
+            if not match or not _named(match.group(1)):
+                return []
+            definition_count += 1
+            labels.append(("假设", unit))
+            continue
+        if first == "exception":
+            match = re.match(
+                r"exception\s+(" + _FSTAR_UPPER + r")(?:\s+of\s+\S.*)?$",
+                head,
+            )
+            if not match or not _named(match.group(1)):
+                return []
+            definition_count += 1
+            labels.append(("异常", unit))
+            continue
+        if first in {"new_effect", "effect"}:
+            match = re.match(first + r"\s+(" + _FSTAR_UPPER + r")\b", head)
+            if match:
+                if not _named(match.group(1)):
+                    return []
+            elif not rest.startswith("{"):
+                return []
+            definition_count += 1
+            labels.append(("效应", unit))
+            continue
+        if first == "class":
+            match = re.match(r"class\s+(" + _FSTAR_LOWER + r")\b(.*)$", head)
+            if not match or not _named(match.group(1)):
+                return []
+            if "=" not in match.group(2):
+                return []
+            definition_count += 1
+            labels.append(("类", unit))
+            continue
+        if first == "instance":
+            match = re.match(r"instance\s+(" + _FSTAR_LOWER + r")\b(.*)$", head)
+            if not match or not _named(match.group(1)):
+                return []
+            if "=" not in match.group(2):
+                return []
+            definition_count += 1
+            labels.append(("实例", unit))
+            continue
+        return []
+    if definition_count == 0:
+        return []
+    lines = ["F* 程序"]
+    for label, unit in labels:
+        lines.append(f"{label} {unit}")
+    if len(lines) > _MAX_FSTAR_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_FSTAR_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_fstar(document: Path) -> list[tuple[str, str]]:
+    """展开 F* 程序 → [(text, URL)]。
+
+    与 Dafny 程序同缓存口径（ADR-1044）：
+    声明抽成单个纯文本 .txt 进 typetype-
+    import-fstar 缓存；坏文件/没有定义回
+    []，调用方按空包承接。只读本地文件，
+    不调 F*。行/字数封顶同 Dafny 程序。
+    """
+    if not document.name.lower().endswith(FSTAR_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-fstar")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "FStar", _fstar_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -65596,6 +66038,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_dafny(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(FSTAR_SUFFIXES):
+            # ADR-1044：F* 程序抽成单个文本进文本组（占
+            # 原文件在队列中的位置）；不存在的无从展开、不按后
+            # 缀照收（同 Dafny 程序）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_fstar(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
