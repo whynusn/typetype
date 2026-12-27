@@ -2296,6 +2296,13 @@ XTA_SUFFIXES = (".xta",)
 # 元素/弧两端不对账整份拒绝，不调
 # Petri 网工具、不做可达性分析。
 PNML_SUFFIXES = (".pnml",)
+# Event-B 后缀（ADR-1057）：.bum/.buc 是
+# Rodin 机器/上下文形（machineFile/
+# contextFile）。
+# 判定一律 name.lower().endswith；未知
+# 根与后缀不对账整份拒绝，不调
+# Rodin、不生成证明义务。
+EVENTB_SUFFIXES = (".bum", ".buc")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3600,6 +3607,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1056：夹内 Petri 网同顶层口径
                 # 展开，抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_pnml(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(EVENTB_SUFFIXES):
+                # ADR-1057：夹内 Event-B 同顶层口径
+                # 展开，抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_eventb(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -69578,6 +69591,228 @@ def _expand_pnml(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Petri网", _pnml_lines(document))
 
 
+# ---- Event-B 展开（ADR-1057） ----
+_MAX_EVENTB_LINES = 100_000
+_MAX_EVENTB_TEXT_CHARS = 16_000_000
+
+
+def _eventb_lines(document: Path) -> list[str]:
+    """一份 Event-B Rodin 文件 → 模型元素行（坏回空）。
+
+    .bum 是机器、.buc 是上下文，均为
+    Rodin XML：根 org.eventb.core.
+    machineFile / contextFile，子元素
+    同前缀（variable/invariant/event 与
+    carrierSet/constant/axiom 等），文字
+    在 org.eventb.core.identifier/label/
+    predicate/assignment/target 属性里。
+    逐元素带中文类别标签渲染，只渲染
+    不调 Rodin、不做证明义务生成。XML
+    走 _parse_outline_xml 有界单点
+    （ENTITY 声明拒绝、GBK 编码声明回
+    落）；文件封顶 64MiB，行/字数封顶
+    同 Petri 网。根与后缀不对账、机器
+    无事件、上下文无载体集/常量/公理/
+    扩展、标识或标签缺失或重名、谓词/
+    赋值/目标缺失、未知元素整份拒绝；
+    不读外部文件（看见/精化/扩展只渲
+    染目标名）。
+    """
+    suffix = document.name.lower()
+    if suffix.endswith(".bum"):
+        want_root, title = "org.eventb.core.machineFile", "Event-B 机器"
+    elif suffix.endswith(".buc"):
+        want_root, title = "org.eventb.core.contextFile", "Event-B 上下文"
+    else:
+        return []
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None or _local_tag(root.tag) != want_root:
+        return []
+
+    class Bad(Exception):
+        pass
+
+    lines: list[str] = [title]
+    state = {"total": len(title), "nodes": 0}
+
+    def add(line: str) -> None:
+        line = " ".join(line.split())
+        if not line:
+            return
+        if len(lines) >= _MAX_EVENTB_LINES:
+            raise Bad
+        if state["total"] + len(line) > _MAX_EVENTB_TEXT_CHARS:
+            raise Bad
+        state["total"] += len(line)
+        lines.append(line)
+
+    def attr(element: ElementTree.Element, name: str) -> str:
+        value = _xmi_attr(element, "org.eventb.core." + name)
+        if not value:
+            value = _xmi_attr(element, name)
+        return " ".join(value.split())
+
+    def required(element: ElementTree.Element, name: str) -> str:
+        value = attr(element, name)
+        if not value:
+            raise Bad
+        return value
+
+    def claim(seen: set[str], value: str) -> None:
+        if value in seen:
+            raise Bad
+        seen.add(value)
+
+    def leaf(element: ElementTree.Element) -> None:
+        if len(element):
+            raise Bad
+
+    def comment_suffix(element: ElementTree.Element) -> str:
+        comment = attr(element, "comment")
+        return f"（{comment}）" if comment else ""
+
+    def predicate_line(
+        element: ElementTree.Element, label: str, seen: set[str]
+    ) -> None:
+        leaf(element)
+        name = required(element, "label")
+        claim(seen, name)
+        theorem = attr(element, "theorem")
+        if theorem not in ("", "true", "false"):
+            raise Bad
+        mark = "定理" if theorem == "true" else label
+        add(f"{mark} {name}: {required(element, 'predicate')}{comment_suffix(element)}")
+
+    try:
+        seen_ids: set[str] = set()
+        seen_labels: set[str] = set()
+        events = 0
+        substantive = 0
+        for child in root:
+            state["nodes"] += 1
+            if state["nodes"] > 1_000_000:
+                raise Bad
+            tag = _local_tag(child.tag)
+            if not tag.startswith("org.eventb.core."):
+                raise Bad
+            kind = tag.removeprefix("org.eventb.core.")
+            if title == "Event-B 机器":
+                if kind in ("seesContext", "refinesMachine"):
+                    leaf(child)
+                    label = "看见上下文" if kind == "seesContext" else "精化机器"
+                    add(f"{label} {required(child, 'target')}")
+                    continue
+                if kind == "variable":
+                    leaf(child)
+                    name = required(child, "identifier")
+                    claim(seen_ids, name)
+                    add(f"变量 {name}{comment_suffix(child)}")
+                    continue
+                if kind == "invariant":
+                    predicate_line(child, "不变式", seen_labels)
+                    continue
+                if kind == "variant":
+                    leaf(child)
+                    add(f"变体 {required(child, 'expression')}{comment_suffix(child)}")
+                    continue
+                if kind == "event":
+                    events += 1
+                    name = required(child, "label")
+                    claim(seen_labels, name)
+                    convergence = attr(child, "convergence")
+                    if convergence not in ("", "0", "1", "2"):
+                        raise Bad
+                    add(f"事件 {name}{comment_suffix(child)}")
+                    seen_params: set[str] = set()
+                    seen_event_labels: set[str] = set()
+                    for sub in child:
+                        state["nodes"] += 1
+                        if state["nodes"] > 1_000_000:
+                            raise Bad
+                        sub_tag = _local_tag(sub.tag)
+                        if not sub_tag.startswith("org.eventb.core."):
+                            raise Bad
+                        sub_kind = sub_tag.removeprefix("org.eventb.core.")
+                        if sub_kind == "parameter":
+                            leaf(sub)
+                            param = required(sub, "identifier")
+                            claim(seen_params, param)
+                            add(f"参数 {param}{comment_suffix(sub)}")
+                        elif sub_kind == "guard":
+                            predicate_line(sub, "卫式", seen_event_labels)
+                        elif sub_kind == "witness":
+                            predicate_line(sub, "见证", seen_event_labels)
+                        elif sub_kind == "action":
+                            leaf(sub)
+                            act = required(sub, "label")
+                            claim(seen_event_labels, act)
+                            add(
+                                f"动作 {act}: "
+                                f"{required(sub, 'assignment')}"
+                                f"{comment_suffix(sub)}"
+                            )
+                        elif sub_kind == "refinesEvent":
+                            leaf(sub)
+                            target = attr(sub, "abstractEventLabel")
+                            if not target:
+                                target = required(sub, "target")
+                            add(f"精化事件 {target}")
+                        else:
+                            raise Bad
+                    continue
+                raise Bad
+            if kind == "extendsContext":
+                leaf(child)
+                substantive += 1
+                add(f"扩展上下文 {required(child, 'target')}")
+            elif kind in ("carrierSet", "constant"):
+                leaf(child)
+                substantive += 1
+                name = required(child, "identifier")
+                claim(seen_ids, name)
+                label = "载体集" if kind == "carrierSet" else "常量"
+                add(f"{label} {name}{comment_suffix(child)}")
+            elif kind == "axiom":
+                substantive += 1
+                predicate_line(child, "公理", seen_labels)
+            else:
+                raise Bad
+        if title == "Event-B 机器" and not events:
+            raise Bad
+        if title == "Event-B 上下文" and not substantive:
+            raise Bad
+    except Bad:
+        return []
+    if len(lines) < 2:
+        return []
+    return lines
+
+
+def _expand_eventb(document: Path) -> list[tuple[str, str]]:
+    """展开 Event-B → [(text, URL)]。
+
+    与 Petri 网同缓存口径（ADR-1057）：
+    模型元素抽成单个纯文本 .txt 进
+    typetype-import-eventb 缓存；坏文件/
+    无事件或无实质元素回 []，调用方按
+    空包承接。只读本地文件，不调
+    Rodin。行/字数封顶同 Petri 网。
+    """
+    if not document.name.lower().endswith(EVENTB_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-eventb")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Event-B", _eventb_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -71479,6 +71714,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_pnml(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(EVENTB_SUFFIXES):
+            # ADR-1057：Event-B 抽成单个文本进文本
+            # 组（占原文件在队列中的位置）；不存在的无从
+            # 展开、不按后缀照收（同 Petri 网）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_eventb(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

@@ -1073,6 +1073,7 @@
 | 1054 | [Lustre 程序 .lus 导入](./1054-lustre-import.md) | 2026-12-27 | accepted |
 | 1055 | [UPPAAL 模型 .xta 导入](./1055-xta-import.md) | 2026-12-27 | accepted |
 | 1056 | [Petri 网 .pnml 导入](./1056-pnml-import.md) | 2026-12-27 | accepted |
+| 1057 | [Event-B .bum/.buc 导入](./1057-eventb-import.md) | 2026-12-28 | accepted |
 
 ---
 
