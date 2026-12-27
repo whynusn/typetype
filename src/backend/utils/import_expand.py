@@ -2315,6 +2315,12 @@ SPTHY_SUFFIXES = (".spthy",)
 # name.lower().endswith；未知顶层
 # 声明整份拒绝，不调 ProVerif、不证明。
 PV_SUFFIXES = (".pv",)
+# EasyCrypt 后缀（ADR-1060）：.ec 是
+# 密码证明理论形（顶层命令以 '.'
+# 结尾）。判定一律
+# name.lower().endswith；未知顶层
+# 命令整份拒绝，不调 EasyCrypt、不证明。
+EC_SUFFIXES = (".ec",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3637,6 +3643,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1059：夹内 ProVerif 同顶层口径
                 # 展开，抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_pv(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(EC_SUFFIXES):
+                # ADR-1060：夹内 EasyCrypt 同顶层口径
+                # 展开，抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_ec(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -70471,6 +70483,325 @@ def _expand_pv(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "ProVerif", _pv_lines(document))
 
 
+# ---- EasyCrypt 展开（ADR-1060） ----
+_MAX_EC_LINES = 100_000
+_MAX_EC_TEXT_CHARS = 16_000_000
+_EC_IDENT = r"[A-Za-z_][A-Za-z0-9_']*"
+_EC_LABELS = {
+    "require": "引入",
+    "import": "导入",
+    "export": "导出",
+    "type": "类型",
+    "op": "算子",
+    "pred": "谓词",
+    "module": "模块",
+    "lemma": "引理",
+    "theorem": "定理",
+    "axiom": "公理",
+    "section": "节",
+    "end": "结束",
+    "declare": "声明",
+    "instance": "实例",
+    "class": "类",
+    "theory": "理论",
+    "abbrev": "缩写",
+    "notation": "记号",
+    "hint": "提示",
+    "search": "搜索",
+    "print": "打印",
+    "exit": "退出",
+    "clone": "克隆",
+    "proof": "证明",
+    "qed": "证毕",
+}
+_EC_GOAL_HEADS = {"lemma", "theorem", "axiom", "module", "op"}
+_EC_MODIFIERS = {"local", "global", "abstract"}
+
+
+def _ec_lines(document: Path) -> list[str]:
+    """一份 EasyCrypt 理论 → 顶层命令
+
+    .ec 是 EasyCrypt 密码证明理论：顶
+    层命令以 '.' 结尾，require/import/
+    export/type/op/pred/module/lemma/
+    theorem/axiom/section/end/declare/
+    instance/class/theory/abbrev/
+    notation/hint/search/print/exit/
+    clone，local/global/abstract 作修
+    饰，lemma 后 proof...qed 作证明段。
+    (* *) 块注释（可嵌套）去掉，字符
+    串原样保留。逐顶层命令带中文类别
+    标签渲染，只渲染不调 EasyCrypt、
+    不证明。编码走 decode_local_text
+    单点；文件封顶 64MiB，行/字数封顶
+    同 ProVerif。未知顶层命令头、声明
+    名重名、没有引理/定理/公理/模块/
+    算子定义、proof 未以 qed 收尾整份
+    拒绝；不读外部文件（include 形未
+    知头拒绝）。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_EC_LINES:
+        return []
+    if len(text) > _MAX_EC_TEXT_CHARS:
+        return []
+
+    # 去 (* *) 块注释（嵌套），字符串内
+    # 不动；未闭合注释/字符串整份拒绝。
+    cleaned: list[str] = []
+    index = 0
+    depth = 0
+    in_string = False
+    while index < len(text):
+        char = text[index]
+        if depth:
+            if text.startswith("(*", index):
+                depth += 1
+                cleaned.extend("  ")
+                index += 2
+            elif text.startswith("*)", index):
+                depth -= 1
+                cleaned.extend("  ")
+                index += 2
+            else:
+                cleaned.append("\n" if char == "\n" else " ")
+                index += 1
+            continue
+        if in_string:
+            cleaned.append(char)
+            if char == "\\" and index + 1 < len(text):
+                cleaned.append(text[index + 1])
+                index += 2
+                continue
+            if char == '"':
+                in_string = False
+            index += 1
+            continue
+        if char == '"':
+            in_string = True
+            cleaned.append(char)
+            index += 1
+        elif text.startswith("(*", index):
+            depth = 1
+            cleaned.extend("  ")
+            index += 2
+        else:
+            cleaned.append(char)
+            index += 1
+    if depth or in_string:
+        return []
+    source = "".join(cleaned)
+
+    # 掩码字符串内容（等长），供括号配平
+    # 与顶层命令切分；原文按下标取段。
+    masked_chars = list(source)
+    index = 0
+    while index < len(source):
+        if source[index] != '"':
+            index += 1
+            continue
+        index += 1
+        while index < len(source) and source[index] != '"':
+            if source[index] == "\\":
+                masked_chars[index] = " "
+                index += 1
+                if index < len(source):
+                    masked_chars[index] = "\n" if source[index] == "\n" else " "
+                    index += 1
+                continue
+            if source[index] != "\n":
+                masked_chars[index] = " "
+            index += 1
+        index += 1
+    masked = "".join(masked_chars)
+
+    # 顶层命令边界：括号深度 0 处的 '.'
+    # 且其后为空白或文末（限定名里的
+    # '.' 与数字间小数点不算）；括号不
+    # 配平、末尾命令缺 '.' 整份拒绝。
+    bounds: list[int] = []
+    level = 0
+    for at, char in enumerate(masked):
+        if char in "([{":
+            level += 1
+        elif char in ")]}":
+            level -= 1
+            if level < 0:
+                return []
+        elif char == "." and level == 0:
+            prev = masked[at - 1] if at else ""
+            nxt = masked[at + 1] if at + 1 < len(masked) else ""
+            if prev.isdigit() and nxt.isdigit():
+                continue
+            if nxt and not nxt.isspace():
+                continue
+            bounds.append(at)
+    if level or not bounds:
+        return []
+    if masked[bounds[-1] + 1 :].strip():
+        return []
+
+    def _collapse(unit: str) -> str:
+        return " ".join(unit.split())
+
+    rendered: list[str] = [f"EasyCrypt 理论 {document.stem}"]
+    seen_names: set[str] = set()
+    goals = 0
+    in_proof = False
+    start = 0
+    for bound in bounds:
+        segment = source[start:bound].strip()
+        masked_segment = masked[start:bound].strip()
+        start = bound + 1
+        if not masked_segment:
+            return []
+        head_match = re.match(r"([A-Za-z]+)\b", masked_segment)
+        head = head_match.group(1) if head_match else ""
+        if in_proof:
+            # proof...qed 之间是证明脚本，
+            # 逐句原样渲染；qed 收尾，嵌套
+            # proof 整份拒绝。
+            if head == "proof":
+                return []
+            if head == "qed":
+                if masked_segment != "qed":
+                    return []
+                in_proof = False
+                rendered.append(f"证毕 {_collapse(segment)}.")
+            else:
+                rendered.append(f"证明 {_collapse(segment)}.")
+            continue
+        if head == "qed":
+            return []
+        if not head_match:
+            return []
+        # local/global/abstract 是修饰词，
+        # 剥掉后按内层命令判定与贴标签。
+        rest = segment[len(head) :].strip()
+        masked_rest = masked_segment[len(head) :].strip()
+        while head in _EC_MODIFIERS:
+            inner = re.match(r"([A-Za-z]+)\b", masked_rest)
+            if not inner:
+                return []
+            head = inner.group(1)
+            rest = rest[len(head) :].strip()
+            masked_rest = masked_rest[len(head) :].strip()
+        if head not in _EC_LABELS or head in ("proof", "qed"):
+            if head == "proof":
+                in_proof = True
+                rendered.append(f"证明 {_collapse(segment)}.")
+                continue
+            return []
+        declared: list[str] = []
+        if head == "require":
+            if not re.fullmatch(r"(?:(?:import|export)\s+)?" + _EC_IDENT, rest):
+                return []
+        elif head in ("import", "export"):
+            if not re.fullmatch(_EC_IDENT + r"(?:[\s,]+" + _EC_IDENT + r")*", rest):
+                return []
+        elif head == "type":
+            match = re.fullmatch(
+                r"(?:\([^()]*\)\s*|(?:'[A-Za-z][A-Za-z0-9_']*"
+                r"[\s,]+)*)(" + _EC_IDENT + r")"
+                r"(?:\s*=.*)?",
+                rest,
+                re.DOTALL,
+            )
+            if not match:
+                return []
+            declared = [match.group(1)]
+        elif head in ("op", "pred"):
+            match = re.match(
+                r"(?:\[[^\]]*\]\s*)?(" + _EC_IDENT + r"|\([^\s()]+\)|\"[^\"]*\")",
+                rest,
+            )
+            if not match:
+                return []
+            tail = masked_rest[match.end() :].strip()
+            if not tail or (":" not in tail and "=" not in tail):
+                return []
+            declared = [match.group(1)]
+        elif head == "module":
+            match = re.match(r"(?:type\s+)?(" + _EC_IDENT + r")\b", rest)
+            if not match:
+                return []
+            if not masked_rest[match.end() :].strip():
+                return []
+            declared = [match.group(1)]
+        elif head in ("lemma", "theorem", "axiom"):
+            match = re.match(r"(?:\[[^\]]*\]\s*)?(" + _EC_IDENT + r")\b", rest)
+            if not match:
+                return []
+            tail = masked_rest[match.end() :]
+            colon = tail.find(":")
+            if colon < 0 or not tail[colon + 1 :].strip():
+                return []
+            declared = [match.group(1)]
+        elif head in ("section", "theory", "class"):
+            match = re.match(r"(" + _EC_IDENT + r")\b", rest)
+            if not match:
+                return []
+            if head == "class" and not masked_rest[match.end() :].strip():
+                return []
+            if head == "theory":
+                declared = []
+        elif head == "end":
+            if not re.fullmatch(r"(?:section\s+)?" + _EC_IDENT, rest):
+                return []
+        elif head == "abbrev":
+            if not re.match(_EC_IDENT + r"\b", rest):
+                return []
+            if "=" not in masked_rest and ":" not in masked_rest:
+                return []
+        elif head == "exit":
+            if masked_rest:
+                return []
+        else:
+            # declare/instance/notation/hint/
+            # search/print/clone：正文非空。
+            if not masked_rest:
+                return []
+        for name in declared:
+            if name in seen_names:
+                return []
+            seen_names.add(name)
+        if head in _EC_GOAL_HEADS:
+            goals += 1
+        rendered.append(f"{_EC_LABELS[head]} {_collapse(segment)}.")
+    if in_proof or not goals:
+        return []
+    if len(rendered) > _MAX_EC_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_EC_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_ec(document: Path) -> list[tuple[str, str]]:
+    """展开 EasyCrypt 理论 → [(text, URL)]。
+
+    与 ProVerif 同缓存口径（ADR-1060）：
+    顶层命令抽成单个纯文本 .txt 进
+    typetype-import-ec 缓存；坏文件/没
+    有引理与定义回 []，调用方按空包承
+    接。只读本地文件，不调 EasyCrypt。
+    行/字数封顶同 ProVerif。
+    """
+    if not document.name.lower().endswith(EC_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-ec")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "EasyCrypt", _ec_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -72399,6 +72730,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_pv(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(EC_SUFFIXES):
+            # ADR-1060：EasyCrypt 抽成单个文本进文本
+            # 组（占原文件在队列中的位置）；不存在的无从
+            # 展开、不按后缀照收（同 ProVerif）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_ec(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
