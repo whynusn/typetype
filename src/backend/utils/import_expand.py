@@ -2231,6 +2231,15 @@ BPL_SUFFIXES = (".bpl",)
 # 没有定义整份拒绝，不调 Viper、不
 # 验证。
 VPR_SUFFIXES = (".vpr",)
+# Why3 程序后缀（ADR-1049）：.mlw 是
+# Why3 演绎验证平台的程序文件
+# （theory/module 顶层块、use/clone/
+# type/function/predicate/lemma/
+# val/let 等块内声明）。判定一律
+# name.lower().endswith；未知顶层/
+# 没有定义整份拒绝，不调 Why3、不
+# 验证。
+MLW_SUFFIXES = (".mlw",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3487,6 +3496,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1048：夹内 Viper 程序同顶层口径展开，
                 # 抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_vpr(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(MLW_SUFFIXES):
+                # ADR-1049：夹内 Why3 程序同顶层口径展开，
+                # 抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_mlw(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -66347,6 +66362,490 @@ def _expand_vpr(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "VPR", _vpr_lines(document))
 
 
+# ---- Why3 程序展开（ADR-1049） ----
+_MAX_MLW_LINES = 100_000
+_MAX_MLW_TEXT_CHARS = 16_000_000
+_MLW_NAME = r"[^\W\d][\w']*"
+_MLW_KEYWORDS = {
+    "theory",
+    "module",
+    "scope",
+    "namespace",
+    "use",
+    "clone",
+    "import",
+    "export",
+    "type",
+    "inductive",
+    "constant",
+    "function",
+    "predicate",
+    "axiom",
+    "lemma",
+    "goal",
+    "val",
+    "let",
+    "exception",
+    "meta",
+    "ghost",
+    "rec",
+    "mutable",
+    "variant",
+    "requires",
+    "ensures",
+    "invariant",
+    "assert",
+    "assume",
+    "check",
+    "if",
+    "then",
+    "else",
+    "match",
+    "with",
+    "try",
+    "begin",
+    "end",
+    "while",
+    "for",
+    "do",
+    "done",
+    "forall",
+    "exists",
+    "in",
+    "as",
+    "at",
+    "old",
+    "true",
+    "false",
+    "result",
+}
+_MLW_LABELS = {
+    "use": "使用",
+    "clone": "克隆",
+    "import": "导入",
+    "export": "导出",
+    "type": "类型",
+    "inductive": "归纳类型",
+    "constant": "常量",
+    "function": "函数",
+    "predicate": "谓词",
+    "axiom": "公理",
+    "lemma": "引理",
+    "goal": "目标",
+    "val": "声明",
+    "let": "定义",
+    "exception": "异常",
+    "scope": "作用域",
+    "namespace": "命名空间",
+    "meta": "元信息",
+}
+_MLW_DEFS = {
+    "type",
+    "inductive",
+    "constant",
+    "function",
+    "predicate",
+    "axiom",
+    "lemma",
+    "goal",
+    "val",
+    "let",
+    "exception",
+}
+_MLW_OPENERS = {
+    "theory",
+    "module",
+    "scope",
+    "namespace",
+    "begin",
+    "match",
+    "try",
+}
+
+
+def _mlw_lines(document: Path) -> list[str]:
+    """一份 Why3 程序 → 单元行（坏回空）。
+
+    .mlw 是 Why3 演绎验证平台的程序文件：
+    theory/module 顶层块以 end 收尾，块内
+    use/clone/import/export/type/
+    inductive/constant/function/
+    predicate/axiom/lemma/goal/val/let/
+    exception 等声明，(* *) 嵌套注释，
+    字符串字面量原样保留。块头与各声明逐条
+    折成一行并带中文类别标签，只渲染不调
+    Why3、不验证。编码走 decode_local_text
+    单点；文件封顶 64MiB，行/字数封顶同
+    Viper 程序。未知顶层内容、声明形不
+    符、括号/end 不闭合、没有定义、重名整
+    份拒绝。块内声明按行首关键字切分（缩
+    进超过两格的整块折成一行渲染，文字不
+    丢）。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_MLW_LINES:
+        return []
+    if len(text) > _MAX_MLW_TEXT_CHARS:
+        return []
+
+    # 去 (* *) 嵌套注释，字符串内不认注
+    # 释；(*) 是乘法运算符名，不作注释。
+    # 未闭合字符串/注释整份拒绝。
+    cleaned: list[str] = []
+    index = 0
+    in_string = False
+    comment_depth = 0
+    while index < len(text):
+        char = text[index]
+        if comment_depth:
+            if text.startswith("(*", index) and not text.startswith("(*)", index):
+                comment_depth += 1
+                cleaned.extend("  ")
+                index += 2
+            elif text.startswith("*)", index):
+                comment_depth -= 1
+                cleaned.extend("  ")
+                index += 2
+            else:
+                cleaned.append("\n" if char == "\n" else " ")
+                index += 1
+            continue
+        if in_string:
+            cleaned.append(char)
+            if char == "\\" and index + 1 < len(text):
+                cleaned.append(text[index + 1])
+                index += 2
+                continue
+            if char == '"':
+                in_string = False
+            elif char == "\n":
+                return []
+            index += 1
+            continue
+        if char == '"':
+            in_string = True
+            cleaned.append(char)
+            index += 1
+        elif text.startswith("(*", index) and not text.startswith("(*)", index):
+            comment_depth = 1
+            cleaned.extend("  ")
+            index += 2
+        else:
+            cleaned.append(char)
+            index += 1
+    if in_string or comment_depth:
+        return []
+    source = "".join(cleaned)
+
+    def _mask_strings(chunk: str) -> str:
+        out: list[str] = []
+        quoted = False
+        at = 0
+        while at < len(chunk):
+            char = chunk[at]
+            if quoted:
+                out.append("\n" if char == "\n" else " ")
+                if char == "\\" and at + 1 < len(chunk):
+                    out.append(" ")
+                    at += 2
+                    continue
+                if char == '"':
+                    quoted = False
+                at += 1
+                continue
+            if char == '"':
+                quoted = True
+                out.append(" ")
+            else:
+                out.append(char)
+            at += 1
+        return "".join(out)
+
+    masked = _mask_strings(source)
+    # 括号与 end 配平：深度为负或不归零拒
+    # 绝（字符串内不计）。
+    bracket_depth = 0
+    for char in masked:
+        if char in "([{":
+            bracket_depth += 1
+        elif char in ")]}":
+            bracket_depth -= 1
+            if bracket_depth < 0:
+                return []
+    if bracket_depth:
+        return []
+    end_depth = 0
+    for word in re.findall(_MLW_NAME, masked):
+        if word in _MLW_OPENERS:
+            end_depth += 1
+        elif word == "end":
+            end_depth -= 1
+            if end_depth < 0:
+                return []
+    if end_depth:
+        return []
+
+    def _collapse(unit: str) -> str:
+        out: list[str] = []
+        quoted = False
+        pending_space = False
+        at = 0
+        while at < len(unit):
+            char = unit[at]
+            if quoted:
+                out.append(char)
+                if char == "\\" and at + 1 < len(unit):
+                    out.append(unit[at + 1])
+                    at += 2
+                    continue
+                if char == '"':
+                    quoted = False
+                at += 1
+                continue
+            if char == '"':
+                if pending_space and out:
+                    out.append(" ")
+                pending_space = False
+                quoted = True
+                out.append(char)
+            elif char.isspace():
+                pending_space = True
+            else:
+                if pending_space and out:
+                    out.append(" ")
+                pending_space = False
+                out.append(char)
+            at += 1
+        return "".join(out).strip()
+
+    # 顶层切块：theory/module 头一行，块内
+    # 行收集到配平的 end 行；块外只许空行。
+    blocks: list[tuple[str, str, list[str]]] = []
+    lines_raw = source.splitlines()
+    at = 0
+    while at < len(lines_raw):
+        line = lines_raw[at]
+        if not line.strip():
+            at += 1
+            continue
+        header = re.fullmatch(
+            r"(theory|module)\s+(" + _MLW_NAME + r")\s*",
+            line.strip(),
+        )
+        if not header or header.group(2) in _MLW_KEYWORDS:
+            return []
+        kind, name = header.group(1), header.group(2)
+        inner: list[str] = []
+        depth = 1
+        at += 1
+        closed = False
+        while at < len(lines_raw):
+            current = lines_raw[at]
+            masked_line = _mask_strings(current)
+            for word in re.findall(_MLW_NAME, masked_line):
+                if word in _MLW_OPENERS:
+                    depth += 1
+                elif word == "end":
+                    depth -= 1
+            if depth == 0:
+                if current.strip() != "end":
+                    return []
+                closed = True
+                at += 1
+                break
+            if depth < 0:
+                return []
+            inner.append(current)
+            at += 1
+        if not closed:
+            return []
+        blocks.append((kind, name, inner))
+    if not blocks:
+        return []
+    if len({name for _, name, _ in blocks}) != len(blocks):
+        return []
+
+    rendered: list[str] = ["Why3 程序"]
+    definition_count = 0
+    for kind, name, inner in blocks:
+        block_label = "理论" if kind == "theory" else "模块"
+        # 块内声明切分：行首声明关键字、缩
+        # 进至多两格、不在括号内、上一行不
+        # 是续行。切不出或首声明前有内容时
+        # 整块折一行（文字不丢）。
+        units: list[list[str]] = []
+        preamble: list[str] = []
+        depth = 0
+        previous = ""
+        for line in inner:
+            stripped = line.strip()
+            indent = len(line) - len(line.lstrip())
+            head = re.match(_MLW_NAME, stripped)
+            keyword = head.group(0) if head else ""
+            continuation = previous.endswith(
+                ("=", "->", ",", "|", ":", "(", "[", "{", "+", "-", "*", "/")
+            ) or bool(
+                re.search(
+                    r"\b(?:then|else|do|with|in|and|or|not)$",
+                    previous,
+                )
+            )
+            if (
+                keyword in _MLW_LABELS
+                and indent <= 2
+                and depth == 0
+                and not continuation
+            ):
+                units.append([line])
+            elif units:
+                units[-1].append(line)
+            elif stripped:
+                preamble.append(line)
+            masked_line = _mask_strings(line)
+            for char in masked_line:
+                if char in "([{":
+                    depth += 1
+                elif char in ")]}":
+                    depth -= 1
+            if stripped:
+                previous = stripped
+        inner_text = _collapse("\n".join(inner))
+        if preamble or not units:
+            if not re.search(
+                r"\b(?:" + "|".join(sorted(_MLW_DEFS)) + r")\b",
+                _mask_strings(inner_text),
+            ):
+                return []
+            definition_count += 1
+            rendered.append(f"{block_label} {kind} {name} {inner_text} end")
+            continue
+        rendered.append(f"{block_label} {kind} {name}")
+        seen: set[tuple[str, str]] = set()
+        for unit_lines in units:
+            unit = _collapse("\n".join(unit_lines))
+            head = re.match(_MLW_NAME, unit)
+            if not head:
+                return []
+            keyword = head.group(0)
+            rest = unit[len(keyword) :].strip()
+            if keyword not in _MLW_LABELS or not rest:
+                return []
+
+            def _take_name(
+                chunk: str,
+                group: str,
+                allow_operator: bool = False,
+            ) -> str | None:
+                if allow_operator:
+                    operator = re.match(r"\([^()]*\)", chunk)
+                    if operator:
+                        return operator.group(0)
+                match = re.match(_MLW_NAME, chunk)
+                if not match:
+                    return None
+                found = match.group(0)
+                if found in _MLW_KEYWORDS:
+                    return None
+                if (group, found) in seen:
+                    return None
+                seen.add((group, found))
+                return found
+
+            if keyword in {"use", "import", "export", "clone"}:
+                target = re.sub(r"^export\s+", "", rest)
+                if not re.match(
+                    _MLW_NAME + r"(?:\." + _MLW_NAME + r")*\b",
+                    target,
+                ):
+                    return []
+            elif keyword == "meta":
+                if not rest.startswith('"'):
+                    return []
+            elif keyword in {"scope", "namespace"}:
+                if _take_name(rest, "scope") is None:
+                    return []
+            elif keyword in {"type", "inductive"}:
+                if _take_name(rest, "type") is None:
+                    return []
+                if keyword == "inductive" and "=" not in rest:
+                    return []
+                definition_count += 1
+            elif keyword in {"constant", "function", "predicate"}:
+                if _take_name(rest, "value", True) is None:
+                    return []
+                if keyword == "constant" and ":" not in rest:
+                    return []
+                if keyword != "constant" and ":" not in rest and "=" not in rest:
+                    return []
+                definition_count += 1
+            elif keyword in {"axiom", "lemma", "goal"}:
+                match = re.match(
+                    r"(" + _MLW_NAME + r")\s*:\s*(\S.*)",
+                    rest,
+                )
+                if not match or _take_name(rest, "proof") is None:
+                    return []
+                definition_count += 1
+            elif keyword in {"val", "let"}:
+                body = re.sub(
+                    r"^(?:ghost|rec|mutable)\s+",
+                    "",
+                    rest,
+                )
+                body = re.sub(
+                    r"^(?:ghost|rec|mutable)\s+",
+                    "",
+                    body,
+                )
+                if body.startswith("(") and keyword == "let":
+                    if "=" not in body:
+                        return []
+                elif _take_name(body, "value", True) is None:
+                    return []
+                if keyword == "val" and ":" not in body:
+                    return []
+                if keyword == "let" and "=" not in body:
+                    return []
+                definition_count += 1
+            elif keyword == "exception":
+                match = re.match(r"[A-Z][\w']*", rest)
+                if not match or _take_name(rest, "exception") is None:
+                    return []
+                definition_count += 1
+            rendered.append(f"{_MLW_LABELS[keyword]} {unit}")
+    if definition_count == 0:
+        return []
+    if len(rendered) > _MAX_MLW_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_MLW_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_mlw(document: Path) -> list[tuple[str, str]]:
+    """展开 Why3 程序 → [(text, URL)]。
+
+    与 Viper 程序同缓存口径（ADR-1049）：
+    声明抽成单个纯文本 .txt 进 typetype-
+    import-mlw 缓存；坏文件/没有定义回
+    []，调用方按空包承接。只读本地文件，
+    不调 Why3。行/字数封顶同 Viper 程序。
+    """
+    if not document.name.lower().endswith(MLW_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-mlw")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "MLW", _mlw_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -68176,6 +68675,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_vpr(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(MLW_SUFFIXES):
+            # ADR-1049：Why3 程序抽成单个文本进文本组（占
+            # 原文件在队列中的位置）；不存在的无从展开、不按后
+            # 缀照收（同 Viper 程序）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_mlw(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
