@@ -2167,6 +2167,16 @@ AGDA_SUFFIXES = (".agda",)
 # Idris、不跟随 import。只认 .idr
 # （.lidr 不认）。
 IDRIS_SUFFIXES = (".idr",)
+# Dafny 程序后缀（ADR-1043）：.dfy 是
+# Dafny 验证语言的程序文件（module/
+# import/include、class/trait、
+# datatype、function/predicate、
+# lemma/method/iterator 等顶层声
+# 明）。判定一律 name.lower().
+# endswith；未知声明/没有定义整份拒
+# 绝，不调 Dafny、不跟随 import/
+# include。只认 .dfy。
+DAFNY_SUFFIXES = (".dfy",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3387,6 +3397,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1042：夹内 Idris 程序同顶层口径展开，抽
                 # 出的正文占原文件位置。
                 for member_kind, member_url in _expand_idris(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(DAFNY_SUFFIXES):
+                # ADR-1043：夹内 Dafny 程序同顶层口径展开，抽
+                # 出的正文占原文件位置。
+                for member_kind, member_url in _expand_dafny(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -63273,6 +63289,529 @@ def _expand_idris(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Idris", _idris_lines(document))
 
 
+# ---- Dafny 程序展开（ADR-1043） ----
+_MAX_DAFNY_LINES = 100_000
+_MAX_DAFNY_TEXT_CHARS = 16_000_000
+_DAFNY_IDENT = r"[^\W\d_][\w'’?]*"
+_DAFNY_DOTTED = _DAFNY_IDENT + r"(?:\." + _DAFNY_IDENT + r")*"
+_DAFNY_KEYWORDS = {
+    "module",
+    "import",
+    "include",
+    "export",
+    "class",
+    "trait",
+    "datatype",
+    "codatatype",
+    "newtype",
+    "type",
+    "const",
+    "function",
+    "predicate",
+    "lemma",
+    "method",
+    "iterator",
+    "constructor",
+    "ghost",
+    "static",
+    "abstract",
+    "opaque",
+    "twostate",
+    "least",
+    "greatest",
+    "opened",
+    "refines",
+    "extends",
+    "provides",
+    "reveals",
+    "requires",
+    "ensures",
+    "modifies",
+    "decreases",
+    "reads",
+    "returns",
+    "yields",
+    "var",
+    "new",
+    "if",
+    "then",
+    "else",
+    "match",
+    "case",
+    "forall",
+    "exists",
+    "assert",
+    "assume",
+    "return",
+    "while",
+    "this",
+    "old",
+    "fresh",
+    "allocated",
+    "unchanged",
+    "in",
+    "is",
+    "as",
+    "true",
+    "false",
+    "null",
+    "int",
+    "nat",
+    "bool",
+    "char",
+    "real",
+    "string",
+    "seq",
+    "set",
+    "multiset",
+    "map",
+    "imap",
+    "object",
+    "array",
+    "bv8",
+    "bv16",
+    "bv32",
+    "bv64",
+    "bv128",
+}
+_DAFNY_MODIFIERS = {
+    "ghost",
+    "static",
+    "abstract",
+    "opaque",
+    "twostate",
+    "least",
+    "greatest",
+}
+_DAFNY_DECL_STARTS = {
+    "module",
+    "import",
+    "include",
+    "class",
+    "trait",
+    "datatype",
+    "codatatype",
+    "newtype",
+    "type",
+    "const",
+    "function",
+    "predicate",
+    "lemma",
+    "method",
+    "iterator",
+} | _DAFNY_MODIFIERS
+
+
+def _dafny_lines(document: Path) -> list[str]:
+    """一份 Dafny 程序 → 单元行（坏回空）。
+
+    .dfy 是 Dafny 验证语言的程序文件：顶层
+    声明有 module/import/include、class/
+    trait、datatype/codatatype、newtype/
+    type、const、function/predicate、
+    lemma、method、iterator，ghost/static/
+    abstract/opaque/twostate/least/greatest
+    作修饰、{:...} 属性可前置，规格子句
+    （requires/ensures/modifies/decreases
+    等）与函数体跟在声明头后，// 行注释、
+    /* */ 块注释可嵌套，字符串与字符字面量
+    原样保留。顶层声明须顶格、续行缩进或在
+    花括号内；各声明逐条折成一行并带中文类
+    别标签，只渲染不调 Dafny、不验证、不跟
+    随 import/include。编码走
+    decode_local_text 单点；文件封顶
+    64MiB，行/字数封顶同 Idris 程序。未知
+    顶层声明、声明形不符、括号不闭合、没有
+    定义、重名整份拒绝。只认 .dfy。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_DAFNY_LINES:
+        return []
+    if len(text) > _MAX_DAFNY_TEXT_CHARS:
+        return []
+
+    # 去注释（/* */ 可嵌套、// 行注释），字
+    # 符串/字符字面量内不认注释，保留行结构
+    # 供顶格分段。未闭合注释/字符串整份拒绝。
+    cleaned: list[str] = []
+    index = 0
+    block_depth = 0
+    in_string = False
+    verbatim = False
+    while index < len(text):
+        pair = text[index : index + 2]
+        char = text[index]
+        if block_depth:
+            if pair == "/*":
+                block_depth += 1
+                cleaned.append("  ")
+                index += 2
+            elif pair == "*/":
+                block_depth -= 1
+                cleaned.append("  ")
+                index += 2
+            else:
+                cleaned.append("\n" if char == "\n" else " ")
+                index += 1
+            continue
+        if in_string:
+            cleaned.append(char)
+            if verbatim:
+                if char == '"' and text[index + 1 : index + 2] == '"':
+                    cleaned.append('"')
+                    index += 2
+                    continue
+                if char == '"':
+                    in_string = False
+                    verbatim = False
+                elif char == "\n":
+                    return []
+                index += 1
+                continue
+            if char == "\\" and index + 1 < len(text):
+                cleaned.append(text[index + 1])
+                index += 2
+                continue
+            if char == '"':
+                in_string = False
+            elif char == "\n":
+                return []
+            index += 1
+            continue
+        if pair == "/*":
+            block_depth = 1
+            cleaned.append("  ")
+            index += 2
+        elif pair == "//":
+            while index < len(text) and text[index] != "\n":
+                cleaned.append(" ")
+                index += 1
+        elif pair == '@"':
+            in_string = True
+            verbatim = True
+            cleaned.append(pair)
+            index += 2
+        elif char == '"':
+            in_string = True
+            cleaned.append(char)
+            index += 1
+        elif char == "'" and (
+            index == 0 or not (text[index - 1].isalnum() or text[index - 1] in "_'’?")
+        ):
+            # 字符字面量 'a' / '\n'（标识符尾的
+            # 撇号不算）；形不符按普通字符走，
+            # 后续声明形对账兜底。
+            match = re.match(r"'(?:\\.|[^'\\\n])'", text[index:])
+            if match:
+                cleaned.append(match.group(0))
+                index += len(match.group(0))
+            else:
+                cleaned.append(char)
+                index += 1
+        else:
+            cleaned.append(char)
+            index += 1
+    if block_depth or in_string:
+        return []
+
+    def _brace_delta(line: str) -> int | None:
+        delta = 0
+        in_str = False
+        verb = False
+        pos = 0
+        while pos < len(line):
+            char = line[pos]
+            if in_str:
+                if verb:
+                    if char == '"' and line[pos + 1 : pos + 2] == '"':
+                        pos += 1
+                    elif char == '"':
+                        in_str = False
+                        verb = False
+                elif char == "\\":
+                    pos += 1
+                elif char == '"':
+                    in_str = False
+            elif line[pos : pos + 2] == '@"':
+                in_str = True
+                verb = True
+                pos += 1
+            elif char == '"':
+                in_str = True
+            elif char == "'":
+                match = re.match(r"'(?:\\.|[^'\\\n])'", line[pos:])
+                if match and (
+                    pos == 0 or not (line[pos - 1].isalnum() or line[pos - 1] in "_'’?")
+                ):
+                    pos += len(match.group(0)) - 1
+            elif char == "{":
+                delta += 1
+            elif char == "}":
+                delta -= 1
+            pos += 1
+        if in_str:
+            return None
+        return delta
+
+    # 顶格分段：深度 0 且顶格以声明词/属性开
+    # 头的行开新单元，其余行续接；空行不切。
+    units: list[list[str]] = []
+    depth = 0
+    for line in "".join(cleaned).splitlines():
+        expanded = line.expandtabs(8).rstrip()
+        if not expanded.strip():
+            continue
+        stripped = expanded.strip()
+        first = re.split(r"[\s({<]", stripped, maxsplit=1)[0]
+        starts = (
+            depth == 0
+            and not expanded[:1].isspace()
+            and (first in _DAFNY_DECL_STARTS or stripped.startswith("{:"))
+        )
+        if starts:
+            units.append([stripped])
+        elif units:
+            units[-1].append(stripped)
+        else:
+            return []
+        delta = _brace_delta(stripped)
+        if delta is None:
+            return []
+        depth += delta
+        if depth < 0:
+            return []
+    if depth != 0 or not units:
+        return []
+    # 属性独占一行顶格时与下一单元并成同一
+    # 声明（{:extern} 同款）。
+    merged: list[list[str]] = []
+    pending: list[str] = []
+    for parts in units:
+        if len(parts) == 1 and re.fullmatch(r"(?:\{:[^{}]*\}\s*)+", parts[0]):
+            pending.extend(parts)
+            continue
+        merged.append(pending + parts)
+        pending = []
+    if pending:
+        return []
+    units = merged
+
+    def _balanced(unit: str) -> bool:
+        stack: list[str] = []
+        pairs = {")": "(", "]": "[", "}": "{"}
+        in_str = False
+        verb = False
+        pos = 0
+        while pos < len(unit):
+            char = unit[pos]
+            if in_str:
+                if verb:
+                    if char == '"' and unit[pos + 1 : pos + 2] == '"':
+                        pos += 1
+                    elif char == '"':
+                        in_str = False
+                        verb = False
+                elif char == "\\":
+                    pos += 1
+                elif char == '"':
+                    in_str = False
+            elif unit[pos : pos + 2] == '@"':
+                in_str = True
+                verb = True
+                pos += 1
+            elif char == '"':
+                in_str = True
+            elif char == "'":
+                match = re.match(r"'(?:\\.|[^'\\\n])'", unit[pos:])
+                if match and (
+                    pos == 0 or not (unit[pos - 1].isalnum() or unit[pos - 1] in "_'’?")
+                ):
+                    pos += len(match.group(0)) - 1
+            elif char in "([{":
+                stack.append(char)
+            elif char in ")]}":
+                if not stack or stack.pop() != pairs[char]:
+                    return False
+            pos += 1
+        return not stack and not in_str
+
+    labels: list[tuple[str, str]] = []
+    names: set[str] = set()
+    definition_count = 0
+    for parts in units:
+        unit = " ".join(parts)
+        unit = re.sub(r"\s+", " ", unit).strip()
+        if not _balanced(unit):
+            return []
+        # 剥属性与修饰词后同口径判声明头，渲
+        # 染保留原文。
+        head = unit
+        while True:
+            attr = re.match(r"\{:[^{}]*\}\s*", head)
+            if attr:
+                head = head[attr.end() :]
+                continue
+            word = head.split(None, 1)[0] if head else ""
+            if word in _DAFNY_MODIFIERS and " " in head:
+                head = head[len(word) :].strip()
+                continue
+            break
+        if not head:
+            return []
+        first = re.split(r"[\s({<]", head, maxsplit=1)[0]
+        rest = head[len(first) :].strip()
+
+        def _named(name: str) -> bool:
+            if name in names or name in _DAFNY_KEYWORDS:
+                return False
+            names.add(name)
+            return True
+
+        if first == "import":
+            if not re.fullmatch(
+                r"import\s+(?:opened\s+)?(?:"
+                + _DAFNY_IDENT
+                + r"\s*=\s*)?"
+                + _DAFNY_DOTTED,
+                head,
+            ):
+                return []
+            labels.append(("导入", unit))
+            continue
+        if first == "include":
+            if not re.fullmatch(r'include\s+"[^"\n]*"', head):
+                return []
+            labels.append(("包含", unit))
+            continue
+        if first == "module":
+            match = re.match(
+                r"module\s+(" + _DAFNY_IDENT + r")"
+                r"(?:\s+refines\s+" + _DAFNY_DOTTED + r")?\s*\{(.*)\}$",
+                head,
+            )
+            if not match or not match.group(2).strip():
+                return []
+            if not _named(match.group(1)):
+                return []
+            definition_count += 1
+            labels.append(("模块", unit))
+            continue
+        if first in {"class", "trait"}:
+            match = re.match(
+                first + r"\s+(" + _DAFNY_IDENT + r")"
+                r"(?:\s*<[^<>]*>)?(?:\s+extends\s+[^{]+)?\s*\{(.*)\}$",
+                head,
+            )
+            if not match or not match.group(2).strip():
+                return []
+            if not _named(match.group(1)):
+                return []
+            definition_count += 1
+            labels.append(("类" if first == "class" else "特质", unit))
+            continue
+        if first in {"datatype", "codatatype"}:
+            match = re.match(
+                first + r"\s+(" + _DAFNY_IDENT + r")"
+                r"(?:\s*<[^<>]*>)?\s*=\s*(\S.*)$",
+                head,
+            )
+            if not match:
+                return []
+            ctor = re.split(r"[\s({|]", match.group(2), maxsplit=1)[0]
+            if not re.fullmatch(_DAFNY_IDENT, ctor) or ctor in _DAFNY_KEYWORDS:
+                return []
+            if not _named(match.group(1)):
+                return []
+            definition_count += 1
+            labels.append(("数据" if first == "datatype" else "余数据", unit))
+            continue
+        if first == "newtype":
+            match = re.match(
+                r"newtype\s+(" + _DAFNY_IDENT + r")"
+                r"(?:\s*<[^<>]*>)?\s*=\s*\S.*$",
+                head,
+            )
+            if not match or not _named(match.group(1)):
+                return []
+            definition_count += 1
+            labels.append(("新类型", unit))
+            continue
+        if first == "type":
+            match = re.match(
+                r"type\s+(" + _DAFNY_IDENT + r")"
+                r"(?:\s*<[^<>]*>)?(?:\s*\([^()]*\))?"
+                r"(?:\s*=\s*\S.*)?$",
+                head,
+            )
+            if not match or not _named(match.group(1)):
+                return []
+            definition_count += 1
+            labels.append(("类型", unit))
+            continue
+        if first == "const":
+            match = re.match(
+                r"const\s+(" + _DAFNY_IDENT + r")\s*(?::=|:)\s*\S.*$",
+                head,
+            )
+            if not match or not _named(match.group(1)):
+                return []
+            definition_count += 1
+            labels.append(("常量", unit))
+            continue
+        if first in {"function", "predicate", "lemma", "method", "iterator"}:
+            body = rest
+            if first == "function" and body.startswith("method "):
+                body = body[len("method ") :].strip()
+            match = re.match(r"(" + _DAFNY_IDENT + r")\s*\(", body)
+            if not match or not _named(match.group(1)):
+                return []
+            definition_count += 1
+            label = {
+                "function": "函数",
+                "predicate": "谓词",
+                "lemma": "引理",
+                "method": "方法",
+                "iterator": "迭代器",
+            }[first]
+            labels.append((label, unit))
+            continue
+        return []
+    if definition_count == 0:
+        return []
+    lines = ["Dafny 程序"]
+    for label, unit in labels:
+        lines.append(f"{label} {unit}")
+    if len(lines) > _MAX_DAFNY_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_DAFNY_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_dafny(document: Path) -> list[tuple[str, str]]:
+    """展开 Dafny 程序 → [(text, URL)]。
+
+    与 Idris 程序同缓存口径（ADR-1043）：声
+    明抽成单个纯文本 .txt 进 typetype-
+    import-dafny 缓存；坏文件/没有定义回
+    []，调用方按空包承接。只读本地文件，
+    不调 Dafny。行/字数封顶同 Idris 程序。
+    """
+    if not document.name.lower().endswith(DAFNY_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-dafny")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Dafny", _dafny_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -65048,6 +65587,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_idris(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(DAFNY_SUFFIXES):
+            # ADR-1043：Dafny 程序抽成单个文本进文本组（占
+            # 原文件在队列中的位置）；不存在的无从展开、不按后
+            # 缀照收（同 Idris 程序）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_dafny(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
