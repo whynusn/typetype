@@ -2327,6 +2327,12 @@ EC_SUFFIXES = (".ec",)
 # 未知顶层/角色语句头整份拒绝，
 # 不调 Scyther、不验证。
 SPDL_SUFFIXES = (".spdl",)
+# AVISPA HLPSL 后缀（ADR-1062）：.hlpsl 是
+# 高层协议规格形（role/goal 块）。
+# 判定一律 name.lower().endswith；
+# 未知顶层/段头整份拒绝，
+# 不调 AVISPA、不验证。
+HLPSL_SUFFIXES = (".hlpsl",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3661,6 +3667,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1061：夹内 Scyther 同顶层口径
                 # 展开，抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_spdl(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(HLPSL_SUFFIXES):
+                # ADR-1062：夹内 HLPSL 同顶层口径
+                # 展开，抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_hlpsl(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -71175,6 +71187,247 @@ def _expand_spdl(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Scyther", _spdl_lines(document))
 
 
+# ---- AVISPA HLPSL 展开（ADR-1062） ----
+_MAX_HLPSL_LINES = 100_000
+_MAX_HLPSL_TEXT_CHARS = 16_000_000
+_HLPSL_IDENT = r"[A-Za-z_][A-Za-z0-9_']*"
+_HLPSL_SECTIONS = {
+    "local": "本地",
+    "init": "初始",
+    "transition": "转移",
+    "composition": "组合",
+    "const": "常量",
+    "intruder_knowledge": "攻击者知识",
+}
+
+
+def _hlpsl_lines(document: Path) -> list[str]:
+    """一份 HLPSL 协议 → 角色/目标行
+
+    .hlpsl 是 AVISPA 高层协议规格：
+    role 名(参数) [played_by 名] def=
+    local/init/transition/composition/
+    const/intruder_knowledge 段 end role，
+    末尾可带 goal secrecy_of/
+    authentication_on … end goal。% 注释
+    去掉。逐角色/段/目标带中文类别标签
+    渲染，只渲染不调 AVISPA、不验证。
+    编码走 decode_local_text 单点；文件
+    封顶 64MiB，行/字数封顶同 Scyther。
+    未知顶层/段头、角色名重名、没有角
+    色或没有转移/组合整份拒绝；不读外
+    部文件。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_HLPSL_LINES:
+        return []
+    if len(text) > _MAX_HLPSL_TEXT_CHARS:
+        return []
+
+    # 去 % 行注释；HLPSL 无字符串字面量口径，
+    # 引号只作变量 prime（如 State'）。
+    cleaned: list[str] = []
+    for line in text.split("\n"):
+        cut = line.find("%")
+        cleaned.append(line if cut < 0 else line[:cut])
+    source = "\n".join(cleaned)
+
+    pairs = {")": "(", "]": "[", "}": "{"}
+    stack: list[str] = []
+    for char in source:
+        if char in "([{":
+            stack.append(char)
+        elif char in pairs:
+            if not stack or stack[-1] != pairs[char]:
+                return []
+            stack.pop()
+    if stack:
+        return []
+
+    def _collapse(unit: str) -> str:
+        return " ".join(unit.split())
+
+    def _matching_paren(open_at: int, limit: int) -> int:
+        depth = 0
+        for at in range(open_at, limit):
+            if source[at] == "(":
+                depth += 1
+            elif source[at] == ")":
+                depth -= 1
+                if depth == 0:
+                    return at
+        return -1
+
+    rendered: list[str] = [f"AVISPA 协议 {document.stem}"]
+    seen_roles: set[str] = set()
+    roles = 0
+    actions = 0
+    goals = 0
+    pos = 0
+    limit = len(source)
+    section_re = re.compile(
+        r"\b(local|init|transition|composition|const|"
+        r"intruder_knowledge)\b"
+    )
+    while True:
+        while pos < limit and source[pos].isspace():
+            pos += 1
+        if pos >= limit:
+            break
+        head_match = re.match(_HLPSL_IDENT, source[pos:])
+        if not head_match:
+            return []
+        head = head_match.group(0)
+        if head == "goal":
+            if goals:
+                return []
+            end_match = re.search(r"\bend\s+goal\b", source[pos:])
+            if not end_match:
+                return []
+            body = source[pos + len("goal") : pos + end_match.start()]
+            items = list(
+                re.finditer(
+                    r"\b(secrecy_of|authentication_on)\s+("
+                    + _HLPSL_IDENT
+                    + r"(?:\s*,\s*"
+                    + _HLPSL_IDENT
+                    + r")*)",
+                    body,
+                )
+            )
+            if not items:
+                return []
+            # 目标体只能由目标项组成，残字拒绝。
+            residue = re.sub(
+                r"\b(?:secrecy_of|authentication_on)\s+"
+                + _HLPSL_IDENT
+                + r"(?:\s*,\s*"
+                + _HLPSL_IDENT
+                + r")*",
+                " ",
+                body,
+            )
+            if residue.strip():
+                return []
+            goals += 1
+            rendered.append("目标 goal")
+            for item in items:
+                label = "保密" if item.group(1) == "secrecy_of" else "认证"
+                rendered.append(f"{label} {_collapse(item.group(0))}")
+            rendered.append("结束 end goal")
+            pos = pos + end_match.end()
+            continue
+        if head != "role":
+            return []
+        name_match = re.match(
+            r"role\s+(" + _HLPSL_IDENT + r")\s*",
+            source[pos:],
+        )
+        if not name_match:
+            return []
+        name = name_match.group(1)
+        if name in seen_roles:
+            return []
+        seen_roles.add(name)
+        cursor = pos + name_match.end()
+        if cursor < limit and source[cursor] == "(":
+            close_paren = _matching_paren(cursor, limit)
+            if close_paren < 0:
+                return []
+            cursor = close_paren + 1
+        def_match = re.match(
+            r"\s*(?:played_by\s+" + _HLPSL_IDENT + r"\s*)?def\s*=",
+            source[cursor:],
+        )
+        if not def_match:
+            return []
+        header_end = cursor + def_match.end()
+        end_match = re.search(r"\bend\s+role\b", source[header_end:])
+        if not end_match:
+            return []
+        body_start = header_end
+        body_end = header_end + end_match.start()
+        body = source[body_start:body_end]
+        if re.search(r"\brole\b", body):
+            return []
+        sections = list(section_re.finditer(body))
+        if not sections or body[: sections[0].start()].strip():
+            return []
+        roles += 1
+        rendered.append(f"角色 {_collapse(source[pos:header_end])}")
+        seen_sections: set[str] = set()
+        for idx, section in enumerate(sections):
+            kind = section.group(1)
+            if kind in seen_sections:
+                return []
+            seen_sections.add(kind)
+            seg_end = (
+                sections[idx + 1].start() if idx + 1 < len(sections) else len(body)
+            )
+            seg = body[section.start() : seg_end].strip()
+            rest = seg[len(kind) :].strip()
+            if not rest:
+                return []
+            if kind == "local" and ":" not in rest:
+                return []
+            if kind == "const" and ":" not in rest:
+                return []
+            if kind == "init" and ":=" not in rest:
+                return []
+            if kind == "transition" and "=|>" not in rest:
+                return []
+            if kind == "composition" and "(" not in rest:
+                return []
+            if kind == "intruder_knowledge" and "=" not in rest:
+                return []
+            if kind in ("transition", "composition"):
+                actions += 1
+            if kind == "transition":
+                # 转移按编号拆行：1. … 2. …
+                parts = re.split(r"(?=\b\d+\.\s)", rest)
+                parts = [part.strip() for part in parts if part.strip()]
+                if not parts or any("=|>" not in part for part in parts):
+                    return []
+                for part in parts:
+                    rendered.append(f"转移 transition {_collapse(part)}")
+            else:
+                rendered.append(f"{_HLPSL_SECTIONS[kind]} {_collapse(seg)}")
+        rendered.append("结束 end role")
+        pos = header_end + end_match.end()
+    if not roles or not actions:
+        return []
+    if len(rendered) > _MAX_HLPSL_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_HLPSL_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_hlpsl(document: Path) -> list[tuple[str, str]]:
+    """展开 HLPSL 协议 → [(text, URL)]。
+
+    与 Scyther 同缓存口径（ADR-1062）：
+    角色/段/目标抽成单个纯文本 .txt 进
+    typetype-import-hlpsl 缓存；坏文件/
+    没有角色回 []，调用方按空包承接。只
+    读本地文件，不调 AVISPA。行/字数封
+    顶同 Scyther。
+    """
+    if not document.name.lower().endswith(HLPSL_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-hlpsl")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "AVISPA", _hlpsl_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -73121,6 +73374,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_spdl(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(HLPSL_SUFFIXES):
+            # ADR-1062：HLPSL 抽成单个文本进文本
+            # 组（占原文件在队列中的位置）；不存在的无从
+            # 展开、不按后缀照收（同 Scyther）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_hlpsl(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
