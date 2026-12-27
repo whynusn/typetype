@@ -261,7 +261,8 @@ def test_text_dialog_lustre_expands_and_filter_lists_it(tmp_path):
 
     assert (
         "*.lean *.v *.thy *.agda *.idr *.dfy *.fst *.dats *.pvs *.bpl *.vpr "
-        "*.mlw *.maude *.k *.mch *.vdmsl *.lus *.txt.gz" in (_FakeFileDialog.filters[0])
+        "*.mlw *.maude *.k *.mch *.vdmsl *.lus *.xta *.txt.gz"
+        in (_FakeFileDialog.filters[0])
     )
     assert [Path(file_url_to_path(u) or u).name for u in previews] == ["Counter.txt"]
     assert Bridge._dialog_import_paths([str(path)], "font") == []

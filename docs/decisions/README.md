@@ -1071,6 +1071,7 @@
 | 1052 | [B 机器 .mch 导入](./1052-b-machine-import.md) | 2026-12-27 | accepted |
 | 1053 | [VDM-SL 规约 .vdmsl 导入](./1053-vdmsl-import.md) | 2026-12-27 | accepted |
 | 1054 | [Lustre 程序 .lus 导入](./1054-lustre-import.md) | 2026-12-27 | accepted |
+| 1055 | [UPPAAL 模型 .xta 导入](./1055-xta-import.md) | 2026-12-27 | accepted |
 
 ---
 

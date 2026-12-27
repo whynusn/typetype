@@ -2282,6 +2282,13 @@ VDMSL_SUFFIXES = (".vdmsl",)
 # 没有定义整份拒绝，不调 Lustre 编
 # 译器、不验证。
 LUSTRE_SUFFIXES = (".lus",)
+# UPPAAL 模型后缀（ADR-1055）：.xta 是
+# UPPAAL 时间自动机模型（声明/
+# typedef/function/process/system）。
+# 判定一律 name.lower().endswith；未知
+# 顶层/没有进程或系统整份拒绝，不调
+# UPPAAL 验证器、不验证。
+XTA_SUFFIXES = (".xta",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3574,6 +3581,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1054：夹内 Lustre 程序同顶层口径
                 # 展开，抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_lustre(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(XTA_SUFFIXES):
+                # ADR-1055：夹内 UPPAAL 模型同顶层口径
+                # 展开，抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_xta(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -68844,6 +68857,432 @@ def _expand_lustre(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Lustre", _lustre_lines(document))
 
 
+# ---- UPPAAL 模型展开（ADR-1055） ----
+_MAX_XTA_LINES = 100_000
+_MAX_XTA_TEXT_CHARS = 16_000_000
+_XTA_IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
+_XTA_KEYWORDS = {
+    "assign",
+    "bool",
+    "branchpoint",
+    "broadcast",
+    "chan",
+    "clock",
+    "const",
+    "double",
+    "else",
+    "false",
+    "for",
+    "guard",
+    "if",
+    "init",
+    "int",
+    "meta",
+    "priority",
+    "probability",
+    "process",
+    "return",
+    "scalarset",
+    "select",
+    "state",
+    "struct",
+    "sync",
+    "system",
+    "trans",
+    "true",
+    "typedef",
+    "urgent",
+    "void",
+    "while",
+}
+_XTA_DECL_HEADS = {
+    "bool",
+    "broadcast",
+    "chan",
+    "clock",
+    "const",
+    "double",
+    "int",
+    "meta",
+    "scalarset",
+    "urgent",
+}
+
+
+def _xta_lines(document: Path) -> list[str]:
+    """一份 UPPAAL 模型 → 单元行（坏回空）。
+
+    .xta 是 UPPAAL 时间自动机模型：顶层
+    clock/chan/int/bool 等声明、typedef、
+    function 定义、process 模板（state/
+    branchpoint/init/trans 四节）与
+    system 组合，另可有 实例 = 模板(参
+    数); 声明。// 行注释与 /* */ 块注释
+    去掉；括号 ()/[]/{} 配平。逐顶层单元
+    带中文类别标签渲染，只渲染不调
+    UPPAAL 验证器、不验证。编码走
+    decode_local_text 单点；文件封顶
+    64MiB，行/字数封顶同 Lustre。未知顶
+    层、没有 process 或 system、进程内
+    init/trans 指向未声明状态、顶层重
+    名整份拒绝；不读外部文件。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_XTA_LINES:
+        return []
+    if len(text) > _MAX_XTA_TEXT_CHARS:
+        return []
+
+    # 去 // 行注释与 /* */ 块注释。UPPAAL
+    # 本体没有字符串字面量，双引号出现即
+    # 整份拒绝。
+    cleaned: list[str] = []
+    index = 0
+    in_block = False
+    while index < len(text):
+        char = text[index]
+        if in_block:
+            if text.startswith("*/", index):
+                cleaned.extend("  ")
+                index += 2
+                in_block = False
+            else:
+                cleaned.append("\n" if char == "\n" else " ")
+                index += 1
+            continue
+        if char == '"':
+            return []
+        if text.startswith("/*", index):
+            in_block = True
+            cleaned.extend("  ")
+            index += 2
+        elif text.startswith("//", index):
+            while index < len(text) and text[index] != "\n":
+                cleaned.append(" ")
+                index += 1
+        else:
+            cleaned.append(char)
+            index += 1
+    if in_block:
+        return []
+    source = "".join(cleaned)
+
+    bracket_depth = 0
+    for char in source:
+        if char in "([{":
+            bracket_depth += 1
+        elif char in ")]}":
+            bracket_depth -= 1
+            if bracket_depth < 0:
+                return []
+    if bracket_depth:
+        return []
+
+    def _collapse(unit: str) -> str:
+        return " ".join(unit.split())
+
+    def _split_top(chunk: str, sep: str) -> list[str]:
+        parts: list[str] = []
+        depth = 0
+        start = 0
+        for at, char in enumerate(chunk):
+            if char in "([{":
+                depth += 1
+            elif char in ")]}":
+                depth -= 1
+            elif char == sep and depth == 0:
+                parts.append(chunk[start:at])
+                start = at + 1
+        parts.append(chunk[start:])
+        return parts
+
+    def _find_top(start: int, target: str) -> int:
+        depth = 0
+        for at in range(start, len(source)):
+            char = source[at]
+            if char in "([{":
+                if char == target and depth == 0:
+                    return at
+                depth += 1
+            elif char in ")]}":
+                depth -= 1
+            elif char == target and depth == 0:
+                return at
+        return -1
+
+    def _match_brace(start: int) -> int:
+        # start 处是 {，回配对 } 的下标。
+        depth = 0
+        for at in range(start, len(source)):
+            if source[at] == "{":
+                depth += 1
+            elif source[at] == "}":
+                depth -= 1
+                if depth == 0:
+                    return at
+        return -1
+
+    def _valid_name(name: str) -> bool:
+        return bool(re.fullmatch(_XTA_IDENT, name)) and name not in _XTA_KEYWORDS
+
+    def _decl_names(chunk: str) -> list[str]:
+        # 声明段尾部名字表：逐逗号项取首个
+        # 标识符（容 = 初值 / [维数] 后缀），
+        # 任一项无名字回空表。
+        names: list[str] = []
+        for item in _split_top(chunk, ","):
+            match = re.match(r"\s*(" + _XTA_IDENT + r")", item)
+            if not match or not _valid_name(match.group(1)):
+                return []
+            names.append(match.group(1))
+        return names
+
+    def _check_process(body: str) -> bool:
+        # 进程体：本地声明段与 state/
+        # branchpoint/init/trans 四节，逐顶
+        # 层分号段对账；init 恰一且指向已声
+        # 明状态，trans 两端已声明。
+        states: set[str] = set()
+        inits: list[str] = []
+        transitions: list[tuple[str, str]] = []
+        for segment in _split_top(body, ";"):
+            stripped = segment.strip()
+            if not stripped:
+                continue
+            head_match = re.match(r"[a-z]+", stripped)
+            head = head_match.group(0) if head_match else ""
+            rest = stripped[len(head) :]
+            if head in ("state", "branchpoint"):
+                # state 项可带 {不变式} 后缀。
+                items = []
+                for item in _split_top(rest, ","):
+                    name = item.split("{")[0].strip()
+                    if not _valid_name(name) or name in states:
+                        return False
+                    states.add(name)
+                    items.append(name)
+                if not items:
+                    return False
+            elif head == "init":
+                name = rest.strip()
+                if not _valid_name(name):
+                    return False
+                inits.append(name)
+            elif head == "trans":
+                for item in _split_top(rest, ","):
+                    match = re.fullmatch(
+                        r"\s*(" + _XTA_IDENT + r")\s*->\s*(" + _XTA_IDENT + r")"
+                        r"\s*(\{.*\})?\s*",
+                        item,
+                        re.DOTALL,
+                    )
+                    if not match:
+                        return False
+                    transitions.append((match.group(1), match.group(2)))
+            elif head in _XTA_DECL_HEADS or head == "typedef":
+                if not rest.strip():
+                    return False
+            elif head == "priority":
+                if not rest.strip():
+                    return False
+            else:
+                return False
+        if not states or len(inits) != 1 or inits[0] not in states:
+            return False
+        if not transitions:
+            return False
+        return all(a in states and b in states for a, b in transitions)
+
+    rendered: list[str] = ["UPPAAL 模型"]
+    seen_names: set[str] = set()
+    has_process = False
+    has_system = False
+    pos = 0
+    while True:
+        while pos < len(source) and source[pos].isspace():
+            pos += 1
+        if pos >= len(source):
+            break
+        head_match = re.match(r"[a-z]+", source[pos:])
+        head = head_match.group(0) if head_match else ""
+        # function 无关键字：类型 名字(参数)
+        # { 体 }，以 { 先于顶层分号且头合
+        # 函数形判定（typedef struct 与数组
+        # 初值花括号不算）。
+        brace_at = _find_top(pos, "{")
+        semi_at = _find_top(pos, ";")
+        is_function = (
+            head != "typedef"
+            and brace_at >= 0
+            and (semi_at < 0 or brace_at < semi_at)
+            and re.fullmatch(
+                r"\s*(?:const\s+)?"
+                + _XTA_IDENT
+                + r"(?:\s*\[[^\]]*\])?\s+"
+                + _XTA_IDENT
+                + r"\s*\(.*\)\s*",
+                source[pos:brace_at],
+                re.DOTALL,
+            )
+        )
+        if head == "process" or is_function:
+            # 头到首个顶层 { 为止，体为配平
+            # 花括号组；头须 名字(参数)。
+            brace = brace_at
+            semi = semi_at
+            if brace < 0 or (0 <= semi < brace):
+                return []
+            header = (
+                source[pos + len(head) : brace]
+                if head == "process"
+                else source[pos:brace]
+            )
+            if head == "process":
+                match = re.fullmatch(
+                    r"\s*(" + _XTA_IDENT + r")\s*\((.*)\)\s*",
+                    header,
+                    re.DOTALL,
+                )
+                label = "进程"
+            else:
+                match = re.fullmatch(
+                    r"\s*(?:const\s+)?" + _XTA_IDENT + r"(?:\s*\[[^\]]*\])?\s+"
+                    r"(" + _XTA_IDENT + r")\s*\((.*)\)\s*",
+                    header,
+                    re.DOTALL,
+                )
+                label = "函数"
+            if not match or not _valid_name(match.group(1)):
+                return []
+            name = match.group(1)
+            if name in seen_names:
+                return []
+            seen_names.add(name)
+            end = _match_brace(brace)
+            if end < 0:
+                return []
+            body = source[brace + 1 : end]
+            if head == "process" and not body.strip():
+                return []
+            if head == "process":
+                if not _check_process(body):
+                    return []
+                has_process = True
+            elif not re.search(r"\breturn\b", body) and not re.match(
+                r"\s*void\b", header
+            ):
+                return []
+            unit = _collapse(source[pos : end + 1])
+            rendered.append(f"{label} {unit}")
+            pos = end + 1
+            continue
+        # 其余顶层单元以顶层分号收尾。
+        semi = _find_top(pos, ";")
+        if semi < 0:
+            return []
+        segment = source[pos:semi]
+        stripped = segment.strip()
+        if head == "system":
+            rest = stripped[len("system") :]
+            names = [part.strip() for part in re.split(r"[<,]", rest) if part.strip()]
+            if not names or not all(_valid_name(n) for n in names):
+                return []
+            if has_system:
+                return []
+            has_system = True
+            rendered.append(f"系统 {_collapse(segment)};")
+        elif head == "typedef":
+            tail = stripped.rsplit("}", 1)[-1]
+            if "}" in stripped:
+                names = _decl_names(tail)
+            else:
+                last = re.findall(_XTA_IDENT, stripped)
+                names = last[-1:] if len(last) > 1 else []
+            if not names:
+                return []
+            for name in names:
+                if name in seen_names:
+                    return []
+                seen_names.add(name)
+            rendered.append(f"类型 {_collapse(segment)};")
+        elif head in _XTA_DECL_HEADS:
+            # 声明：跳过类型词（可带 [范围]），
+            # 余下须是名字表。
+            rest = stripped
+            while True:
+                word = re.match(r"[a-z]+", rest)
+                if word and word.group(0) in _XTA_DECL_HEADS:
+                    rest = rest[word.end() :].lstrip()
+                    if rest.startswith("["):
+                        close = rest.find("]")
+                        if close < 0:
+                            return []
+                        rest = rest[close + 1 :].lstrip()
+                    continue
+                break
+            names = _decl_names(rest)
+            if not names:
+                return []
+            for name in names:
+                if name in seen_names:
+                    return []
+                seen_names.add(name)
+            rendered.append(f"声明 {_collapse(segment)};")
+        elif head == "priority":
+            if not stripped[len("priority") :].strip():
+                return []
+            rendered.append(f"优先级 {_collapse(segment)};")
+        else:
+            # 实例声明：名字 = 模板(参数)。
+            match = re.fullmatch(
+                r"\s*(" + _XTA_IDENT + r")\s*=\s*(" + _XTA_IDENT + r")"
+                r"\s*\((.*)\)\s*",
+                segment,
+                re.DOTALL,
+            )
+            if not match or not _valid_name(match.group(1)):
+                return []
+            if not _valid_name(match.group(2)):
+                return []
+            if match.group(1) in seen_names:
+                return []
+            seen_names.add(match.group(1))
+            rendered.append(f"实例 {_collapse(segment)};")
+        pos = semi + 1
+    if not has_process or not has_system:
+        return []
+    if len(rendered) > _MAX_XTA_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_XTA_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_xta(document: Path) -> list[tuple[str, str]]:
+    """展开 UPPAAL 模型 → [(text, URL)]。
+
+    与 Lustre 同缓存口径（ADR-1055）：顶
+    层单元抽成单个纯文本 .txt 进
+    typetype-import-xta 缓存；坏文件/没
+    有进程或系统回 []，调用方按空包承
+    接。只读本地文件，不调 UPPAAL 验证
+    器。行/字数封顶同 Lustre。
+    """
+    if not document.name.lower().endswith(XTA_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-xta")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "UPPAAL", _xta_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -70727,6 +71166,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_lustre(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(XTA_SUFFIXES):
+            # ADR-1055：UPPAAL 模型抽成单个文本进文本
+            # 组（占原文件在队列中的位置）；不存在的无从
+            # 展开、不按后缀照收（同 Lustre）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_xta(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
