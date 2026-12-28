@@ -2339,6 +2339,12 @@ HLPSL_SUFFIXES = (".hlpsl",)
 # name.lower().endswith；未知顶层/
 # 语句/查询整份拒绝，不调 Verifpal。
 VP_SUFFIXES = (".vp",)
+# Alice & Bob 后缀（ADR-1064）：.anb 是
+# OFMC/AnBx 协议记法（Protocol/Types/
+# Knowledge/Actions/Goals 段）。判定
+# 一律 name.lower().endswith；未知段/
+# 类型/目标整份拒绝，不调 OFMC。
+ANB_SUFFIXES = (".anb",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3685,6 +3691,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1063：夹内 Verifpal 同顶层
                 # 口径展开，正文占原文件位置。
                 for member_kind, member_url in _expand_vp(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(ANB_SUFFIXES):
+                # ADR-1064：夹内 Alice & Bob 同顶层
+                # 口径展开，正文占原文件位置。
+                for member_kind, member_url in _expand_anb(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -71656,6 +71668,207 @@ def _expand_vp(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Verifpal", _vp_lines(document))
 
 
+# ---- Alice & Bob 展开（ADR-1064） ----
+_MAX_ANB_LINES = 100_000
+_MAX_ANB_TEXT_CHARS = 16_000_000
+_ANB_IDENT = r"[A-Za-z_][A-Za-z0-9_']*"
+_ANB_TYPES = (
+    "Agent",
+    "Number",
+    "Symmetric_key",
+    "Public_key",
+    "Private_key",
+    "Function",
+    "Message",
+)
+
+
+def _anb_lines(document: Path) -> list[str]:
+    """一份 Alice & Bob 模型 → 类型/知识/动作/目标行
+
+    .anb 是 OFMC/AnBx 的 Alice & Bob
+    协议记法：Protocol: 名 开头，Types:
+    段（Agent/Number/Symmetric_key/
+    Public_key/Private_key/Function/
+    Message 名表;），Knowledge: 段
+    （主体: 知识项），Actions: 段
+    （A -> B: 消息，通道可带 *），
+    可选 Goals: 段（X secret between
+    A,B / A authenticates B on X）。
+    # 注释去掉。逐段/行带中文类别
+    标签渲染，只渲染不调 OFMC、不
+    验证。编码走 decode_local_text
+    单点；文件封顶 64MiB，行/字数封
+    顶同 Verifpal。段序错乱/未知段/
+    类型/目标、没有主体/知识/动作、
+    动作与知识主体未声明整份拒绝；
+    不读外部文件。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_ANB_LINES:
+        return []
+    if len(text) > _MAX_ANB_TEXT_CHARS:
+        return []
+
+    lines: list[str] = []
+    for line in text.split("\n"):
+        cut = line.find("#")
+        lines.append((line if cut < 0 else line[:cut]).strip())
+    lines = [line for line in lines if line]
+    if not lines:
+        return []
+
+    pairs = {")": "(", "]": "[", "}": "{"}
+    stack: list[str] = []
+    for line in lines:
+        for char in line:
+            if char in "([{":
+                stack.append(char)
+            elif char in pairs:
+                if not stack or stack[-1] != pairs[char]:
+                    return []
+                stack.pop()
+    if stack:
+        return []
+
+    def _collapse(unit: str) -> str:
+        return " ".join(unit.split())
+
+    protocol = re.fullmatch(r"Protocol:\s*(" + _ANB_IDENT + r")", lines[0])
+    if not protocol:
+        return []
+    rendered: list[str] = [f"Alice & Bob 协议 {protocol.group(1)}"]
+    order = ["Types:", "Knowledge:", "Actions:", "Goals:"]
+    section = None
+    seen: list[str] = []
+    agents: set[str] = set()
+    counts = {"Types:": 0, "Knowledge:": 0, "Actions:": 0, "Goals:": 0}
+    for line in lines[1:]:
+        if line in order:
+            if line in seen:
+                return []
+            if seen and order.index(line) < order.index(seen[-1]):
+                return []
+            seen.append(line)
+            section = line
+            rendered.append(
+                {
+                    "Types:": "类型 Types:",
+                    "Knowledge:": "知识 Knowledge:",
+                    "Actions:": "动作 Actions:",
+                    "Goals:": "目标 Goals:",
+                }[line]
+            )
+            continue
+        if section is None:
+            return []
+        counts[section] += 1
+        if section == "Types:":
+            match = re.fullmatch(
+                r"("
+                + "|".join(_ANB_TYPES)
+                + r")\s+"
+                + _ANB_IDENT
+                + r"(?:\s*,\s*"
+                + _ANB_IDENT
+                + r")*\s*;",
+                line,
+            )
+            if not match:
+                return []
+            if match.group(1) == "Agent":
+                names = line[len("Agent") :].rstrip(";").split(",")
+                agents.update(name.strip() for name in names)
+            rendered.append(f"类型 {_collapse(line)}")
+        elif section == "Knowledge:":
+            match = re.fullmatch(r"(" + _ANB_IDENT + r")\s*:\s*(.+?)\s*;?", line)
+            if not match or not match.group(2).strip(" ,;"):
+                return []
+            if match.group(1) != "i" and match.group(1) not in agents:
+                return []
+            rendered.append(f"知识 {_collapse(line)}")
+        elif section == "Actions:":
+            match = re.fullmatch(
+                r"(" + _ANB_IDENT + r")\s*\*?->\*?\s*(" + _ANB_IDENT + r")\s*:\s*(.+)",
+                line,
+            )
+            if not match or not match.group(3).strip(" ,;"):
+                return []
+            for endpoint in (match.group(1), match.group(2)):
+                if endpoint != "i" and endpoint not in agents:
+                    return []
+            rendered.append(f"动作 {_collapse(line)}")
+        else:
+            secret = re.fullmatch(
+                _ANB_IDENT
+                + r"\s+secret\s+between\s+("
+                + _ANB_IDENT
+                + r")\s*,\s*("
+                + _ANB_IDENT
+                + r")\s*;?",
+                line,
+            )
+            auth = re.fullmatch(
+                r"("
+                + _ANB_IDENT
+                + r")\s+(?:weakly\s+)?authenticates\s+("
+                + _ANB_IDENT
+                + r")\s+on\s+"
+                + _ANB_IDENT
+                + r"(?:\s*,\s*"
+                + _ANB_IDENT
+                + r")*\s*;?",
+                line,
+            )
+            match = secret or auth
+            if not match:
+                return []
+            if any(name not in agents for name in match.groups()):
+                return []
+            label = "保密" if secret else "认证"
+            rendered.append(f"{label} {_collapse(line)}")
+    if seen[:3] != order[:3]:
+        return []
+    if not agents:
+        return []
+    if not counts["Types:"] or not counts["Knowledge:"]:
+        return []
+    if not counts["Actions:"]:
+        return []
+    if "Goals:" in seen and not counts["Goals:"]:
+        return []
+    if len(rendered) > _MAX_ANB_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_ANB_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_anb(document: Path) -> list[tuple[str, str]]:
+    """展开 Alice & Bob 模型 → [(text, URL)]。
+
+    与 Verifpal 同缓存口径（ADR-1064）：
+    类型/知识/动作/目标抽成单个纯文本
+    .txt 进 typetype-import-anb 缓存；
+    坏文件/没有动作回 []，调用方按空
+    包承接。只读本地文件，不调 OFMC。
+    行/字数封顶同 Verifpal。
+    """
+    if not document.name.lower().endswith(ANB_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-anb")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Alice & Bob", _anb_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -73620,6 +73833,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_vp(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(ANB_SUFFIXES):
+            # ADR-1064：Alice & Bob 抽成单个文本进
+            # 文本组（占原文件在队列中的位置）；不
+            # 存在的无从展开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_anb(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
