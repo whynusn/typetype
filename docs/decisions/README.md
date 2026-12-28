@@ -1097,6 +1097,7 @@
 | 1078 | [SysML .sysml 导入](./1078-sysml-import.md) | 2026-12-28 | accepted |
 | 1079 | [ANTLR .g4 导入](./1079-g4-import.md) | 2026-12-28 | accepted |
 | 1080 | [ABNF .abnf 导入](./1080-abnf-import.md) | 2026-12-28 | accepted |
+| 1081 | [EBNF .ebnf 导入](./1081-ebnf-import.md) | 2026-12-29 | accepted |
 
 ---
 

@@ -2441,6 +2441,12 @@ G4_SUFFIXES = (".g4",)
 # name.lower().endswith；单元
 # 形不符整份拒绝，不调外部工具。
 ABNF_SUFFIXES = (".abnf",)
+# EBNF 后缀（ADR-1081）：.ebnf
+# 是 ISO/IEC 14977 EBNF 文法
+# （与 ABNF 同族）。判定一律
+# name.lower().endswith；单元
+# 形不符整份拒绝，不调外部工具。
+EBNF_SUFFIXES = (".ebnf",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3889,6 +3895,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1080：夹内 ABNF 同
                 # 顶层口径展开，正文占原位置。
                 for member_kind, member_url in _expand_abnf(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(EBNF_SUFFIXES):
+                # ADR-1081：夹内 EBNF 同
+                # 顶层口径展开，正文占原位置。
+                for member_kind, member_url in _expand_ebnf(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -76770,6 +76782,243 @@ def _expand_abnf(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "ABNF", _abnf_lines(document))
 
 
+# ---- EBNF 展开（ADR-1081） ----
+_MAX_EBNF_LINES = 100_000
+_MAX_EBNF_TEXT_CHARS = 16_000_000
+_EBNF_IDENT = r"[A-Za-z](?:[A-Za-z0-9_]|-(?=[A-Za-z0-9]))*"
+
+
+def _ebnf_lines(document: Path) -> list[str]:
+    """一份 EBNF 文法 → 单元行（坏回空）。
+
+    .ebnf 是 ISO/IEC 14977 的
+    EBNF 文法定义（与 ABNF 同族
+    的形式化定义）：规则 name =
+    定义表，以 ; 或 . 收尾，备选
+    以 | 分隔，连接以 , 分隔，
+    因子可带 n * 重复计数，项可
+    带 - 例外，主项含元标识符、
+    终端串 '...' 或 "..."、特殊
+    序列 ?...?、分组 ()、可选
+    []、重复 {}，(* *) 注释可
+    嵌套。逐规则带中文类别标签
+    渲染，备选逐行，空备选（空
+    序列）标「（空）」，只渲染
+    不验证引用是否已定义。编码走
+    decode_local_text 单点；文件
+    封顶 64MiB，行/字数封顶同
+    ABNF。规则名大小写敏感、不
+    许重名；至少一条规则；分组/
+    可选/重复内不许空备选，重复
+    计数须为正，终端串与特殊序
+    列不空；未闭合注释/终端串/
+    特殊序列/括号、未知字符、尾
+    随残文整份拒绝；注释、终端
+    串与特殊序列外只认 ASCII；
+    不读外部文件。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_EBNF_LINES:
+        return []
+    if len(text) > _MAX_EBNF_TEXT_CHARS:
+        return []
+
+    # 去注释（可嵌套）：终端串与
+    # 特殊序列原样保留，注释折成
+    # 一个空格，其余字符照抄。
+    cleaned: list[str] = []
+    pos = 0
+    total = len(text)
+    while pos < total:
+        char = text[pos]
+        if char in ('"', "'"):
+            end = text.find(char, pos + 1)
+            if end < 0 or "\n" in text[pos + 1 : end]:
+                return []
+            cleaned.append(text[pos : end + 1])
+            pos = end + 1
+        elif char == "?":
+            end = text.find("?", pos + 1)
+            if end < 0:
+                return []
+            cleaned.append(text[pos : end + 1])
+            pos = end + 1
+        elif text.startswith("(*", pos):
+            depth = 1
+            pos += 2
+            while pos < total and depth:
+                if text.startswith("(*", pos):
+                    depth += 1
+                    pos += 2
+                elif text.startswith("*)", pos):
+                    depth -= 1
+                    pos += 2
+                else:
+                    pos += 1
+            if depth:
+                return []
+            cleaned.append(" ")
+        else:
+            cleaned.append(char)
+            pos += 1
+    body = "".join(cleaned)
+    size = len(body)
+    cursor = [0]
+
+    def peek() -> str:
+        at = cursor[0]
+        return body[at] if at < size else ""
+
+    def skip_space() -> None:
+        while cursor[0] < size and body[cursor[0]] in " \t\r\n":
+            cursor[0] += 1
+
+    def primary() -> bool:
+        skip_space()
+        char = peek()
+        if char in ("(", "[", "{"):
+            closing = {"(": ")", "[": "]", "{": "}"}[char]
+            cursor[0] += 1
+            if not definitions(nested=True):
+                return False
+            skip_space()
+            if peek() != closing:
+                return False
+            cursor[0] += 1
+            return True
+        if char in ('"', "'"):
+            end = body.find(char, cursor[0] + 1)
+            if end <= cursor[0] + 1:
+                return False
+            cursor[0] = end + 1
+            return True
+        if char == "?":
+            end = body.find("?", cursor[0] + 1)
+            if end <= cursor[0] + 1:
+                return False
+            if not body[cursor[0] + 1 : end].strip():
+                return False
+            cursor[0] = end + 1
+            return True
+        match = re.match(_EBNF_IDENT, body[cursor[0] :])
+        if not match:
+            return False
+        cursor[0] += match.end()
+        return True
+
+    def factor() -> bool:
+        skip_space()
+        match = re.match(r"(\d+)[ \t\r\n]*\*", body[cursor[0] :])
+        if match:
+            if int(match.group(1)) < 1:
+                return False
+            cursor[0] += match.end()
+        return primary()
+
+    def term() -> bool:
+        if not factor():
+            return False
+        skip_space()
+        if peek() == "-":
+            cursor[0] += 1
+            if not primary():
+                return False
+        return True
+
+    def single(nested: bool) -> bool:
+        skip_space()
+        if peek() in ("|", ";", ".", ")", "]", "}") or not peek():
+            return not nested
+        if not term():
+            return False
+        while True:
+            skip_space()
+            if peek() != ",":
+                return True
+            cursor[0] += 1
+            if not term():
+                return False
+
+    def definitions(nested: bool) -> list[tuple[int, int]] | None:
+        spans: list[tuple[int, int]] = []
+        while True:
+            skip_space()
+            start = cursor[0]
+            if not single(nested):
+                return None
+            spans.append((start, cursor[0]))
+            skip_space()
+            if peek() != "|":
+                return spans
+            cursor[0] += 1
+
+    units: list[str] = []
+    defined: set[str] = set()
+    while True:
+        skip_space()
+        if cursor[0] >= size:
+            break
+        match = re.match(_EBNF_IDENT, body[cursor[0] :])
+        if not match:
+            return []
+        name = match.group(0)
+        cursor[0] += match.end()
+        if name in defined:
+            return []
+        defined.add(name)
+        skip_space()
+        if peek() != "=":
+            return []
+        cursor[0] += 1
+        spans = definitions(nested=False)
+        if spans is None:
+            return []
+        skip_space()
+        if peek() not in (";", "."):
+            return []
+        cursor[0] += 1
+        units.append("规则 " + name + " =")
+        for start, end in spans:
+            alt_text = " ".join(body[start:end].split())
+            units.append("  备选 " + (alt_text if alt_text else "（空）"))
+        units.append("结束")
+    if not defined:
+        return []
+    rendered = [f"EBNF 文法 {document.stem}", *units]
+    if len(rendered) > _MAX_EBNF_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_EBNF_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_ebnf(document: Path) -> list[tuple[str, str]]:
+    """展开 EBNF 文法 → [(text, URL)]。
+
+    与 ABNF 同缓存口径
+    （ADR-1081）：文法抽成单个纯
+    文本 .txt 进
+    typetype-import-ebnf 缓存；坏
+    文件/无单元回 []，调用方按空
+    包承接。只读本地文件，不调
+    外部工具。行/字数封顶
+    同 ABNF。
+    """
+    if not document.name.lower().endswith(EBNF_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-ebnf")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "EBNF", _ebnf_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -78896,6 +79145,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_abnf(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(EBNF_SUFFIXES):
+            # ADR-1081：EBNF 抽成单个
+            # 文本进文本组（占原文件在队列
+            # 中的位置）；不存在的无从展开、
+            # 不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_ebnf(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
