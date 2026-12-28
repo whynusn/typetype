@@ -2447,6 +2447,12 @@ ABNF_SUFFIXES = (".abnf",)
 # name.lower().endswith；单元
 # 形不符整份拒绝，不调外部工具。
 EBNF_SUFFIXES = (".ebnf",)
+# BNF 后缀（ADR-1082）：.bnf
+# 是经典 BNF 文法（与 EBNF
+# 同族）。判定一律
+# name.lower().endswith；单元
+# 形不符整份拒绝，不调外部工具。
+BNF_SUFFIXES = (".bnf",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3901,6 +3907,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1081：夹内 EBNF 同
                 # 顶层口径展开，正文占原位置。
                 for member_kind, member_url in _expand_ebnf(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(BNF_SUFFIXES):
+                # ADR-1082：夹内 BNF 同
+                # 顶层口径展开，正文占原位置。
+                for member_kind, member_url in _expand_bnf(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -77019,6 +77031,173 @@ def _expand_ebnf(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "EBNF", _ebnf_lines(document))
 
 
+# ---- BNF 展开（ADR-1082） ----
+_MAX_BNF_LINES = 100_000
+_MAX_BNF_TEXT_CHARS = 16_000_000
+_BNF_NAME = r"[A-Za-z][A-Za-z0-9]*(?:[ _-][A-Za-z0-9]+)*"
+_BNF_BARE = r"[^\s|<> '\"#]+(?:>[^\s|<>'\"#]*)*"
+
+
+def _bnf_lines(document: Path) -> list[str]:
+    """一份 BNF 文法 → 单元行（坏回空）。
+
+    .bnf 是经典 BNF 文法定义
+    （与 ABNF/EBNF 同族的形式化
+    定义）：规则 <name> ::= 备
+    选表，备选以 | 分隔，符号并
+    置连接；符号含非终端 <name>
+    （名内可带空格/下划线/连字
+    号）、终端串 "..." 或 '...'
+    与裸终端词（如 =、;、->），
+    # 起行注释。规则无收尾符，
+    下一条 <name> ::= 即新规则
+    头。逐规则带中文类别标签渲
+    染，备选逐行，空备选（空序
+    列）标「（空）」，只渲染不
+    验证引用是否已定义。编码走
+    decode_local_text 单点；文件
+    封顶 64MiB，行/字数封顶同
+    EBNF。规则名大小写敏感、不
+    许重名；至少一条规则；终端
+    串不空；未闭合终端串/非终
+    端、裸词含 ::=、注释与终端
+    串外非 ASCII 整份拒绝；不读
+    外部文件。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_BNF_LINES:
+        return []
+    if len(text) > _MAX_BNF_TEXT_CHARS:
+        return []
+
+    # 去 # 行注释：终端串原样保
+    # 留，注释折成一个空格（保留
+    # 行尾换行），其余字符照抄。
+    cleaned: list[str] = []
+    pos = 0
+    total = len(text)
+    while pos < total:
+        char = text[pos]
+        if char in ('"', "'"):
+            end = text.find(char, pos + 1)
+            if end < 0 or "\n" in text[pos + 1 : end]:
+                return []
+            cleaned.append(text[pos : end + 1])
+            pos = end + 1
+        elif char == "#":
+            end = text.find("\n", pos)
+            cleaned.append(" ")
+            pos = total if end < 0 else end
+        else:
+            cleaned.append(char)
+            pos += 1
+    body = "".join(cleaned)
+    size = len(body)
+    cursor = [0]
+
+    def skip_space() -> None:
+        while cursor[0] < size and body[cursor[0]] in " \t\r\n":
+            cursor[0] += 1
+
+    def rule_head(at: int) -> tuple[str, int] | None:
+        match = re.match(r"<\s*(" + _BNF_NAME + r")\s*>", body[at:])
+        if not match:
+            return None
+        rest = at + match.end()
+        while rest < size and body[rest] in " \t\r\n":
+            rest += 1
+        if not body.startswith("::=", rest):
+            return None
+        return match.group(1), rest + 3
+
+    units: list[str] = []
+    defined: set[str] = set()
+    while True:
+        skip_space()
+        if cursor[0] >= size:
+            break
+        head = rule_head(cursor[0])
+        if head is None:
+            return []
+        name, cursor[0] = head
+        if name in defined:
+            return []
+        defined.add(name)
+        alternatives: list[list[str]] = [[]]
+        while True:
+            skip_space()
+            if cursor[0] >= size:
+                break
+            char = body[cursor[0]]
+            if char == "|":
+                cursor[0] += 1
+                alternatives.append([])
+                continue
+            if char == "<":
+                if rule_head(cursor[0]) is not None:
+                    break
+                match = re.match(r"<\s*(" + _BNF_NAME + r")\s*>", body[cursor[0] :])
+                if not match:
+                    return []
+                alternatives[-1].append("<" + match.group(1) + ">")
+                cursor[0] += match.end()
+                continue
+            if char in ('"', "'"):
+                end = body.find(char, cursor[0] + 1)
+                if end <= cursor[0] + 1:
+                    return []
+                alternatives[-1].append(body[cursor[0] : end + 1])
+                cursor[0] = end + 1
+                continue
+            match = re.match(_BNF_BARE, body[cursor[0] :])
+            if not match:
+                return []
+            token = match.group(0)
+            if "::" in token or not token.isascii():
+                return []
+            alternatives[-1].append(token)
+            cursor[0] += match.end()
+        units.append("规则 <" + name + "> ::=")
+        for symbols in alternatives:
+            units.append("  备选 " + (" ".join(symbols) if symbols else "（空）"))
+        units.append("结束")
+    if not defined:
+        return []
+    rendered = [f"BNF 文法 {document.stem}", *units]
+    if len(rendered) > _MAX_BNF_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_BNF_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_bnf(document: Path) -> list[tuple[str, str]]:
+    """展开 BNF 文法 → [(text, URL)]。
+
+    与 EBNF 同缓存口径
+    （ADR-1082）：文法抽成单个纯
+    文本 .txt 进
+    typetype-import-bnf 缓存；坏
+    文件/无单元回 []，调用方按空
+    包承接。只读本地文件，不调
+    外部工具。行/字数封顶
+    同 EBNF。
+    """
+    if not document.name.lower().endswith(BNF_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-bnf")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "BNF", _bnf_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -79155,6 +79334,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_ebnf(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(BNF_SUFFIXES):
+            # ADR-1082：BNF 抽成单个
+            # 文本进文本组（占原文件在队列
+            # 中的位置）；不存在的无从展开、
+            # 不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_bnf(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
