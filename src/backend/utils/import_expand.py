@@ -2423,6 +2423,12 @@ RSL_SUFFIXES = (".rsl",)
 # endswith；单元形不符整份拒
 # 绝，不调 AADL 工具。
 AADL_SUFFIXES = (".aadl",)
+# SysML 后缀（ADR-1078）：.sysml
+# 是系统建模（与 AADL 同族）。
+# 判定一律 name.lower()。
+# endswith；单元形不符整份拒
+# 绝，不调 SysML 工具。
+SYSML_SUFFIXES = (".sysml",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3853,6 +3859,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1077：夹内 AADL 同
                 # 顶层口径展开，正文占原位置。
                 for member_kind, member_url in _expand_aadl(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(SYSML_SUFFIXES):
+                # ADR-1078：夹内 SysML 同
+                # 顶层口径展开，正文占原位置。
+                for member_kind, member_url in _expand_sysml(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -75516,6 +75528,499 @@ def _expand_aadl(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "AADL", _aadl_lines(document))
 
 
+# ---- SysML 展开（ADR-1078） ----
+_MAX_SYSML_LINES = 100_000
+_MAX_SYSML_TEXT_CHARS = 16_000_000
+_MAX_SYSML_DEPTH = 32
+_SYSML_IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
+_SYSML_QUAL = _SYSML_IDENT + r"(?:::" + _SYSML_IDENT + r")*"
+_SYSML_KEYWORDS = {
+    "abstract",
+    "action",
+    "actor",
+    "alias",
+    "allocation",
+    "analysis",
+    "attribute",
+    "bind",
+    "calc",
+    "case",
+    "comment",
+    "connect",
+    "connection",
+    "constraint",
+    "def",
+    "doc",
+    "enum",
+    "expose",
+    "filter",
+    "flow",
+    "for",
+    "if",
+    "import",
+    "in",
+    "individual",
+    "interface",
+    "item",
+    "metadata",
+    "objective",
+    "occurrence",
+    "out",
+    "package",
+    "part",
+    "port",
+    "private",
+    "protected",
+    "public",
+    "ref",
+    "rendering",
+    "requirement",
+    "return",
+    "stakeholder",
+    "state",
+    "subject",
+    "succession",
+    "transition",
+    "use",
+    "variation",
+    "verification",
+    "view",
+    "viewpoint",
+    "while",
+}
+_SYSML_DEF_KINDS = {
+    "action def": "动作定义",
+    "allocation def": "分配定义",
+    "analysis case def": "分析用例定义",
+    "attribute def": "属性定义",
+    "calc def": "计算定义",
+    "case def": "用例定义",
+    "connection def": "连接定义",
+    "constraint def": "约束定义",
+    "enum def": "枚举定义",
+    "individual def": "个体定义",
+    "interface def": "接口定义",
+    "item def": "条目定义",
+    "metadata def": "元数据定义",
+    "occurrence def": "事件定义",
+    "part def": "部件定义",
+    "port def": "端口定义",
+    "rendering def": "渲染定义",
+    "requirement def": "需求定义",
+    "state def": "状态定义",
+    "use case def": "用例定义",
+    "verification case def": "验证用例定义",
+    "view def": "视图定义",
+    "viewpoint def": "视点定义",
+}
+_SYSML_USAGE_KINDS = {
+    "action": "动作",
+    "actor": "参与者",
+    "allocation": "分配",
+    "analysis case": "分析用例",
+    "attribute": "属性",
+    "calc": "计算",
+    "case": "用例",
+    "connection": "连接",
+    "constraint": "约束",
+    "enum": "枚举",
+    "flow": "流",
+    "individual": "个体",
+    "interface": "接口",
+    "item": "条目",
+    "metadata": "元数据",
+    "objective": "目标",
+    "occurrence": "事件",
+    "part": "部件",
+    "port": "端口",
+    "rendering": "渲染",
+    "requirement": "需求",
+    "stakeholder": "干系人",
+    "state": "状态",
+    "subject": "主体",
+    "use case": "用例",
+    "verification case": "验证用例",
+    "view": "视图",
+    "viewpoint": "视点",
+}
+_SYSML_STMT_KINDS = {
+    "accept": "接收",
+    "bind": "绑定",
+    "connect": "连接",
+    "entry": "入口",
+    "exit": "出口",
+    "expose": "暴露",
+    "filter": "过滤",
+    "first": "先行",
+    "for": "循环",
+    "if": "条件",
+    "perform": "执行",
+    "return": "返回",
+    "send": "发送",
+    "succession": "后继",
+    "then": "随后",
+    "transition": "迁移",
+    "while": "循环",
+}
+_SYSML_KIND = re.compile(
+    r"(?:(?P<vis>public|private|protected)\s+)?"
+    r"(?:(?P<abs>abstract)\s+)?"
+    r"(?:(?P<var>variation)\s+)?"
+    r"(?:(?P<dir>inout|in|out)\s+)?"
+    r"(?:(?P<ref>ref)\s+)?"
+    r"(?P<kind>analysis\s+case\s+def|verification\s+case\s+def|"
+    r"use\s+case\s+def|analysis\s+case|verification\s+case|use\s+case|"
+    r"(?:action|allocation|attribute|calc|case|connection|constraint|"
+    r"enum|individual|interface|item|metadata|occurrence|part|port|"
+    r"rendering|requirement|state|view|viewpoint)\s+def|"
+    r"package|import|alias|doc|comment|"
+    r"action|actor|allocation|attribute|calc|case|connection|constraint|"
+    r"enum|flow|individual|interface|item|metadata|objective|occurrence|"
+    r"part|port|rendering|requirement|stakeholder|state|subject|view|"
+    r"viewpoint|accept|bind|connect|entry|exit|expose|filter|first|for|"
+    r"if|perform|return|send|succession|then|transition|while)"
+    r"(?=\s|$|[@;{:])",
+    re.IGNORECASE,
+)
+_SYSML_NAME = re.compile(r"\s+(?P<name>'[^'\n]+'|" + _SYSML_IDENT + r")(?=\s|$|[:;{=])")
+_SYSML_IMPORT = re.compile(
+    r"(?:(?:public|private|protected)\s+)?import\s+"
+    r"(?:" + _SYSML_QUAL + r"(?:::\*)?|\*)",
+    re.IGNORECASE,
+)
+_SYSML_ALIAS = re.compile(
+    r"(?:(?:public|private|protected)\s+)?alias\s+(?P<name>"
+    + _SYSML_IDENT
+    + r")\s+for\s+"
+    + _SYSML_QUAL,
+    re.IGNORECASE,
+)
+
+
+def _sysml_lines(document: Path) -> list[str]:
+    """一份 SysML 模型 → 单元行（坏回空）。
+
+    .sysml 是 OMG SysML v2 文本
+    记法（与 AADL 同族的系统建
+    模）：package Name { … } 内
+    part/attribute/item/port/
+    action/state/requirement 等
+    def 定义与 usage 用法、import/
+    alias/doc/comment，可见性与
+    abstract/variation/in/out/ref
+    前缀，// 与 /* */ 注释去掉
+    （doc/comment 正文保留）、双
+    引号字符串保留后渲染；括号
+    不同类配平。逐成员带中文类别
+    标签渲染，只渲染不调 SysML
+    工具、不验证。编码走
+    decode_local_text 单点；文件
+    封顶 64MiB，行/字数封顶同
+    AADL。顶层只许 package 且至
+    少一份、包非空，同级成员名不
+    重、不用关键字，def/package/
+    alias 须有名，import 须带限定
+    路径，嵌套深度封顶；未知成员
+    类别、未闭合字符串/块注释/
+    花括号、尾随残文整份拒绝；不
+    读外部文件。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_SYSML_LINES:
+        return []
+    if len(text) > _MAX_SYSML_TEXT_CHARS:
+        return []
+
+    cleaned: list[str] = []
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == '"':
+            end = index + 1
+            while end < len(text):
+                if text[end] == "\\":
+                    end += 2
+                    continue
+                if text[end] == '"' or text[end] == "\n":
+                    break
+                end += 1
+            if end >= len(text) or text[end] != '"':
+                return []
+            cleaned.append(text[index : end + 1])
+            index = end + 1
+            continue
+        if text.startswith("//", index):
+            while index < len(text) and text[index] != "\n":
+                cleaned.append(" ")
+                index += 1
+            continue
+        if text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            if end < 0:
+                return []
+            cleaned.append(" ")
+            index = end + 2
+            continue
+        word = re.match(r"(doc|comment)(?=\s|/\*)", text[index:], re.IGNORECASE)
+        if word is not None and (
+            index == 0 or not (text[index - 1].isalnum() or text[index - 1] == "_")
+        ):
+            head = word.group(1)
+            cursor = index + len(head)
+            about = re.match(
+                r"\s+(?:about\s+" + _SYSML_QUAL + r"|" + _SYSML_IDENT + r")"
+                r"(?=\s*/\*)",
+                text[cursor:],
+                re.IGNORECASE,
+            )
+            if about is not None:
+                head += about.group(0)
+                cursor += about.end()
+            gap = re.match(r"\s*", text[cursor:])
+            cursor += gap.end() if gap else 0
+            if text.startswith("/*", cursor):
+                end = text.find("*/", cursor + 2)
+                if end < 0:
+                    return []
+                body = " ".join(text[cursor + 2 : end].split())
+                body = body.replace("\\", "\\\\").replace('"', '\\"')
+                cleaned.append(f'{head} "{body}"')
+                index = end + 2
+                continue
+        cleaned.append(char)
+        index += 1
+    source = "".join(cleaned)
+
+    pairs = {")": "(", "]": "["}
+    stack: list[str] = []
+    in_string = False
+    index = 0
+    while index < len(source):
+        char = source[index]
+        if in_string:
+            if char == "\\":
+                index += 2
+                continue
+            if char == '"':
+                in_string = False
+            index += 1
+            continue
+        if char == '"':
+            in_string = True
+        elif char in "([":
+            stack.append(char)
+        elif char in pairs:
+            if not stack or stack[-1] != pairs[char]:
+                return []
+            stack.pop()
+        index += 1
+    if stack or in_string:
+        return []
+
+    def _collapse(unit: str) -> str:
+        return " ".join(unit.split())
+
+    units: list[str] = []
+
+    def _members(body: str, depth: int, top: bool, parent: str = "") -> bool:
+        if depth > _MAX_SYSML_DEPTH:
+            return False
+        names: set[str] = set()
+        count = 0
+        rest = body.strip()
+        while rest:
+            bare = re.match(r"(?P<name>" + _SYSML_IDENT + r")\s*;", rest)
+            if parent == "enum def" and bare is not None:
+                value = bare.group("name")
+                if value in _SYSML_KEYWORDS or value in names:
+                    return False
+                names.add(value)
+                units.append(f"{'  ' * depth}枚举值 {value};")
+                count += 1
+                rest = rest[bare.end() :].strip()
+                continue
+            if rest.startswith("@"):
+                meta = re.match(r"@(?P<name>" + _SYSML_QUAL + r")", rest)
+                if meta is None:
+                    return False
+                label = "标注"
+                kind = "metadata"
+                name = meta.group("name")
+                header_end = meta.end()
+            else:
+                match = _SYSML_KIND.match(rest)
+                if match is None:
+                    return False
+                kind = " ".join(match.group("kind").lower().split())
+                header_end = match.end()
+                name = None
+                if kind in ("import", "doc", "comment", "alias"):
+                    label = {
+                        "import": "导入",
+                        "doc": "文档",
+                        "comment": "注释",
+                        "alias": "别名",
+                    }[kind]
+                elif kind == "package":
+                    label = "包"
+                elif kind in _SYSML_DEF_KINDS:
+                    label = _SYSML_DEF_KINDS[kind]
+                elif kind in _SYSML_USAGE_KINDS:
+                    label = _SYSML_USAGE_KINDS[kind]
+                elif kind in _SYSML_STMT_KINDS:
+                    label = _SYSML_STMT_KINDS[kind]
+                else:
+                    return False
+                if top and kind != "package":
+                    return False
+                name_match = (
+                    None
+                    if kind in ("doc", "comment")
+                    else _SYSML_NAME.match(rest, header_end)
+                )
+                if name_match is not None:
+                    candidate = name_match.group("name")
+                    if candidate not in _SYSML_KEYWORDS:
+                        name = candidate
+                        header_end = name_match.end()
+                if kind == "package" or kind in _SYSML_DEF_KINDS:
+                    if name is None:
+                        return False
+                if kind == "alias":
+                    alias = _SYSML_ALIAS.match(rest[match.start() :])
+                    if alias is None:
+                        return False
+                    name = alias.group("name")
+                    if name in _SYSML_KEYWORDS:
+                        return False
+                if kind == "import" and _SYSML_IMPORT.match(rest) is None:
+                    return False
+                if kind in ("doc", "comment"):
+                    quoted = re.match(
+                        r"\s+(?:about\s+[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*\s+"
+                        r'|[A-Za-z_][A-Za-z0-9_]*\s+)?"(?:[^"\\]|\\.)*"',
+                        rest[header_end:],
+                    )
+                    if quoted is None:
+                        return False
+                    header = _collapse(rest[: header_end + quoted.end()])
+                    units.append(f"{'  ' * depth}{label} {header}")
+                    count += 1
+                    rest = rest[header_end + quoted.end() :].strip()
+                    if rest.startswith(";"):
+                        rest = rest[1:].strip()
+                    continue
+            if name is not None:
+                if name.strip("'") in names:
+                    return False
+                names.add(name.strip("'"))
+            # 扫到顶层 ; 或 {（圆/方括号内不算）
+            cursor = header_end
+            nested = 0
+            in_str = False
+            terminator = None
+            while cursor < len(rest):
+                char = rest[cursor]
+                if in_str:
+                    if char == "\\":
+                        cursor += 2
+                        continue
+                    if char == '"':
+                        in_str = False
+                elif char == '"':
+                    in_str = True
+                elif char in "([":
+                    nested += 1
+                elif char in ")]":
+                    nested -= 1
+                elif nested == 0 and char in ";{":
+                    terminator = char
+                    break
+                elif nested == 0 and char == "}":
+                    return False
+                cursor += 1
+            if terminator is None:
+                return False
+            header = _collapse(rest[:cursor])
+            if not header:
+                return False
+            indent = "  " * depth
+            count += 1
+            if terminator == ";":
+                units.append(f"{indent}{label} {header};")
+                rest = rest[cursor + 1 :].strip()
+                continue
+            # 花括号体：找配平的 }
+            brace = 1
+            inner_end = cursor + 1
+            in_str = False
+            while inner_end < len(rest) and brace:
+                char = rest[inner_end]
+                if in_str:
+                    if char == "\\":
+                        inner_end += 2
+                        continue
+                    if char == '"':
+                        in_str = False
+                elif char == '"':
+                    in_str = True
+                elif char == "{":
+                    brace += 1
+                elif char == "}":
+                    brace -= 1
+                inner_end += 1
+            if brace:
+                return False
+            inner = rest[cursor + 1 : inner_end - 1]
+            units.append(f"{indent}{label} {header} {{")
+            if inner.strip():
+                if not _members(inner, depth + 1, top=False, parent=kind):
+                    return False
+            elif kind == "package":
+                return False
+            units.append(f"{indent}结束 }}")
+            rest = rest[inner_end:].strip()
+            if rest.startswith(";"):
+                rest = rest[1:].strip()
+        return count > 0
+
+    if not _members(source, 0, top=True):
+        return []
+    rendered = [f"SysML 模型 {document.stem}", *units]
+    if len(rendered) > _MAX_SYSML_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_SYSML_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_sysml(document: Path) -> list[tuple[str, str]]:
+    """展开 SysML 模型 → [(text, URL)]。
+
+    与 AADL 同缓存口径
+    （ADR-1078）：模型抽成单个纯
+    文本 .txt 进
+    typetype-import-sysml 缓存；
+    坏文件/无单元回 []，调用方按
+    空包承接。只读本地文件，不调
+    SysML 工具。行/字数封顶
+    同 AADL。
+    """
+    if not document.name.lower().endswith(SYSML_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-sysml")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "SysML", _sysml_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -77612,6 +78117,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_aadl(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(SYSML_SUFFIXES):
+            # ADR-1078：SysML 抽成单个
+            # 文本进文本组（占原文件在队列
+            # 中的位置）；不存在的无从展开、
+            # 不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_sysml(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
