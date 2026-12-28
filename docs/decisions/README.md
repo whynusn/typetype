@@ -1085,6 +1085,7 @@
 | 1066 | [P语言 .p 导入](./1066-p-import.md) | 2026-12-28 | accepted |
 | 1067 | [DiVinE .dve 导入](./1067-dve-import.md) | 2026-12-28 | accepted |
 | 1068 | [TTCN-3 .ttcn3 导入](./1068-ttcn3-import.md) | 2026-12-28 | accepted |
+| 1069 | [Esterel .strl 导入](./1069-strl-import.md) | 2026-12-28 | accepted |
 
 ---
 

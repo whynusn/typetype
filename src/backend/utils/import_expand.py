@@ -2369,6 +2369,12 @@ DVE_SUFFIXES = (".dve",)
 # name.lower().endswith；未知定义
 # 头整份拒绝，不编译不执行。
 TTCN3_SUFFIXES = (".ttcn3",)
+# Esterel 后缀（ADR-1069）：.strl 是
+# Esterel 同步反应式程序（module
+# 包裹声明与主体）。判定一律
+# name.lower().endswith；未知声明
+# 头整份拒绝，不编译不执行。
+STRL_SUFFIXES = (".strl",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3745,6 +3751,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1068：夹内 TTCN-3 同顶层
                 # 口径展开，正文占原文件位置。
                 for member_kind, member_url in _expand_ttcn3(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(STRL_SUFFIXES):
+                # ADR-1069：夹内 Esterel 同顶层
+                # 口径展开，正文占原文件位置。
+                for member_kind, member_url in _expand_strl(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -72831,6 +72843,294 @@ def _expand_ttcn3(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "TTCN-3", _ttcn3_lines(document))
 
 
+# ---- Esterel展开（ADR-1069） ----
+_MAX_STRL_LINES = 100_000
+_MAX_STRL_TEXT_CHARS = 16_000_000
+_STRL_IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
+_STRL_LABELS = {
+    "input": "输入信号",
+    "output": "输出信号",
+    "inout": "双向信号",
+    "type": "类型",
+    "constant": "常量",
+    "function": "函数",
+    "procedure": "过程",
+    "task": "任务",
+    "relation": "关系",
+}
+_STRL_OPENERS = {"loop", "if", "trap", "var", "signal", "present", "repeat"}
+_STRL_STARTERS = _STRL_OPENERS | {
+    "emit",
+    "await",
+    "pause",
+    "halt",
+    "do",
+    "exec",
+    "run",
+    "abort",
+    "suspend",
+    "weak",
+    "every",
+    "exit",
+    "nothing",
+    "call",
+    "sustain",
+    "immediate",
+}
+
+
+def _strl_lines(document: Path) -> list[str]:
+    """一份 Esterel 程序 → 模块行
+
+    .strl 是 Esterel 同步反应式程序：
+    一个或多个 module NAME: 包裹信号/
+    类型/常量/函数等声明（分号收尾）
+    与反应式主体，end module 收尾，
+    /* */ 注释、双引号字符串与单引号
+    字符字面量。逐声明带中文类别标签
+    渲染、主体整段一行，只渲染不编
+    译、不执行。编码走 decode_local_
+    text 单点；文件封顶 64MiB，行/字
+    数封顶同 TTCN-3。非 module 包裹、
+    未知声明头、模块名/声明名重复、无
+    声明或主体为空、loop/if/trap/var/
+    signal/present/repeat 与 end 数目
+    不对、括号不同类配平、注释/字符串
+    未闭合、模块外尾随残文整份拒绝；
+    不读外部文件（run 只渲染不跟随）。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_STRL_LINES:
+        return []
+    if len(text) > _MAX_STRL_TEXT_CHARS:
+        return []
+
+    # 去注释（字符串/字面量内不去，未闭合拒绝）
+    cleaned: list[str] = []
+    index = 0
+    while index < len(text):
+        pair = text[index : index + 2]
+        char = text[index]
+        if pair == "/*":
+            end = text.find("*/", index + 2)
+            if end < 0:
+                return []
+            cleaned.append(" ")
+            index = end + 2
+            continue
+        if char in "\"'":
+            end = index + 1
+            while end < len(text):
+                if char == '"' and text[end] == "\\":
+                    end += 2
+                    continue
+                if text[end] == char or text[end] == "\n":
+                    break
+                end += 1
+            if end >= len(text) or text[end] != char:
+                return []
+            cleaned.append(text[index : end + 1])
+            index = end + 1
+            continue
+        cleaned.append(char)
+        index += 1
+    body = "".join(cleaned)
+
+    pairs = {")": "(", "]": "[", "}": "{"}
+    stack: list[str] = []
+    quote = ""
+    index = 0
+    while index < len(body):
+        char = body[index]
+        if quote:
+            if quote == '"' and char == "\\":
+                index += 1
+            elif char == quote:
+                quote = ""
+        elif char in "\"'":
+            quote = char
+        elif char in "([{":
+            stack.append(char)
+        elif char in pairs:
+            if not stack or stack[-1] != pairs[char]:
+                return []
+            stack.pop()
+        index += 1
+    if stack or quote:
+        return []
+
+    rendered: list[str] = [f"Esterel 模块 {document.stem}"]
+    module_names: set[str] = set()
+    rest = body.strip()
+    if not rest:
+        return []
+    while rest:
+        header = re.match(r"module\s+(" + _STRL_IDENT + r")\s*:", rest)
+        if not header:
+            return []
+        module_name = header.group(1)
+        if module_name in module_names:
+            return []
+        module_names.add(module_name)
+        tail = rest[header.end() :]
+        # 找本模块的 end module（字符串内不算；
+        # 内层 end loop 等不算，end 后须跟 module）
+        close = -1
+        quote = ""
+        index = 0
+        while index < len(tail):
+            char = tail[index]
+            if quote:
+                if quote == '"' and char == "\\":
+                    index += 1
+                elif char == quote:
+                    quote = ""
+                index += 1
+                continue
+            if char in "\"'":
+                quote = char
+                index += 1
+                continue
+            if char.isalpha() or char == "_":
+                word = re.match(_STRL_IDENT, tail[index:])
+                assert word is not None
+                if word.group(0) == "end":
+                    after = re.match(r"\s+module\b", tail[index + 3 :])
+                    if after:
+                        close = index
+                        rest = tail[index + 3 + after.end() :].strip()
+                        break
+                index += word.end()
+                continue
+            index += 1
+        if close < 0:
+            return []
+        inner = tail[:close].strip()
+        if not inner:
+            return []
+
+        # 声明段：分号收尾、声明头在表内；
+        # 第一个非声明头起余下全是主体
+        decls: list[str] = []
+        names: set[str] = set()
+        while inner:
+            head = re.match(r"([a-z]+)\b", inner)
+            if not head or head.group(1) not in _STRL_LABELS:
+                break
+            semi = -1
+            depth = 0
+            quote = ""
+            index = 0
+            while index < len(inner):
+                char = inner[index]
+                if quote:
+                    if quote == '"' and char == "\\":
+                        index += 1
+                    elif char == quote:
+                        quote = ""
+                elif char in "\"'":
+                    quote = char
+                elif char in "([{":
+                    depth += 1
+                elif char in pairs:
+                    depth -= 1
+                elif char == ";" and depth == 0:
+                    semi = index
+                    break
+                index += 1
+            if semi < 0:
+                return []
+            unit = " ".join(inner[: semi + 1].split())
+            keyword = head.group(1)
+            decl_rest = unit[len(keyword) :].strip()
+            if keyword in ("input", "output", "inout"):
+                listed = re.split(r":=|:", decl_rest, maxsplit=1)[0]
+                found = re.findall(_STRL_IDENT, listed)
+                if not found:
+                    return []
+                declared = found
+            elif keyword in ("function", "procedure", "task"):
+                found = re.match(r"(" + _STRL_IDENT + r")\s*\(", decl_rest)
+                if not found:
+                    return []
+                declared = [found.group(1)]
+            elif keyword == "relation":
+                found = re.match(r"(" + _STRL_IDENT + r")\b.+;$", decl_rest)
+                if not found:
+                    return []
+                declared = []
+            else:
+                found = re.match(r"(" + _STRL_IDENT + r")\b.*;$", decl_rest)
+                if not found:
+                    return []
+                declared = [found.group(1)]
+            for name in declared:
+                if name in names:
+                    return []
+                names.add(name)
+            decls.append(f"{_STRL_LABELS[keyword]} {unit}")
+            inner = inner[semi + 1 :].strip()
+        if not decls or not inner:
+            return []
+
+        # 主体：首词须是语句头/标识符/[，
+        # 开块词与 end 数目须对上
+        statement = " ".join(inner.split())
+        first = re.match(r"([a-z]+)\b", statement)
+        if statement.startswith("["):
+            pass
+        elif first and first.group(1) in _STRL_STARTERS:
+            pass
+        elif re.match(_STRL_IDENT + r"\s*(:=|\()", statement):
+            pass
+        else:
+            return []
+        words = re.findall(_STRL_IDENT, re.sub(r'"[^"]*"', '""', statement))
+        opens = sum(
+            1
+            for pos, word in enumerate(words)
+            if word in _STRL_OPENERS and (pos == 0 or words[pos - 1] != "end")
+        )
+        ends = sum(1 for word in words if word == "end")
+        if opens != ends:
+            return []
+        rendered.append(f"模块 module {module_name}:")
+        rendered.extend(decls)
+        rendered.append(f"主体 {statement}")
+    if len(module_names) < 1 or len(rendered) < 4:
+        return []
+    if len(rendered) > _MAX_STRL_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_STRL_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_strl(document: Path) -> list[tuple[str, str]]:
+    """展开 Esterel 程序 → [(text, URL)]。
+
+    与 TTCN-3 同缓存口径（ADR-1069）：
+    模块抽成单个纯文本 .txt 进
+    typetype-import-strl 缓存；坏文件/
+    无声明或主体回 []，调用方按空包承
+    接。只读本地文件，不编译、不执行。
+    行/字数封顶同 TTCN-3。
+    """
+    if not document.name.lower().endswith(STRL_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-strl")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Esterel", _strl_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -74840,6 +75140,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_ttcn3(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(STRL_SUFFIXES):
+            # ADR-1069：Esterel 抽成单个文本进
+            # 文本组（占原文件在队列中的位置）；不
+            # 存在的无从展开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_strl(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
