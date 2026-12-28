@@ -2387,6 +2387,12 @@ SDL_SUFFIXES = (".sdl",)
 # name.lower().endswith；未知声明
 # 头整份拒绝，不编译不执行。
 MSC_SUFFIXES = (".msc",)
+# VDM++ 后缀（ADR-1072）：.vdmpp
+# 是 VDM-SL 的面向对象扩展（class
+# 包裹定义节）。判定一律
+# name.lower().endswith；未知节
+# 头整份拒绝，不调 VDM 工具。
+VDMPP_SUFFIXES = (".vdmpp",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3781,6 +3787,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1071：夹内 MSC 同顶层
                 # 口径展开，正文占原文件位置。
                 for member_kind, member_url in _expand_msc(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(VDMPP_SUFFIXES):
+                # ADR-1072：夹内 VDM++ 同顶
+                # 层口径展开，正文占原文件位置。
+                for member_kind, member_url in _expand_vdmpp(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -73749,6 +73761,310 @@ def _expand_msc(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "MSC", _msc_lines(document))
 
 
+# ---- VDM++ 展开（ADR-1072） ----
+_MAX_VDMPP_LINES = 100_000
+_MAX_VDMPP_TEXT_CHARS = 16_000_000
+_VDMPP_IDENT = r"[A-Za-z][A-Za-z0-9_']*"
+_VDMPP_LABELS = {
+    "instance variables": "实例变量",
+    "values": "值",
+    "types": "类型",
+    "functions": "函数",
+    "operations": "操作",
+    "sync": "同步",
+    "thread": "线程",
+    "traces": "测试轨迹",
+}
+# 模块接口与 VDM-SL 状态节不是
+# .vdmpp 的类内节，单独成行出现整
+# 份拒绝，不折进上一节冒充正文。
+_VDMPP_UNSUPPORTED = {
+    "definitions",
+    "imports",
+    "exports",
+    "module",
+    "state",
+    "instance",
+    "variables",
+    "system",
+}
+
+
+def _vdmpp_lines(document: Path) -> list[str]:
+    """一份 VDM++ 规约 → 单元行（坏回空）。
+
+    .vdmpp 是 VDM++（VDM-SL 的面
+    向对象扩展）规约：class Name
+    [is subclass of 父类表] 头、end
+    Name 收尾，可多类；类内是
+    instance variables/values/
+    types/functions/operations/
+    sync/thread/traces 定义节，节
+    头单独成行、节体折一行。-- 行注
+    释与 /* */ 块注释去掉，字符串
+    字面量原样保留；括号不同类配
+    平。逐类逐节带中文类别标签渲
+    染，只渲染不调 VDM 工具、不验
+    证。编码走 decode_local_text
+    单点；文件封顶 64MiB，行/字数
+    封顶同 MSC。顶层非 class、类名
+    重复、end 名字对不上或未闭
+    合、继承自己或父类重复、类内无
+    节、节体为空、节形不符（实例变
+    量缺冒号、values 缺 =、types
+    缺 =/::、functions/operations
+    缺 == 且非 is not yet
+    specified/is subclass
+    responsibility、sync 缺
+    per/mutex、thread 缺
+    periodic/sporadic、traces 缺
+    冒号）、不支持节头、实例变量/
+    线程节重复、注释/字符串未闭
+    合、尾随残文整份拒绝；不读外部
+    文件。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_VDMPP_LINES:
+        return []
+    if len(text) > _MAX_VDMPP_TEXT_CHARS:
+        return []
+
+    cleaned: list[str] = []
+    index = 0
+    in_string = False
+    in_block = False
+    while index < len(text):
+        char = text[index]
+        if in_block:
+            if text.startswith("*/", index):
+                cleaned.extend("  ")
+                index += 2
+                in_block = False
+            else:
+                cleaned.append("\n" if char == "\n" else " ")
+                index += 1
+            continue
+        if in_string:
+            cleaned.append(char)
+            if char == "\\" and index + 1 < len(text):
+                cleaned.append(text[index + 1])
+                index += 2
+                continue
+            if char == '"':
+                in_string = False
+            elif char == "\n":
+                return []
+            index += 1
+            continue
+        if char == '"':
+            in_string = True
+            cleaned.append(char)
+            index += 1
+        elif text.startswith("/*", index):
+            in_block = True
+            cleaned.extend("  ")
+            index += 2
+        elif text.startswith("--", index):
+            while index < len(text) and text[index] != "\n":
+                cleaned.append(" ")
+                index += 1
+        else:
+            cleaned.append(char)
+            index += 1
+    if in_string or in_block:
+        return []
+    source = "".join(cleaned)
+
+    def _mask_strings(chunk: str) -> str:
+        out: list[str] = []
+        quoted = False
+        at = 0
+        while at < len(chunk):
+            char = chunk[at]
+            if quoted:
+                out.append("\n" if char == "\n" else " ")
+                if char == "\\" and at + 1 < len(chunk):
+                    out.append(" ")
+                    at += 2
+                    continue
+                if char == '"':
+                    quoted = False
+                at += 1
+                continue
+            if char == '"':
+                quoted = True
+                out.append(" ")
+            else:
+                out.append(char)
+            at += 1
+        return "".join(out)
+
+    pairs = {")": "(", "]": "[", "}": "{"}
+    stack: list[str] = []
+    for char in _mask_strings(source):
+        if char in "([{":
+            stack.append(char)
+        elif char in pairs:
+            if not stack or stack[-1] != pairs[char]:
+                return []
+            stack.pop()
+    if stack:
+        return []
+
+    def _collapse(unit: str) -> str:
+        out: list[str] = []
+        quoted = False
+        pending_space = False
+        at = 0
+        while at < len(unit):
+            char = unit[at]
+            if quoted:
+                out.append(char)
+                if char == "\\" and at + 1 < len(unit):
+                    out.append(unit[at + 1])
+                    at += 2
+                    continue
+                if char == '"':
+                    quoted = False
+                at += 1
+                continue
+            if char == '"':
+                if pending_space and out:
+                    out.append(" ")
+                pending_space = False
+                quoted = True
+                out.append(char)
+            elif char.isspace():
+                pending_space = True
+            else:
+                if pending_space and out:
+                    out.append(" ")
+                pending_space = False
+                out.append(char)
+            at += 1
+        return "".join(out).strip()
+
+    lines = [line.strip() for line in source.splitlines() if line.strip()]
+    if not lines:
+        return []
+
+    rendered: list[str] = [f"VDM++ 规约 {document.stem}"]
+    class_names: set[str] = set()
+    pos = 0
+    while pos < len(lines):
+        header = lines[pos]
+        if pos + 1 < len(lines) and lines[pos + 1].startswith("is subclass of"):
+            header = header + " " + lines[pos + 1]
+            pos += 1
+        matched = re.fullmatch(
+            r"class\s+(" + _VDMPP_IDENT + r")"
+            r"(?:\s+is\s+subclass\s+of\s+("
+            + _VDMPP_IDENT
+            + r"(?:\s*,\s*"
+            + _VDMPP_IDENT
+            + r")*))?",
+            header,
+        )
+        if not matched:
+            return []
+        name = matched.group(1)
+        if name in class_names or name in _VDMPP_LABELS:
+            return []
+        class_names.add(name)
+        if matched.group(2):
+            parents = [p.strip() for p in matched.group(2).split(",")]
+            if name in parents or len(set(parents)) != len(parents):
+                return []
+        pos += 1
+        rendered.append(f"类 {header}")
+
+        sections: list[tuple[str, list[str]]] = []
+        closed = False
+        while pos < len(lines):
+            line = lines[pos]
+            ending = re.fullmatch(r"end\s+(" + _VDMPP_IDENT + r")", line)
+            if ending:
+                if ending.group(1) != name:
+                    return []
+                closed = True
+                pos += 1
+                break
+            if line in _VDMPP_LABELS:
+                sections.append((line, []))
+                pos += 1
+                continue
+            if line in _VDMPP_UNSUPPORTED or not sections:
+                return []
+            sections[-1][1].append(line)
+            pos += 1
+        if not closed or not sections:
+            return []
+        keys = [key for key, _ in sections]
+        if keys.count("instance variables") > 1 or keys.count("thread") > 1:
+            return []
+
+        for keyword, body_lines in sections:
+            body = _collapse(" ".join(body_lines))
+            if not body:
+                return []
+            masked = _mask_strings(body)
+            if keyword == "instance variables" and ":" not in masked:
+                return []
+            if keyword == "values" and not re.search(r"(?<![=<>])=(?!=)", masked):
+                return []
+            if keyword == "types" and "=" not in masked and "::" not in masked:
+                return []
+            if keyword in ("functions", "operations") and not (
+                re.search(r"==(?![>])", masked)
+                or re.search(r"\bis\s+not\s+yet\s+specified\b", masked)
+                or re.search(r"\bis\s+subclass\s+responsibility\b", masked)
+            ):
+                return []
+            if keyword == "sync" and not re.search(r"\b(per|mutex)\b", masked):
+                return []
+            if keyword == "thread" and not re.search(
+                r"\b(periodic|sporadic)\b", masked
+            ):
+                return []
+            if keyword == "traces" and ":" not in masked:
+                return []
+            rendered.append(f"{_VDMPP_LABELS[keyword]} {keyword} {body}")
+        rendered.append(f"结束 end {name}")
+
+    if len(rendered) < 4:
+        return []
+    if len(rendered) > _MAX_VDMPP_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_VDMPP_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_vdmpp(document: Path) -> list[tuple[str, str]]:
+    """展开 VDM++ 规约 → [(text, URL)]。
+
+    与 MSC 同缓存口径（ADR-1072）：
+    规约抽成单个纯文本 .txt 进
+    typetype-import-vdmpp 缓存；坏
+    文件/无类回 []，调用方按空包承
+    接。只读本地文件，不调 VDM 工
+    具。行/字数封顶同 MSC。
+    """
+    if not document.name.lower().endswith(VDMPP_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-vdmpp")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "VDM++", _vdmpp_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -75785,6 +76101,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_msc(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(VDMPP_SUFFIXES):
+            # ADR-1072：VDM++ 抽成单个文本
+            # 进文本组（占原文件在队列中的位
+            # 置）；不存在的无从展开、不按后缀
+            # 照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_vdmpp(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
