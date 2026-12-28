@@ -2381,6 +2381,12 @@ STRL_SUFFIXES = (".strl",)
 # name.lower().endswith；未知声明
 # 头整份拒绝，不编译不执行。
 SDL_SUFFIXES = (".sdl",)
+# MSC 后缀（ADR-1071）：.msc 是
+# SDL 配套消息序列图（msc/inst/
+# 实例事件嵌套）。判定一律
+# name.lower().endswith；未知声明
+# 头整份拒绝，不编译不执行。
+MSC_SUFFIXES = (".msc",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3769,6 +3775,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1070：夹内 SDL 同顶层
                 # 口径展开，正文占原文件位置。
                 for member_kind, member_url in _expand_sdl(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(MSC_SUFFIXES):
+                # ADR-1071：夹内 MSC 同顶层
+                # 口径展开，正文占原文件位置。
+                for member_kind, member_url in _expand_msc(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -73467,6 +73479,276 @@ def _expand_sdl(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "SDL", _sdl_lines(document))
 
 
+# ---- MSC展开（ADR-1071） ----
+_MAX_MSC_LINES = 100_000
+_MAX_MSC_TEXT_CHARS = 16_000_000
+_MSC_IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
+_MSC_OPENERS = {
+    "msc": "消息图",
+    "mscdocument": "消息图文档",
+    "instance": "实例",
+    "alt": "备选",
+    "opt": "可选",
+    "loop": "循环",
+    "par": "并行",
+    "exc": "异常",
+    "seq": "顺序",
+    "coregion": "共区",
+}
+_MSC_TOP = {"msc", "mscdocument"}
+_MSC_NAMED = {"msc", "mscdocument", "instance"}
+_MSC_LABELS = {
+    "inst": "实例表",
+    "message": "消息",
+    "condition": "条件",
+    "timer": "定时器",
+    "set": "启动定时器",
+    "reset": "复位定时器",
+    "timeout": "超时",
+    "create": "创建",
+    "stop": "停止",
+    "reference": "引用",
+    "ref": "引用",
+    "label": "标签",
+    "gate": "门",
+    "method": "方法",
+    "data": "数据",
+    "text": "文本",
+    "out": "发出",
+    "in": "接收",
+    "action": "动作",
+    "call": "调用",
+    "reply": "回复",
+    "found": "寻获消息",
+    "lost": "丢失消息",
+    "general": "通用序",
+    "instancehead": "实例头",
+    "instanceend": "实例尾",
+    "endinstance": "实例尾",
+    "decomposition": "分解",
+    "submsc": "子消息图",
+    "shared": "共享",
+    "all": "全体",
+}
+
+
+def _msc_lines(document: Path) -> list[str]:
+    """一份 MSC 消息图 → 单元行
+
+    .msc 是 MSC（Message Sequence
+    Chart，SDL 的配套消息序列图）文
+    本形：msc/mscdocument/instance
+    与 alt/opt/loop/par/exc/seq/
+    coregion 以 end<关键字> [名字];
+    收尾可嵌套，内含 inst 实例表与
+    实例作用域事件（User: out/in/
+    action …;）及 message/
+    condition/timer/reference 等分
+    号单元，/* */ 注释、双引号字符
+    串，关键字大小写不敏感。逐单元
+    带中文类别标签渲染，只渲染不编
+    译、不执行。编码走
+    decode_local_text 单点；文件封
+    顶 64MiB，行/字数封顶同 SDL。
+    顶层非 msc/mscdocument、未知单
+    元头、定义未闭合或错配/名字对
+    不上、定义体为空、图/实例名重
+    复、括号不同类配平、注释/字符
+    串未闭合、尾随残文整份拒绝；不
+    读外部文件（reference 只渲染
+    不跟随）。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_MSC_LINES:
+        return []
+    if len(text) > _MAX_MSC_TEXT_CHARS:
+        return []
+
+    cleaned: list[str] = []
+    index = 0
+    while index < len(text):
+        pair = text[index : index + 2]
+        char = text[index]
+        if pair == "/*":
+            end = text.find("*/", index + 2)
+            if end < 0:
+                return []
+            cleaned.append(" ")
+            index = end + 2
+            continue
+        if char == '"':
+            end = index + 1
+            while end < len(text):
+                if text[end] == "\\":
+                    end += 2
+                    continue
+                if text[end] == '"' or text[end] == "\n":
+                    break
+                end += 1
+            if end >= len(text) or text[end] != '"':
+                return []
+            cleaned.append(text[index : end + 1])
+            index = end + 1
+            continue
+        cleaned.append(char)
+        index += 1
+    body = "".join(cleaned).strip()
+    if not body or not body.endswith(";"):
+        return []
+
+    pairs = {")": "(", "]": "[", "}": "{"}
+    stack: list[str] = []
+    quote = False
+    index = 0
+    while index < len(body):
+        char = body[index]
+        if quote:
+            if char == "\\":
+                index += 1
+            elif char == '"':
+                quote = False
+        elif char == '"':
+            quote = True
+        elif char in "([{":
+            stack.append(char)
+        elif char in pairs:
+            if not stack or stack[-1] != pairs[char]:
+                return []
+            stack.pop()
+        index += 1
+    if stack or quote:
+        return []
+
+    units: list[str] = []
+    depth = 0
+    quote = False
+    start = 0
+    index = 0
+    while index < len(body):
+        char = body[index]
+        if quote:
+            if char == "\\":
+                index += 1
+            elif char == '"':
+                quote = False
+        elif char == '"':
+            quote = True
+        elif char in "([{":
+            depth += 1
+        elif char in pairs:
+            depth -= 1
+        elif char == ";" and depth == 0:
+            unit = " ".join(body[start:index].split())
+            if not unit:
+                return []
+            units.append(unit)
+            start = index + 1
+        index += 1
+    if body[start:].strip() or not units:
+        return []
+
+    rendered: list[str] = [f"MSC 消息图 {document.stem}"]
+    names: set[str] = set()
+    open_stack: list[list] = []
+    top_count = 0
+    for unit in units:
+        head_match = re.match(r"([A-Za-z_][A-Za-z0-9_]*)\b", unit)
+        head = head_match.group(1).lower() if head_match else ""
+        is_closer = head.startswith("end") and head[3:] in _MSC_OPENERS
+        if open_stack and not is_closer:
+            open_stack[-1][2] += 1
+        if head in _MSC_OPENERS:
+            if not open_stack and head not in _MSC_TOP:
+                return []
+            if head in _MSC_NAMED:
+                named = re.match(
+                    head + r"\s+(" + _MSC_IDENT + r")\b",
+                    unit,
+                    re.IGNORECASE,
+                )
+                if not named:
+                    return []
+                name = named.group(1)
+                if name in names:
+                    return []
+                names.add(name)
+            else:
+                named = re.match(
+                    head + r"(?:\s+(" + _MSC_IDENT + r"))?\b",
+                    unit,
+                    re.IGNORECASE,
+                )
+                name = named.group(1) if named and named.group(1) else ""
+            open_stack.append([head, name, 0])
+            if len(open_stack) == 1:
+                top_count += 1
+            rendered.append(f"{_MSC_OPENERS[head]} {unit};")
+            continue
+        if is_closer:
+            keyword = head[3:]
+            if not open_stack or open_stack[-1][0] != keyword:
+                return []
+            if open_stack[-1][2] < 1:
+                return []
+            named = re.match(
+                head + r"(?:\s+(" + _MSC_IDENT + r"))?$",
+                unit,
+                re.IGNORECASE,
+            )
+            if not named:
+                return []
+            if named.group(1) and named.group(1) != open_stack[-1][1]:
+                return []
+            open_stack.pop()
+            rendered.append(f"结束 {unit};")
+            continue
+        if not open_stack:
+            return []
+        scoped = re.match(
+            _MSC_IDENT + r"\s*:\s*([A-Za-z_][A-Za-z0-9_]*)\b",
+            unit,
+        )
+        if scoped and scoped.group(1).lower() in _MSC_LABELS:
+            rendered.append(f"{_MSC_LABELS[scoped.group(1).lower()]} {unit};")
+            continue
+        if head in _MSC_LABELS:
+            rendered.append(f"{_MSC_LABELS[head]} {unit};")
+            continue
+        return []
+    if open_stack or top_count < 1 or len(rendered) < 4:
+        return []
+    if len(rendered) > _MAX_MSC_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_MSC_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_msc(document: Path) -> list[tuple[str, str]]:
+    """展开 MSC 消息图 → [(text, URL)]。
+
+    与 SDL 同缓存口径（ADR-1071）：
+    消息图抽成单个纯文本 .txt 进
+    typetype-import-msc 缓存；坏文
+    件/无图回 []，调用方按空包承
+    接。只读本地文件，不编译、不执
+    行。行/字数封顶同 SDL。
+    """
+    if not document.name.lower().endswith(MSC_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-msc")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "MSC", _msc_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -75494,6 +75776,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_sdl(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(MSC_SUFFIXES):
+            # ADR-1071：MSC 抽成单个文本进
+            # 文本组（占原文件在队列中的位置）；不
+            # 存在的无从展开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_msc(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

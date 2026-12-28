@@ -233,6 +233,7 @@ from .import_expand import (
     TTCN3_SUFFIXES,
     STRL_SUFFIXES,
     SDL_SUFFIXES,
+    MSC_SUFFIXES,
     MCRL2_SUFFIXES,
     PRISM_SUFFIXES,
     SMV_SUFFIXES,
@@ -575,7 +576,8 @@ def usage_text(version: str) -> str:
         "  DiVinE .dve 抽进程系统为文本（至多 20 个）、\n"
         "  TTCN-3 .ttcn3 抽模块定义为文本（至多 20 个）、\n"
         "  Esterel .strl 抽模块声明与主体为文本（至多 20 个）、\n"
-        "  SDL .sdl 抽系统进程状态为文本（至多 20 个）\n"
+        "  SDL .sdl 抽系统进程状态为文本（至多 20 个）、\n"
+        "  MSC .msc 抽消息序列为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -3170,6 +3172,19 @@ def _open_arg_kind(
                 "定义的规约读不出文字）"
             )
         return "sdl", None
+    if lowered.endswith(MSC_SUFFIXES):
+        # ADR-1071：MSC 与 SDL 同口径
+        # 预扫分类单点，无可抽文字/坏文件明说退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"MSC里没有可导入的文本: {_echo(arg)}"
+                "（抽消息序列，损坏或没有"
+                "消息图的文件读不出文字）"
+            )
+        return "msc", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -3508,6 +3523,7 @@ def evaluate_cli_args(
                 "ttcn3",
                 "strl",
                 "sdl",
+                "msc",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -3885,6 +3901,8 @@ def evaluate_cli_args(
                 if kind == "strl"
                 else "SDL"
                 if kind == "sdl"
+                else "MSC"
+                if kind == "msc"
                 else _KIND_LABELS[kind]
             )
             return _error(
