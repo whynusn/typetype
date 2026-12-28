@@ -241,6 +241,7 @@ from .import_expand import (
     RSL_SUFFIXES,
     AADL_SUFFIXES,
     SYSML_SUFFIXES,
+    G4_SUFFIXES,
     MCRL2_SUFFIXES,
     PRISM_SUFFIXES,
     SMV_SUFFIXES,
@@ -591,7 +592,8 @@ def usage_text(version: str) -> str:
         "  CASL .casl 抽规约定义为文本（至多 20 个）、\n"
         "  RAISE .rsl 抽规约定义为文本（至多 20 个）、\n"
         "  AADL .aadl 抽架构定义为文本（至多 20 个）、\n"
-        "  SysML .sysml 抽模型定义为文本（至多 20 个）\n"
+        "  SysML .sysml 抽模型定义为文本（至多 20 个）、\n"
+        "  ANTLR .g4 抽文法规则为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -3297,6 +3299,20 @@ def _open_arg_kind(
                 "模型的文件读不出文字）"
             )
         return "sysml", None
+    if lowered.endswith(G4_SUFFIXES):
+        # ADR-1079：ANTLR 与 SysML
+        # 同口径预扫分类单点，无可抽
+        # 文字/坏文件明说退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"ANTLR里没有可导入的文本: {_echo(arg)}"
+                "（抽文法规则，损坏或没有"
+                "规则的文件读不出文字）"
+            )
+        return "g4", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -3643,6 +3659,7 @@ def evaluate_cli_args(
                 "rsl",
                 "aadl",
                 "sysml",
+                "g4",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -4036,6 +4053,8 @@ def evaluate_cli_args(
                 if kind == "aadl"
                 else "SysML"
                 if kind == "sysml"
+                else "ANTLR"
+                if kind == "g4"
                 else _KIND_LABELS[kind]
             )
             return _error(

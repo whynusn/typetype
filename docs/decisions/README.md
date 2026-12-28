@@ -1095,6 +1095,7 @@
 | 1076 | [RAISE .rsl 导入](./1076-rsl-import.md) | 2026-12-28 | accepted |
 | 1077 | [AADL .aadl 导入](./1077-aadl-import.md) | 2026-12-28 | accepted |
 | 1078 | [SysML .sysml 导入](./1078-sysml-import.md) | 2026-12-28 | accepted |
+| 1079 | [ANTLR .g4 导入](./1079-g4-import.md) | 2026-12-28 | accepted |
 
 ---
 

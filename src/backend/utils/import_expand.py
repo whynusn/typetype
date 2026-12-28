@@ -2429,6 +2429,12 @@ AADL_SUFFIXES = (".aadl",)
 # endswith；单元形不符整份拒
 # 绝，不调 SysML 工具。
 SYSML_SUFFIXES = (".sysml",)
+# ANTLR 后缀（ADR-1079）：.g4
+# 是 ANTLR 4 文法（与 SysML 同族）。
+# 判定一律 name.lower()。
+# endswith；单元形不符整份拒
+# 绝，不调 ANTLR 工具。
+G4_SUFFIXES = (".g4",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3865,6 +3871,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1078：夹内 SysML 同
                 # 顶层口径展开，正文占原位置。
                 for member_kind, member_url in _expand_sysml(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(G4_SUFFIXES):
+                # ADR-1079：夹内 ANTLR 同
+                # 顶层口径展开，正文占原位置。
+                for member_kind, member_url in _expand_g4(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -76021,6 +76033,388 @@ def _expand_sysml(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "SysML", _sysml_lines(document))
 
 
+# ---- ANTLR 展开（ADR-1079） ----
+_MAX_G4_LINES = 100_000
+_MAX_G4_TEXT_CHARS = 16_000_000
+_G4_IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
+_G4_KEYWORDS = {
+    "channels",
+    "fragment",
+    "grammar",
+    "import",
+    "lexer",
+    "locals",
+    "mode",
+    "options",
+    "parser",
+    "returns",
+    "throws",
+    "tokens",
+}
+
+
+def _g4_lines(document: Path) -> list[str]:
+    """一份 ANTLR 文法 → 单元行（坏回空）。
+
+    .g4 是 ANTLR 4 文法定义（与
+    SysML 同族的形式化定义）：
+    grammar/lexer grammar/parser
+    grammar 头、import、options/
+    tokens/channels 块、@动作块、
+    mode 与规则（小写句法规则、
+    大写词法规则、fragment 片
+    段，备选以 | 分隔、动作与字
+    符串/字符集保留），// 与
+    /* */ 注释去掉后渲染；括号不
+    同类配平。逐声明带中文类别标
+    签渲染，只渲染不调 ANTLR 工
+    具、不验证。编码走
+    decode_local_text 单点；文件
+    封顶 64MiB，行/字数封顶同
+    SysML。文法头须在首且只许一
+    份、至少一条规则，规则名不
+    重、不用关键字、大小写与类
+    别相符，未知顶层声明、未闭合
+    字符串/块注释/括号、尾随残文
+    整份拒绝；不读外部文件。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_G4_LINES:
+        return []
+    if len(text) > _MAX_G4_TEXT_CHARS:
+        return []
+
+    cleaned: list[str] = []
+    index = 0
+    quote = ""
+    while index < len(text):
+        char = text[index]
+        pair = text[index : index + 2]
+        if quote:
+            cleaned.append(char)
+            if char == "\\" and index + 1 < len(text):
+                cleaned.append(text[index + 1])
+                index += 2
+                continue
+            if char == quote:
+                quote = ""
+            elif char == "\n":
+                return []
+            index += 1
+        elif char in "'\"":
+            quote = char
+            cleaned.append(char)
+            index += 1
+        elif pair == "//":
+            end = text.find("\n", index)
+            if end < 0:
+                break
+            cleaned.append("\n")
+            index = end + 1
+        elif pair == "/*":
+            end = text.find("*/", index + 2)
+            if end < 0:
+                return []
+            cleaned.append("\n" * text[index:end].count("\n"))
+            cleaned.append(" ")
+            index = end + 2
+        else:
+            cleaned.append(char)
+            index += 1
+    if quote:
+        return []
+    source = "".join(cleaned)
+
+    def _scan_depths(chunk: str) -> bool:
+        stack: list[str] = []
+        pairs = {")": "(", "]": "[", "}": "{"}
+        at = 0
+        inner_quote = ""
+        while at < len(chunk):
+            char = chunk[at]
+            if inner_quote:
+                if char == "\\":
+                    at += 2
+                    continue
+                if char == inner_quote:
+                    inner_quote = ""
+            elif char in "'\"":
+                inner_quote = char
+            elif char in "([{":
+                stack.append(char)
+            elif char in ")]}":
+                if not stack or stack.pop() != pairs[char]:
+                    return False
+            elif char == "\\" and stack and stack[-1] == "[":
+                at += 2
+                continue
+            at += 1
+        return not stack and not inner_quote
+
+    if not _scan_depths(source):
+        return []
+
+    def _collapse(unit: str) -> str:
+        return " ".join(unit.split())
+
+    def _top_split(chunk: str, sep: str) -> list[str]:
+        parts: list[str] = []
+        depth = 0
+        start = 0
+        at = 0
+        inner_quote = ""
+        while at < len(chunk):
+            char = chunk[at]
+            if inner_quote:
+                if char == "\\":
+                    at += 2
+                    continue
+                if char == inner_quote:
+                    inner_quote = ""
+            elif char in "'\"":
+                inner_quote = char
+            elif char in "([{":
+                depth += 1
+            elif char in ")]}":
+                depth -= 1
+            elif char == sep and depth == 0:
+                parts.append(chunk[start:at])
+                start = at + 1
+            at += 1
+        parts.append(chunk[start:])
+        return parts
+
+    def _block_end(start: int) -> int:
+        # start 指向 {，返回配平 } 之后的位置（字符串感知）。
+        depth = 0
+        at = start
+        inner_quote = ""
+        while at < len(source):
+            char = source[at]
+            if inner_quote:
+                if char == "\\":
+                    at += 2
+                    continue
+                if char == inner_quote:
+                    inner_quote = ""
+            elif char in "'\"":
+                inner_quote = char
+            elif char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    return at + 1
+            at += 1
+        return -1
+
+    units: list[str] = []
+    names: set[str] = set()
+    rules = 0
+    seen_grammar = False
+    pos = 0
+    total = len(source)
+
+    while True:
+        while pos < total and source[pos].isspace():
+            pos += 1
+        if pos >= total:
+            break
+        rest = source[pos:]
+
+        grammar = re.match(
+            r"((?:lexer|parser)\s+grammar|grammar)\s+(" + _G4_IDENT + r")\s*;",
+            rest,
+        )
+        if grammar:
+            if seen_grammar or units:
+                return []
+            if grammar.group(2) in _G4_KEYWORDS:
+                return []
+            seen_grammar = True
+            units.append("文法 " + _collapse(grammar.group(0)))
+            pos += grammar.end()
+            continue
+        if not seen_grammar:
+            return []
+
+        imported = re.match(
+            r"import\s+(" + _G4_IDENT + r"(?:\s*,\s*" + _G4_IDENT + r")*)\s*;",
+            rest,
+        )
+        if imported:
+            units.append("导入 " + _collapse(imported.group(0)))
+            pos += imported.end()
+            continue
+
+        block = re.match(r"(options|tokens|channels)\s*\{", rest)
+        if block:
+            brace = pos + block.end() - 1
+            end = _block_end(brace)
+            if end < 0:
+                return []
+            body = source[brace + 1 : end - 1]
+            if not body.strip():
+                return []
+            label = {"options": "选项", "tokens": "记号", "channels": "通道"}[
+                block.group(1)
+            ]
+            units.append(label + " " + block.group(1) + " {")
+            units.extend(
+                "  " + _collapse(line) for line in body.splitlines() if line.strip()
+            )
+            units.append("结束 }")
+            pos = end
+            continue
+
+        action = re.match(r"@(" + _G4_IDENT + r"(?:::" + _G4_IDENT + r")?)\s*\{", rest)
+        if action:
+            brace = pos + action.end() - 1
+            end = _block_end(brace)
+            if end < 0:
+                return []
+            body = source[brace + 1 : end - 1]
+            if not body.strip():
+                return []
+            units.append("动作 @" + action.group(1) + " {")
+            units.extend(
+                "  " + _collapse(line) for line in body.splitlines() if line.strip()
+            )
+            units.append("结束 }")
+            pos = end
+            continue
+
+        mode = re.match(r"mode\s+(" + _G4_IDENT + r")\s*;", rest)
+        if mode:
+            if mode.group(1) in _G4_KEYWORDS:
+                return []
+            units.append("模式 " + _collapse(mode.group(0)))
+            pos += mode.end()
+            continue
+
+        rule = re.match(r"(fragment\s+)?(" + _G4_IDENT + r")", rest)
+        if not rule:
+            return []
+        fragment = bool(rule.group(1))
+        name = rule.group(2)
+        if name in _G4_KEYWORDS or name in names:
+            return []
+        if fragment and not name[0].isupper():
+            return []
+        names.add(name)
+        # 头部扫到顶层 :（参数/returns/locals/throws/@动作在内），
+        # 本体扫到顶层 ;。
+        at = pos + rule.end()
+        depth = 0
+        inner_quote = ""
+        colon = -1
+        while at < total:
+            char = source[at]
+            if inner_quote:
+                if char == "\\":
+                    at += 2
+                    continue
+                if char == inner_quote:
+                    inner_quote = ""
+            elif char in "'\"":
+                inner_quote = char
+            elif char in "([{":
+                depth += 1
+            elif char in ")]}":
+                depth -= 1
+                if depth < 0:
+                    return []
+            elif char == ":" and depth == 0:
+                colon = at
+                break
+            elif char == ";" and depth == 0:
+                return []
+            at += 1
+        if colon < 0:
+            return []
+        header = _collapse(source[pos:colon])
+        at = colon + 1
+        depth = 0
+        inner_quote = ""
+        semi = -1
+        while at < total:
+            char = source[at]
+            if inner_quote:
+                if char == "\\":
+                    at += 2
+                    continue
+                if char == inner_quote:
+                    inner_quote = ""
+            elif char in "'\"":
+                inner_quote = char
+            elif char in "([{":
+                depth += 1
+            elif char in ")]}":
+                depth -= 1
+                if depth < 0:
+                    return []
+            elif char == ";" and depth == 0:
+                semi = at
+                break
+            at += 1
+        if semi < 0:
+            return []
+        body = source[colon + 1 : semi]
+        if not body.strip():
+            return []
+        if fragment:
+            label = "片段"
+        elif name[0].isupper():
+            label = "词法规则"
+        else:
+            label = "句法规则"
+        units.append(label + " " + header + " :")
+        for alt in _top_split(body, "|"):
+            alt_text = _collapse(alt)
+            if not alt_text:
+                return []
+            units.append("  备选 " + alt_text)
+        units.append("结束 ;")
+        pos = semi + 1
+        rules += 1
+
+    if not seen_grammar or rules == 0:
+        return []
+    rendered = [f"ANTLR 文法 {document.stem}", *units]
+    if len(rendered) > _MAX_G4_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_G4_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_g4(document: Path) -> list[tuple[str, str]]:
+    """展开 ANTLR 文法 → [(text, URL)]。
+
+    与 SysML 同缓存口径
+    （ADR-1079）：文法抽成单个纯
+    文本 .txt 进
+    typetype-import-g4 缓存；坏
+    文件/无单元回 []，调用方按空
+    包承接。只读本地文件，不调
+    ANTLR 工具。行/字数封顶
+    同 SysML。
+    """
+    if not document.name.lower().endswith(G4_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-g4")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "ANTLR", _g4_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -78127,6 +78521,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_sysml(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(G4_SUFFIXES):
+            # ADR-1079：ANTLR 抽成单个
+            # 文本进文本组（占原文件在队列
+            # 中的位置）；不存在的无从展开、
+            # 不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_g4(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
