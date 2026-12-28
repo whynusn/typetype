@@ -2393,6 +2393,12 @@ MSC_SUFFIXES = (".msc",)
 # name.lower().endswith；未知节
 # 头整份拒绝，不调 VDM 工具。
 VDMPP_SUFFIXES = (".vdmpp",)
+# LOTOS 后缀（ADR-1073）：.lotos
+# 是 ISO 8807 形式描述规约（与
+# SDL/MSC 同族）。判定一律
+# name.lower().endswith；单元形
+# 不符整份拒绝，不调 LOTOS 工具。
+LOTOS_SUFFIXES = (".lotos",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3793,6 +3799,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1072：夹内 VDM++ 同顶
                 # 层口径展开，正文占原文件位置。
                 for member_kind, member_url in _expand_vdmpp(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(LOTOS_SUFFIXES):
+                # ADR-1073：夹内 LOTOS 同顶
+                # 层口径展开，正文占原文件位置。
+                for member_kind, member_url in _expand_lotos(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -74065,6 +74077,352 @@ def _expand_vdmpp(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "VDM++", _vdmpp_lines(document))
 
 
+# ---- LOTOS 展开（ADR-1073） ----
+_MAX_LOTOS_LINES = 100_000
+_MAX_LOTOS_TEXT_CHARS = 16_000_000
+_LOTOS_IDENT = r"[A-Za-z][A-Za-z0-9_]*"
+_LOTOS_KEYWORDS = {
+    "accept",
+    "actualizedby",
+    "and",
+    "choice",
+    "endlib",
+    "endproc",
+    "endspec",
+    "endtype",
+    "eqns",
+    "exit",
+    "for",
+    "forall",
+    "formal",
+    "formaleqns",
+    "formalopns",
+    "formalsorts",
+    "hide",
+    "in",
+    "is",
+    "let",
+    "library",
+    "noexit",
+    "of",
+    "ofsort",
+    "opns",
+    "par",
+    "process",
+    "renamedby",
+    "sorts",
+    "specification",
+    "stop",
+    "type",
+    "using",
+    "where",
+    "with",
+}
+_LOTOS_END = {
+    "specification": "endspec",
+    "type": "endtype",
+    "process": "endproc",
+    "library": "endlib",
+}
+_LOTOS_LABELS = {
+    "specification": "规约",
+    "type": "类型",
+    "process": "进程",
+}
+_LOTOS_TYPE_SECTIONS = {
+    "sorts",
+    "opns",
+    "eqns",
+    "formalsorts",
+    "formalopns",
+    "formaleqns",
+    "renamedby",
+    "actualizedby",
+    "library",
+}
+_LOTOS_TOKEN = re.compile(
+    r"\b(specification|type|process|library"
+    r"|endspec|endtype|endproc|endlib|where)\b"
+)
+
+
+def _lotos_lines(document: Path) -> list[str]:
+    """一份 LOTOS 规约 → 单元行（坏回空）。
+
+    .lotos 是 LOTOS（ISO 8807，与
+    SDL/MSC 同族的形式描述技术）规
+    约：specification Name [门表]
+    : 功能 := 行为 [where 定义]
+    endspec 为顶层规约，type Name
+    is … endtype 为 ACT ONE 数据
+    类型（sorts/opns/eqns 等节、
+    library … endlib 引入），
+    process Name [门表] (值参) :
+    功能 := 行为 [where 定义]
+    endproc 为进程；功能只认
+    noexit/exit/exit (类表)。(* *)
+    注释可嵌套、去掉后渲染，LOTOS
+    无字符串字面量；括号不同类配
+    平。逐单元带中文类别标签渲
+    染，只渲染不调 LOTOS 工具、不
+    验证。编码走 decode_local_text
+    单点；文件封顶 64MiB，行/字数
+    封顶同 VDM++。顶层只许
+    specification（至多一份）/
+    type/process 单元，where 内只
+    许 type/process；单元名不重、
+    不用关键字，门表非空不重、值参
+    须带类、行为非空且不以分号收
+    尾、类型须 is 开头且含定义
+    节、library 引入只许类名表、
+    end 种类对不上或未闭合、注释
+    未闭合或游离 *)、尾随残文整份
+    拒绝；不读外部文件。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_LOTOS_LINES:
+        return []
+    if len(text) > _MAX_LOTOS_TEXT_CHARS:
+        return []
+
+    cleaned: list[str] = []
+    index = 0
+    depth = 0
+    while index < len(text):
+        if text.startswith("(*", index):
+            depth += 1
+            cleaned.extend("  ")
+            index += 2
+            continue
+        if text.startswith("*)", index):
+            if depth == 0:
+                return []
+            depth -= 1
+            cleaned.extend("  ")
+            index += 2
+            continue
+        char = text[index]
+        cleaned.append(char if depth == 0 or char == "\n" else " ")
+        index += 1
+    if depth != 0:
+        return []
+    source = "".join(cleaned)
+
+    pairs = {")": "(", "]": "[", "}": "{"}
+    stack: list[str] = []
+    for char in source:
+        if char in "([{":
+            stack.append(char)
+        elif char in pairs:
+            if not stack or stack[-1] != pairs[char]:
+                return []
+            stack.pop()
+    if stack:
+        return []
+
+    def _collapse(unit: str) -> str:
+        return " ".join(unit.split())
+
+    def _ident_list(chunk: str, *, unique: bool) -> bool:
+        names = [part.strip() for part in chunk.split(",")]
+        if not names or any(
+            not re.fullmatch(_LOTOS_IDENT, name) or name in _LOTOS_KEYWORDS
+            for name in names
+        ):
+            return False
+        return not unique or len(set(names)) == len(names)
+
+    names_seen: set[str] = set()
+    spec_count = [0]
+
+    def _parse_units(segment: str, allowed: set[str], level: int) -> list[str] | None:
+        if level > 32:
+            return None
+        rendered: list[str] = []
+        rest = segment.strip()
+        while rest:
+            unit = _parse_unit(rest, allowed, level)
+            if unit is None:
+                return None
+            lines, rest = unit
+            rendered.extend(lines)
+            rest = rest.strip()
+        return rendered
+
+    def _parse_unit(
+        segment: str, allowed: set[str], level: int
+    ) -> tuple[list[str], str] | None:
+        functionality = r"(?:noexit|exit(?:\s*\((?P<sorts>[^()]*)\))?)"
+        headers = {
+            "specification": re.compile(
+                r"specification\s+(?P<name>" + _LOTOS_IDENT + r")"
+                r"(?:\s*\[(?P<gates>[^\]]*)\])?"
+                r"\s*:\s*" + functionality + r"\s*:=",
+            ),
+            "process": re.compile(
+                r"process\s+(?P<name>" + _LOTOS_IDENT + r")"
+                r"(?:\s*\[(?P<gates>[^\]]*)\])?"
+                r"(?:\s*\((?P<params>[^()]*)\))?"
+                r"\s*:\s*" + functionality + r"\s*:=",
+            ),
+            "type": re.compile(
+                r"type\s+(?P<name>" + _LOTOS_IDENT + r")\b",
+            ),
+        }
+        kind = ""
+        matched = None
+        for candidate in ("specification", "process", "type"):
+            matched = headers[candidate].match(segment)
+            if matched:
+                kind = candidate
+                break
+        if matched is None or kind not in allowed:
+            return None
+        name = matched.group("name")
+        if name in _LOTOS_KEYWORDS or name in names_seen:
+            return None
+        groups = matched.groupdict()
+        if groups.get("gates") is not None and not _ident_list(
+            groups["gates"], unique=True
+        ):
+            return None
+        if groups.get("sorts") is not None and not _ident_list(
+            groups["sorts"], unique=False
+        ):
+            return None
+        if groups.get("params") is not None:
+            params = groups["params"].strip()
+            param_shape = (
+                _LOTOS_IDENT
+                + r"(?:\s*,\s*"
+                + _LOTOS_IDENT
+                + r")*\s*:\s*"
+                + _LOTOS_IDENT
+                + r"(?:\s*,\s*"
+                + _LOTOS_IDENT
+                + r"(?:\s*,\s*"
+                + _LOTOS_IDENT
+                + r")*\s*:\s*"
+                + _LOTOS_IDENT
+                + r")*"
+            )
+            if not re.fullmatch(param_shape, params):
+                return None
+        names_seen.add(name)
+        if kind == "specification":
+            spec_count[0] += 1
+            if spec_count[0] > 1:
+                return None
+
+        body_start = matched.end()
+        unit_stack = [kind]
+        where_at: int | None = None
+        end_at: int | None = None
+        end_name = ""
+        for token in _LOTOS_TOKEN.finditer(segment, body_start):
+            word = token.group(1)
+            if word in _LOTOS_END:
+                unit_stack.append(word)
+            elif word == "where":
+                if len(unit_stack) == 1 and where_at is None:
+                    where_at = token.start()
+            else:
+                if _LOTOS_END[unit_stack[-1]] != word:
+                    return None
+                unit_stack.pop()
+                if not unit_stack:
+                    end_at = token.start()
+                    end_name = word
+                    break
+        if end_at is None:
+            return None
+        body = segment[body_start:end_at]
+        rest = segment[end_at + len(end_name) :]
+        header = _collapse(segment[:body_start])
+        lines = [f"{_LOTOS_LABELS[kind]} {header}"]
+
+        if kind == "type":
+            if where_at is not None:
+                return None
+            if not re.match(r"\s*is\b", body):
+                return None
+            if _LOTOS_TOKEN.search(
+                re.sub(
+                    r"\blibrary\b.*?\bendlib\b",
+                    " ",
+                    body,
+                    flags=re.DOTALL,
+                )
+            ):
+                return None
+            libraries = re.findall(r"\blibrary\b(.*?)\bendlib\b", body, flags=re.DOTALL)
+            if len(libraries) != len(re.findall(r"\blibrary\b", body)):
+                return None
+            if any(not _ident_list(chunk, unique=True) for chunk in libraries):
+                return None
+            words = set(re.findall(r"[A-Za-z][A-Za-z0-9_]*", body))
+            if not words & _LOTOS_TYPE_SECTIONS:
+                return None
+            lines.append(f"定义 {_collapse(body)}")
+        else:
+            if where_at is None:
+                behaviour, definitions = body, None
+            else:
+                behaviour = body[: where_at - body_start]
+                definitions = body[where_at - body_start + 5 :]
+            behaviour_text = _collapse(behaviour)
+            if (
+                not behaviour_text
+                or behaviour_text.endswith(";")
+                or behaviour_text.startswith((";", "[]"))
+                or _LOTOS_TOKEN.search(behaviour)
+            ):
+                return None
+            lines.append(f"行为 behaviour {behaviour_text}")
+            if definitions is not None:
+                nested = _parse_units(definitions, {"type", "process"}, level + 1)
+                if not nested:
+                    return None
+                lines.extend(nested)
+        lines.append(f"结束 {_LOTOS_END[kind]} {name}")
+        return lines, rest
+
+    units = _parse_units(source, {"specification", "type", "process"}, 0)
+    if not units:
+        return []
+    rendered = [f"LOTOS 规约 {document.stem}", *units]
+    if len(rendered) > _MAX_LOTOS_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_LOTOS_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_lotos(document: Path) -> list[tuple[str, str]]:
+    """展开 LOTOS 规约 → [(text, URL)]。
+
+    与 VDM++ 同缓存口径（ADR-1073）：
+    规约抽成单个纯文本 .txt 进
+    typetype-import-lotos 缓存；坏
+    文件/无单元回 []，调用方按空包
+    承接。只读本地文件，不调 LOTOS
+    工具。行/字数封顶同 VDM++。
+    """
+    if not document.name.lower().endswith(LOTOS_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-lotos")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "LOTOS", _lotos_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -76111,6 +76469,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_vdmpp(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(LOTOS_SUFFIXES):
+            # ADR-1073：LOTOS 抽成单个文本
+            # 进文本组（占原文件在队列中的位
+            # 置）；不存在的无从展开、不按后缀
+            # 照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_lotos(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
