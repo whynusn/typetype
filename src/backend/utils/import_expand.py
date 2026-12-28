@@ -2363,6 +2363,12 @@ P_SUFFIXES = (".p",)
 # name.lower().endswith；未知声明
 # 头整份拒绝，不调 DiVinE。
 DVE_SUFFIXES = (".dve",)
+# TTCN-3 后缀（ADR-1068）：.ttcn3 是
+# TTCN-3 测试规约模块（module 包裹
+# 顶层定义）。判定一律
+# name.lower().endswith；未知定义
+# 头整份拒绝，不编译不执行。
+TTCN3_SUFFIXES = (".ttcn3",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3733,6 +3739,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1067：夹内 DiVinE 同顶层
                 # 口径展开，正文占原文件位置。
                 for member_kind, member_url in _expand_dve(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(TTCN3_SUFFIXES):
+                # ADR-1068：夹内 TTCN-3 同顶层
+                # 口径展开，正文占原文件位置。
+                for member_kind, member_url in _expand_ttcn3(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -72492,6 +72504,333 @@ def _expand_dve(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "DiVinE", _dve_lines(document))
 
 
+# ---- TTCN-3展开（ADR-1068） ----
+_MAX_TTCN3_LINES = 100_000
+_MAX_TTCN3_TEXT_CHARS = 16_000_000
+_TTCN3_IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
+_TTCN3_LABELS = {
+    "import": "导入",
+    "group": "分组",
+    "type": "类型",
+    "const": "常量",
+    "template": "模板",
+    "function": "函数",
+    "altstep": "备选步",
+    "testcase": "测试用例",
+    "control": "控制",
+    "external": "外部声明",
+    "signature": "签名",
+    "modulepar": "模块参数",
+}
+
+
+def _ttcn3_lines(document: Path) -> list[str]:
+    """一份 TTCN-3 模块 → 定义行
+
+    .ttcn3 是 TTCN-3 测试规约文件：
+    单个 module 包裹 import/group/
+    type/const/template/function/
+    altstep/testcase/control 等顶层
+    定义，// 与 /* */ 注释、双引号
+    字符串与单引号位串/十六进制串字
+    面量。逐定义带中文类别标签渲染，
+    只渲染不编译、不执行测试。编码走
+    decode_local_text 单点；文件封顶
+    64MiB，行/字数封顶同 DiVinE。非
+    module 包裹、未知定义头、定义名
+    重复、无实质定义、括号不同类配
+    平、注释/字符串未闭合、模块后尾
+    随残文整份拒绝；不读外部文件
+    （import 只渲染不跟随）。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_TTCN3_LINES:
+        return []
+    if len(text) > _MAX_TTCN3_TEXT_CHARS:
+        return []
+
+    # 去注释（字符串/字面量内不去，未闭合拒绝）
+    cleaned: list[str] = []
+    index = 0
+    while index < len(text):
+        pair = text[index : index + 2]
+        char = text[index]
+        if pair == "//":
+            end = text.find("\n", index)
+            index = len(text) if end < 0 else end
+            continue
+        if pair == "/*":
+            end = text.find("*/", index + 2)
+            if end < 0:
+                return []
+            cleaned.append(" ")
+            index = end + 2
+            continue
+        if char in "\"'":
+            end = index + 1
+            while end < len(text):
+                if char == '"' and text[end] == "\\":
+                    end += 2
+                    continue
+                if text[end] == char or text[end] == "\n":
+                    break
+                end += 1
+            if end >= len(text) or text[end] != char:
+                return []
+            cleaned.append(text[index : end + 1])
+            index = end + 1
+            continue
+        cleaned.append(char)
+        index += 1
+    body = "".join(cleaned)
+
+    pairs = {")": "(", "]": "[", "}": "{"}
+    stack: list[str] = []
+    quote = ""
+    index = 0
+    while index < len(body):
+        char = body[index]
+        if quote:
+            if quote == '"' and char == "\\":
+                index += 1
+            elif char == quote:
+                quote = ""
+        elif char in "\"'":
+            quote = char
+        elif char in "([{":
+            stack.append(char)
+        elif char in pairs:
+            if not stack or stack[-1] != pairs[char]:
+                return []
+            stack.pop()
+        index += 1
+    if stack or quote:
+        return []
+
+    header = re.match(
+        r"\s*module\s+(" + _TTCN3_IDENT + r")\s*"
+        r"(?:language\s+\"[^\"]*\"\s*)?\{",
+        body,
+    )
+    if not header:
+        return []
+    module_name = header.group(1)
+    # 找 module 的收尾花括号（字符串内不算）
+    depth = 0
+    quote = ""
+    close = -1
+    index = header.end() - 1
+    while index < len(body):
+        char = body[index]
+        if quote:
+            if quote == '"' and char == "\\":
+                index += 1
+            elif char == quote:
+                quote = ""
+        elif char in "\"'":
+            quote = char
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                close = index
+                break
+        index += 1
+    if close < 0:
+        return []
+    inner = body[header.end() : close]
+    rest = body[close + 1 :].strip()
+    if rest and not re.fullmatch(r"with\s*\{.*\}", rest, re.S):
+        return []
+
+    # 按顶层定义切分：深度 0 的 ; 或收尾 }
+    # （} 后跟 with 属性块时并入本单元）
+    units: list[str] = []
+    current: list[str] = []
+    depth = 0
+    quote = ""
+    index = 0
+    while index < len(inner):
+        char = inner[index]
+        current.append(char)
+        if quote:
+            if quote == '"' and char == "\\" and index + 1 < len(inner):
+                current.append(inner[index + 1])
+                index += 1
+            elif char == quote:
+                quote = ""
+            index += 1
+            continue
+        if char in "\"'":
+            quote = char
+        elif char in "([{":
+            depth += 1
+        elif char in pairs:
+            depth -= 1
+            if char == "}" and depth == 0:
+                look = index + 1
+                while look < len(inner) and inner[look] in " \t\r\n":
+                    look += 1
+                word = re.match(r"with\b", inner[look:])
+                if word:
+                    current.append(inner[index + 1 : look + 4])
+                    index = look + 3
+                else:
+                    if look < len(inner) and inner[look] == ";":
+                        current.append(inner[look])
+                        index = look
+                    units.append("".join(current))
+                    current = []
+        elif char == ";" and depth == 0:
+            units.append("".join(current))
+            current = []
+        index += 1
+    if "".join(current).strip():
+        return []
+    units = [" ".join(unit.split()) for unit in units]
+    units = [unit for unit in units if unit]
+    if len(units) < 2:
+        return []
+
+    rendered: list[str] = [
+        f"TTCN-3 模块 {document.stem}",
+        f"模块 module {module_name}",
+    ]
+    kinds: list[str] = []
+    names: set[str] = set()
+    for unit in units:
+        match = re.match(r"([a-z]+)\b\s*(.*)$", unit)
+        if not match or match.group(1) not in _TTCN3_LABELS:
+            return []
+        keyword, rest = match.group(1), match.group(2).strip()
+        if not rest:
+            return []
+        name = ""
+        if keyword == "import":
+            found = re.match(r"from\s+(" + _TTCN3_IDENT + r")\b.*;$", rest)
+            if not found:
+                return []
+        elif keyword == "group":
+            found = re.match(r"(" + _TTCN3_IDENT + r")\s*\{.*\}$", rest)
+            if not found:
+                return []
+            name = found.group(1)
+        elif keyword == "type":
+            tokens = re.findall(_TTCN3_IDENT, rest)
+            if len(tokens) < 2:
+                return []
+            if (
+                tokens[0]
+                in (
+                    "record",
+                    "set",
+                    "union",
+                    "enumerated",
+                    "component",
+                    "port",
+                )
+                and tokens[1] == "of"
+            ):
+                if len(tokens) < 3:
+                    return []
+                name = tokens[-1]
+            else:
+                name = tokens[1]
+            if name in ("record", "set", "union", "of"):
+                return []
+        elif keyword == "const":
+            found = re.match(r"[\w.]+\s+(" + _TTCN3_IDENT + r")\s*:=.+;$", rest)
+            if not found:
+                return []
+            name = found.group(1)
+        elif keyword == "template":
+            if ":=" not in rest:
+                return []
+            tokens = re.findall(_TTCN3_IDENT, rest)
+            if not tokens:
+                return []
+            head = re.match(
+                r"(?:[\w.]+\s+)?(" + _TTCN3_IDENT + r")\s*"
+                r"(?:\(|:=|modifies\b)",
+                rest,
+            )
+            if not head:
+                return []
+            name = head.group(1)
+        elif keyword in ("function", "altstep", "testcase", "signature"):
+            found = re.match(r"(" + _TTCN3_IDENT + r")\s*\(", rest)
+            if not found:
+                return []
+            name = found.group(1)
+        elif keyword == "control":
+            if not re.match(r"(?:\(\s*\))?\s*\{.*\}$", rest):
+                return []
+        elif keyword == "external":
+            found = re.match(
+                r"(?:function\s+(" + _TTCN3_IDENT + r")\s*\("
+                r"|const\s+[\w.]+\s+(" + _TTCN3_IDENT + r")\b)",
+                rest,
+            )
+            if not found:
+                return []
+            name = found.group(1) or found.group(2)
+        elif keyword == "modulepar":
+            if rest.startswith("{"):
+                if not rest.endswith("}"):
+                    return []
+            else:
+                found = re.match(r"[\w.]+\s+(" + _TTCN3_IDENT + r")\b.*;$", rest)
+                if not found:
+                    return []
+                name = found.group(1)
+        if name:
+            if name in names:
+                return []
+            names.add(name)
+        kinds.append(keyword)
+        rendered.append(f"{_TTCN3_LABELS[keyword]} {unit}")
+    if not set(kinds) & {
+        "type",
+        "template",
+        "function",
+        "altstep",
+        "testcase",
+        "control",
+    }:
+        return []
+    if len(rendered) > _MAX_TTCN3_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_TTCN3_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_ttcn3(document: Path) -> list[tuple[str, str]]:
+    """展开 TTCN-3 模块 → [(text, URL)]。
+
+    与 DiVinE 同缓存口径（ADR-1068）：
+    定义抽成单个纯文本 .txt 进
+    typetype-import-ttcn3 缓存；坏文件/
+    无实质定义回 []，调用方按空包承接。
+    只读本地文件，不编译、不执行测试。
+    行/字数封顶同 DiVinE。
+    """
+    if not document.name.lower().endswith(TTCN3_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-ttcn3")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "TTCN-3", _ttcn3_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -74492,6 +74831,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_dve(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(TTCN3_SUFFIXES):
+            # ADR-1068：TTCN-3 抽成单个文本进
+            # 文本组（占原文件在队列中的位置）；不
+            # 存在的无从展开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_ttcn3(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
