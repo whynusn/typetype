@@ -1100,6 +1100,7 @@
 | 1081 | [EBNF .ebnf 导入](./1081-ebnf-import.md) | 2026-12-29 | accepted |
 | 1082 | [BNF .bnf 导入](./1082-bnf-import.md) | 2026-12-29 | accepted |
 | 1083 | [PEG .peg 导入](./1083-peg-import.md) | 2026-12-29 | accepted |
+| 1084 | [ruff format/check 全仓守卫进测试套件](./1084-ruff-format-guard.md) | 2026-12-29 | accepted |
 
 ---
 
