@@ -2435,6 +2435,12 @@ SYSML_SUFFIXES = (".sysml",)
 # endswith；单元形不符整份拒
 # 绝，不调 ANTLR 工具。
 G4_SUFFIXES = (".g4",)
+# ABNF 后缀（ADR-1080）：.abnf
+# 是 RFC 5234 ABNF 文法（与
+# ANTLR 同族）。判定一律
+# name.lower().endswith；单元
+# 形不符整份拒绝，不调外部工具。
+ABNF_SUFFIXES = (".abnf",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3877,6 +3883,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1079：夹内 ANTLR 同
                 # 顶层口径展开，正文占原位置。
                 for member_kind, member_url in _expand_g4(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(ABNF_SUFFIXES):
+                # ADR-1080：夹内 ABNF 同
+                # 顶层口径展开，正文占原位置。
+                for member_kind, member_url in _expand_abnf(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -76415,6 +76427,349 @@ def _expand_g4(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "ANTLR", _g4_lines(document))
 
 
+# ---- ABNF 展开（ADR-1080） ----
+_MAX_ABNF_LINES = 100_000
+_MAX_ABNF_TEXT_CHARS = 16_000_000
+_ABNF_RULENAME = r"[A-Za-z][A-Za-z0-9-]*"
+
+
+def _abnf_lines(document: Path) -> list[str]:
+    """一份 ABNF 文法 → 单元行（坏回空）。
+
+    .abnf 是 RFC 5234 的 ABNF
+    文法定义（与 ANTLR 同族的形
+    式化定义）：规则 name = 元
+    素、增量规则 name =/ 元素，
+    元素含备选 /、连接（空白分
+    隔）、重复（*、n*、*m、
+    n*m、恰 n 次）、分组 ()、
+    可选 []、字符值 "..."（含
+    RFC 7405 的 %s/%i 前缀）、
+    数值 %x/%d/%b（点连接或连
+    字号区间）、散文值 <...>，
+    ; 注释去掉、缩进续行折叠。
+    逐规则带中文类别标签渲染，
+    备选逐行，只渲染不验证引用
+    是否已定义（核心规则可不在
+    文件内）。编码走
+    decode_local_text 单点；文件
+    封顶 64MiB，行/字数封顶同
+    ANTLR。规则名大小写不敏感：
+    普通规则不许重名，增量规则
+    须已有同名规则；至少一条规
+    则，备选/连接/分组/可选不
+    空，重复下限不超上限，数值
+    区间不倒置，未闭合字符串/
+    散文/括号、未知字符、首行
+    缩进、空行后悬空续行整份拒
+    绝；注释外只认 ASCII；不读
+    外部文件。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_ABNF_LINES:
+        return []
+    if len(text) > _MAX_ABNF_TEXT_CHARS:
+        return []
+
+    logical: list[str] = []
+    continuation_open = False
+    for physical in text.splitlines():
+        cleaned: list[str] = []
+        quote = False
+        prose = False
+        comment = False
+        for char in physical:
+            if quote:
+                cleaned.append(char)
+                if char == '"':
+                    quote = False
+            elif prose:
+                cleaned.append(char)
+                if char == ">":
+                    prose = False
+            elif char == '"':
+                quote = True
+                cleaned.append(char)
+            elif char == "<":
+                prose = True
+                cleaned.append(char)
+            elif char == ";":
+                comment = True
+                break
+            else:
+                cleaned.append(char)
+        if quote or prose:
+            return []
+        line = "".join(cleaned)
+        if not line.strip():
+            if not comment:
+                continuation_open = False
+            continue
+        if line[0] in " \t":
+            if not continuation_open:
+                return []
+            logical[-1] += " " + line.strip()
+        else:
+            logical.append(line.strip())
+            continuation_open = True
+    if not logical:
+        return []
+
+    def _collapse(unit: str) -> str:
+        return " ".join(unit.split())
+
+    def _valid_body(body: str) -> bool:
+        pos = 0
+        total = len(body)
+
+        def peek() -> str:
+            return body[pos] if pos < total else ""
+
+        def skip_space() -> bool:
+            nonlocal pos
+            start = pos
+            while pos < total and body[pos] in " \t":
+                pos += 1
+            return pos > start
+
+        def char_val() -> bool:
+            nonlocal pos
+            # pos 指向开引号；内容只认
+            # 可打印 ASCII（除引号本身）。
+            end = body.find('"', pos + 1)
+            if end < 0:
+                return False
+            content = body[pos + 1 : end]
+            if any(not (0x20 <= ord(c) <= 0x7E) for c in content):
+                return False
+            pos = end + 1
+            return True
+
+        def num_val() -> bool:
+            nonlocal pos
+            # pos 指向 %，下一字是基数标记。
+            if pos + 1 >= total:
+                return False
+            marker = body[pos + 1].lower()
+            if marker in "si":
+                pos += 2
+                if peek() != '"':
+                    return False
+                start = pos
+                if not char_val():
+                    return False
+                return pos > start + 2
+            bases = {
+                "x": (16, "0123456789abcdefABCDEF"),
+                "d": (10, "0123456789"),
+                "b": (2, "01"),
+            }
+            if marker not in bases:
+                return False
+            base, digits = bases[marker]
+            pos += 2
+
+            def number() -> int | None:
+                nonlocal pos
+                start = pos
+                while pos < total and body[pos] in digits:
+                    pos += 1
+                if pos == start:
+                    return None
+                return int(body[start:pos], base)
+
+            first = number()
+            if first is None:
+                return False
+            if peek() == ".":
+                while peek() == ".":
+                    pos += 1
+                    if number() is None:
+                        return False
+            elif peek() == "-":
+                pos += 1
+                last = number()
+                if last is None or last < first:
+                    return False
+            return True
+
+        def element() -> bool:
+            nonlocal pos
+            char = peek()
+            if char in "([":
+                closing = ")" if char == "(" else "]"
+                pos += 1
+                if not alternation(closing):
+                    return False
+                skip_space()
+                if peek() != closing:
+                    return False
+                pos += 1
+                return True
+            if char == '"':
+                return char_val()
+            if char == "%":
+                return num_val()
+            if char == "<":
+                end = body.find(">", pos + 1)
+                if end < 0 or end == pos + 1:
+                    return False
+                content = body[pos + 1 : end]
+                if any(not (0x20 <= ord(c) <= 0x7E) for c in content):
+                    return False
+                pos = end + 1
+                return True
+            match = re.match(_ABNF_RULENAME, body[pos:])
+            if not match:
+                return False
+            pos += match.end()
+            return True
+
+        def repetition() -> bool:
+            nonlocal pos
+            match = re.match(r"(\d*)\*(\d*)", body[pos:])
+            if match:
+                low = int(match.group(1)) if match.group(1) else 0
+                high = int(match.group(2)) if match.group(2) else None
+                if high is not None and low > high:
+                    return False
+                pos += match.end()
+            else:
+                exact = re.match(r"\d+", body[pos:])
+                if exact:
+                    pos += exact.end()
+            return element()
+
+        def concatenation(stop: str) -> bool:
+            count = 0
+            while True:
+                skip_space()
+                char = peek()
+                if not char or char == "/" or char == stop:
+                    break
+                if count and not _spaced[0]:
+                    return False
+                if not repetition():
+                    return False
+                count += 1
+                _spaced[0] = skip_space()
+                char = peek()
+                if char and char != "/" and char != stop and not _spaced[0]:
+                    return False
+            return count > 0
+
+        _spaced = [True]
+
+        def alternation(stop: str) -> bool:
+            if not concatenation(stop):
+                return False
+            while True:
+                skip_space()
+                if peek() != "/":
+                    return True
+                pos_inc()
+                if not concatenation(stop):
+                    return False
+
+        def pos_inc() -> None:
+            nonlocal pos
+            pos += 1
+
+        if not alternation(""):
+            return False
+        skip_space()
+        return pos == total
+
+    def _top_split(body: str) -> list[str]:
+        parts: list[str] = []
+        depth = 0
+        start = 0
+        quote = False
+        prose = False
+        for at, char in enumerate(body):
+            if quote:
+                if char == '"':
+                    quote = False
+            elif prose:
+                if char == ">":
+                    prose = False
+            elif char == '"':
+                quote = True
+            elif char == "<":
+                prose = True
+            elif char in "([":
+                depth += 1
+            elif char in ")]":
+                depth -= 1
+            elif char == "/" and depth == 0:
+                parts.append(body[start:at])
+                start = at + 1
+        parts.append(body[start:])
+        return parts
+
+    units: list[str] = []
+    defined: set[str] = set()
+    for line in logical:
+        match = re.match(r"(" + _ABNF_RULENAME + r")[ \t]*(=/|=)[ \t]*(.+)$", line)
+        if not match:
+            return []
+        name, defined_as, body = match.group(1), match.group(2), match.group(3)
+        key = name.casefold()
+        if defined_as == "=":
+            if key in defined:
+                return []
+            defined.add(key)
+            label = "规则"
+        else:
+            if key not in defined:
+                return []
+            label = "增量规则"
+        if not _valid_body(body.strip()):
+            return []
+        units.append(label + " " + name + " " + defined_as)
+        for alt in _top_split(body):
+            alt_text = _collapse(alt)
+            if not alt_text:
+                return []
+            units.append("  备选 " + alt_text)
+        units.append("结束")
+    if not defined:
+        return []
+    rendered = [f"ABNF 文法 {document.stem}", *units]
+    if len(rendered) > _MAX_ABNF_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_ABNF_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_abnf(document: Path) -> list[tuple[str, str]]:
+    """展开 ABNF 文法 → [(text, URL)]。
+
+    与 ANTLR 同缓存口径
+    （ADR-1080）：文法抽成单个纯
+    文本 .txt 进
+    typetype-import-abnf 缓存；坏
+    文件/无单元回 []，调用方按空
+    包承接。只读本地文件，不调
+    外部工具。行/字数封顶
+    同 ANTLR。
+    """
+    if not document.name.lower().endswith(ABNF_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-abnf")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "ABNF", _abnf_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -78531,6 +78886,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_g4(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(ABNF_SUFFIXES):
+            # ADR-1080：ABNF 抽成单个
+            # 文本进文本组（占原文件在队列
+            # 中的位置）；不存在的无从展开、
+            # 不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_abnf(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

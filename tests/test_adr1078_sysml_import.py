@@ -287,7 +287,7 @@ def test_text_dialog_sysml_expands_and_filter_lists_it(tmp_path):
         "*.mlw *.maude *.k *.mch *.vdmsl *.lus *.xta *.pnml *.bum *.buc "
         "*.spthy *.pv *.ec *.spdl *.hlpsl *.vp *.anb *.cv *.p *.dve *.ttcn3 "
         "*.strl *.sdl *.msc *.vdmpp *.lotos *.cafe *.casl *.rsl *.aadl "
-        "*.sysml *.g4 *.txt.gz" in (_FakeFileDialog.filters[0])
+        "*.sysml *.g4 *.abnf *.txt.gz" in (_FakeFileDialog.filters[0])
     )
     assert [Path(file_url_to_path(u) or u).name for u in previews] == ["Sensors.txt"]
     assert Bridge._dialog_import_paths([str(path)], "font") == []
