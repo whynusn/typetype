@@ -2417,6 +2417,12 @@ CASL_SUFFIXES = (".casl",)
 # endswith；单元形不符整份拒
 # 绝，不调 RAISE 工具。
 RSL_SUFFIXES = (".rsl",)
+# AADL 后缀（ADR-1077）：.aadl
+# 是架构描述（与 RAISE 同族）。
+# 判定一律 name.lower()。
+# endswith；单元形不符整份拒
+# 绝，不调 AADL 工具。
+AADL_SUFFIXES = (".aadl",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3841,6 +3847,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1076：夹内 RAISE 同
                 # 顶层口径展开，正文占原位置。
                 for member_kind, member_url in _expand_rsl(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(AADL_SUFFIXES):
+                # ADR-1077：夹内 AADL 同
+                # 顶层口径展开，正文占原位置。
+                for member_kind, member_url in _expand_aadl(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -75130,6 +75142,380 @@ def _expand_rsl(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "RAISE", _rsl_lines(document))
 
 
+# ---- AADL 展开（ADR-1077） ----
+_MAX_AADL_LINES = 100_000
+_MAX_AADL_TEXT_CHARS = 16_000_000
+_AADL_IDENT = r"[A-Za-z][A-Za-z0-9_]*"
+_AADL_QUAL = _AADL_IDENT + r"(?:::" + _AADL_IDENT + r")*"
+_AADL_KEYWORDS = {
+    "abstract",
+    "annex",
+    "calls",
+    "connections",
+    "applies",
+    "bus",
+    "data",
+    "device",
+    "end",
+    "extends",
+    "feature",
+    "features",
+    "flows",
+    "for",
+    "group",
+    "if",
+    "implementation",
+    "is",
+    "loop",
+    "memory",
+    "modes",
+    "package",
+    "private",
+    "process",
+    "processor",
+    "properties",
+    "prototypes",
+    "property",
+    "public",
+    "renames",
+    "set",
+    "subcomponents",
+    "subprogram",
+    "system",
+    "thread",
+    "to",
+    "virtual",
+    "while",
+    "with",
+}
+_AADL_CATEGORIES = {
+    "abstract": "抽象",
+    "bus": "总线",
+    "data": "数据",
+    "device": "设备",
+    "feature group": "特性组",
+    "memory": "内存",
+    "process": "进程",
+    "processor": "处理器",
+    "subprogram": "子程序",
+    "subprogram group": "子程序组",
+    "system": "系统",
+    "thread": "线程",
+    "thread group": "线程组",
+    "virtual bus": "虚拟总线",
+    "virtual processor": "虚拟处理器",
+}
+_AADL_SECTIONS = {
+    "annex",
+    "calls",
+    "connections",
+    "features",
+    "flows",
+    "modes",
+    "properties",
+    "prototypes",
+    "subcomponents",
+}
+_AADL_PACKAGE = re.compile(
+    r"package\s+(?P<name>" + _AADL_QUAL + r")(?=\s|$)", re.IGNORECASE
+)
+_AADL_PROPERTY_SET = re.compile(
+    r"property\s+set\s+(?P<name>" + _AADL_IDENT + r")\s+is\b", re.IGNORECASE
+)
+_AADL_COMPONENT = re.compile(
+    r"(?P<cat>virtual\s+(?:bus|processor)|subprogram\s+group|"
+    r"thread\s+group|feature\s+group|abstract|bus|data|device|"
+    r"memory|process|processor|subprogram|system|thread)\s+"
+    r"(?P<impl>implementation\s+)?"
+    r"(?P<name>" + _AADL_IDENT + r")"
+    r"(?:\.(?P<sub>" + _AADL_IDENT + r"))?"
+    r"(?:\s+extends\s+(?P<ext>" + _AADL_QUAL + r"(?:\." + _AADL_IDENT + r")?))?"
+    r"(?=\s|$)",
+    re.IGNORECASE,
+)
+_AADL_WITH = re.compile(
+    r"with\s+" + _AADL_QUAL + r"(?:\s*,\s*" + _AADL_QUAL + r")*\s*;",
+    re.IGNORECASE,
+)
+_AADL_RENAMES = re.compile(
+    r"renames\s+(?:package\s+)?" + _AADL_QUAL + r"\s*;", re.IGNORECASE
+)
+_AADL_ANNEX = re.compile(
+    r"annex\s+" + _AADL_IDENT + r"\s+\{\*\*.*?\*\*\}\s*;",
+    re.IGNORECASE | re.DOTALL,
+)
+_AADL_END_ANY = re.compile(
+    r"\bend\s+(?P<name>" + _AADL_IDENT + r")"
+    r"(?:\.(?P<sub>" + _AADL_IDENT + r"))?\s*;",
+    re.IGNORECASE,
+)
+
+
+def _aadl_lines(document: Path) -> list[str]:
+    """一份 AADL 架构 → 单元行（坏回空）。
+
+    .aadl 是 SAE AADL 架构描述
+    （与 RAISE 同族的形式规约）：
+    package Name public/private
+    节内 with/renames/附注库与组
+    件声明（system/process/
+    thread/data/device/bus/
+    memory/processor/abstract/
+    feature group 等类别，可带
+    implementation 与 extends），
+    或 property set Name is …
+    applies to … end Name;，-- 行
+    注释去掉、双引号字符串保留后
+    渲染；括号不同类配平。逐单
+    元带中文类别标签渲染，只渲染
+    不调 AADL 工具、不验证。编码
+    走 decode_local_text 单点；文
+    件封顶 64MiB，行/字数封顶同
+    RAISE。顶层只许包/属性集且
+    至少一份，包须有公开/私有节
+    （序固定、不重）且至少一组件，
+    单元名不重、不用关键字，组件
+    体非空时须以节关键字开头，
+    end 名须与声明名一致，属性集
+    体须含 applies to；未知顶层/
+    节内声明、end 缺失或错名、未
+    闭合字符串、尾随残文整份拒
+    绝；不读外部文件。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_AADL_LINES:
+        return []
+    if len(text) > _MAX_AADL_TEXT_CHARS:
+        return []
+
+    cleaned: list[str] = []
+    index = 0
+    in_string = False
+    while index < len(text):
+        char = text[index]
+        if in_string:
+            cleaned.append(char)
+            if char == '"':
+                if text.startswith('""', index):
+                    cleaned.append('"')
+                    index += 2
+                    continue
+                in_string = False
+            index += 1
+            continue
+        if char == '"':
+            in_string = True
+            cleaned.append(char)
+            index += 1
+            continue
+        if text.startswith("--", index):
+            while index < len(text) and text[index] != "\n":
+                cleaned.append(" ")
+                index += 1
+            continue
+        cleaned.append(char)
+        index += 1
+    if in_string:
+        return []
+    source = "".join(cleaned)
+
+    pairs = {")": "(", "]": "[", "}": "{"}
+    stack: list[str] = []
+    in_string = False
+    index = 0
+    while index < len(source):
+        char = source[index]
+        if in_string:
+            if char == '"':
+                if source.startswith('""', index):
+                    index += 2
+                    continue
+                in_string = False
+            index += 1
+            continue
+        if char == '"':
+            in_string = True
+        elif char in "([{":
+            stack.append(char)
+        elif char in pairs:
+            if not stack or stack[-1] != pairs[char]:
+                return []
+            stack.pop()
+        index += 1
+    if stack or in_string:
+        return []
+
+    def _collapse(unit: str) -> str:
+        return " ".join(unit.split())
+
+    def _end_pattern(name: str, sub: str | None) -> re.Pattern[str]:
+        pattern = r"\bend\s+" + re.escape(name)
+        if sub:
+            pattern += r"\." + re.escape(sub)
+        return re.compile(pattern + r"\s*;", re.IGNORECASE)
+
+    def _body_ok(body: str, name: str, sub: str | None) -> bool:
+        for other in _AADL_END_ANY.finditer(body):
+            other_name = other.group("name")
+            if other_name.lower() in _AADL_KEYWORDS:
+                continue
+            if other_name.lower() != name.lower() or (
+                (other.group("sub") or "").lower() != (sub or "").lower()
+            ):
+                return False
+        return True
+
+    units: list[str] = []
+    top_names: set[str] = set()
+    rest = source.strip()
+    while rest:
+        property_match = _AADL_PROPERTY_SET.match(rest)
+        if property_match is not None:
+            name = property_match.group("name")
+            if name.lower() in _AADL_KEYWORDS or name.lower() in top_names:
+                return []
+            top_names.add(name.lower())
+            end_match = _end_pattern(name, None).search(rest, property_match.end())
+            if end_match is None:
+                return []
+            body = rest[property_match.end() : end_match.start()]
+            body_text = _collapse(body)
+            if not body_text or "applies to" not in body_text.lower():
+                return []
+            if not _body_ok(body, name, None):
+                return []
+            header = _collapse(rest[: property_match.end()])
+            units.append(f"属性集 {header}")
+            units.append(f"定义 {body_text}")
+            units.append(f"结束 end {name};")
+            rest = rest[end_match.end() :].strip()
+            continue
+        package_match = _AADL_PACKAGE.match(rest)
+        if package_match is None:
+            return []
+        name = package_match.group("name")
+        if (
+            any(part.lower() in _AADL_KEYWORDS for part in name.split("::"))
+            or name.lower() in top_names
+        ):
+            return []
+        top_names.add(name.lower())
+        units.append(f"包 {_collapse(rest[: package_match.end()])}")
+        rest = rest[package_match.end() :].strip()
+        sections_seen: list[str] = []
+        component_names: set[str] = set()
+        component_count = 0
+        while True:
+            section_match = re.match(r"(public|private)\b", rest, re.IGNORECASE)
+            if section_match is not None:
+                section = section_match.group(1).lower()
+                if section in sections_seen:
+                    return []
+                if section == "public" and sections_seen:
+                    return []
+                sections_seen.append(section)
+                label = "公开" if section == "public" else "私有"
+                units.append(f"{label} {section}")
+                rest = rest[section_match.end() :].strip()
+                continue
+            end_match = _end_pattern(name, None).match(rest)
+            if end_match is not None:
+                if not sections_seen or component_count == 0:
+                    return []
+                units.append(f"结束 end {name};")
+                rest = rest[end_match.end() :].strip()
+                break
+            if not sections_seen:
+                return []
+            with_match = _AADL_WITH.match(rest)
+            if with_match is not None:
+                units.append(f"引用 {_collapse(with_match.group(0))}")
+                rest = rest[with_match.end() :].strip()
+                continue
+            renames_match = _AADL_RENAMES.match(rest)
+            if renames_match is not None:
+                units.append(f"重命名 {_collapse(renames_match.group(0))}")
+                rest = rest[renames_match.end() :].strip()
+                continue
+            annex_match = _AADL_ANNEX.match(rest)
+            if annex_match is not None:
+                units.append(f"附注 {_collapse(annex_match.group(0))}")
+                rest = rest[annex_match.end() :].strip()
+                continue
+            component_match = _AADL_COMPONENT.match(rest)
+            if component_match is None:
+                return []
+            category = " ".join(component_match.group("cat").lower().split())
+            comp_name = component_match.group("name")
+            comp_sub = component_match.group("sub")
+            if comp_name.lower() in _AADL_KEYWORDS:
+                return []
+            if comp_sub and comp_sub.lower() in _AADL_KEYWORDS:
+                return []
+            full_name = comp_name + (f".{comp_sub}" if comp_sub else "")
+            if full_name.lower() in component_names:
+                return []
+            component_names.add(full_name.lower())
+            comp_end = _end_pattern(comp_name, comp_sub).search(
+                rest, component_match.end()
+            )
+            if comp_end is None:
+                return []
+            body = rest[component_match.end() : comp_end.start()]
+            body_text = _collapse(body)
+            if body_text:
+                first = re.match(r"[A-Za-z]+", body_text)
+                if first is None or first.group(0).lower() not in _AADL_SECTIONS:
+                    return []
+            if not _body_ok(body, comp_name, comp_sub):
+                return []
+            label = _AADL_CATEGORIES[category]
+            if component_match.group("impl"):
+                label += "实现"
+            header = _collapse(rest[: component_match.end()])
+            units.append(f"{label} {header}")
+            if body_text:
+                units.append(f"定义 {body_text}")
+            units.append(f"结束 end {full_name};")
+            component_count += 1
+            rest = rest[comp_end.end() :].strip()
+    if not units:
+        return []
+    rendered = [f"AADL 架构 {document.stem}", *units]
+    if len(rendered) > _MAX_AADL_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_AADL_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_aadl(document: Path) -> list[tuple[str, str]]:
+    """展开 AADL 架构 → [(text, URL)]。
+
+    与 RAISE 同缓存口径
+    （ADR-1077）：架构抽成单个纯
+    文本 .txt 进
+    typetype-import-aadl 缓存；坏
+    文件/无单元回 []，调用方按空
+    包承接。只读本地文件，不调
+    AADL 工具。行/字数封顶
+    同 RAISE。
+    """
+    if not document.name.lower().endswith(AADL_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-aadl")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "AADL", _aadl_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -77216,6 +77602,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_rsl(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(AADL_SUFFIXES):
+            # ADR-1077：AADL 抽成单个
+            # 文本进文本组（占原文件在队列
+            # 中的位置）；不存在的无从展开、
+            # 不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_aadl(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
