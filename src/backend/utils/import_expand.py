@@ -2459,6 +2459,12 @@ BNF_SUFFIXES = (".bnf",)
 # name.lower().endswith；单元
 # 形不符整份拒绝，不调外部工具。
 PEG_SUFFIXES = (".peg",)
+# Lark 后缀（ADR-1085）：.lark
+# 是 Lark 解析器文法（与 PEG
+# 同族）。判定一律
+# name.lower().endswith；单元
+# 形不符整份拒绝，不调外部工具。
+LARK_SUFFIXES = (".lark",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3925,6 +3931,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1083：夹内 PEG 同
                 # 顶层口径展开，正文占原位置。
                 for member_kind, member_url in _expand_peg(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(LARK_SUFFIXES):
+                # ADR-1085：夹内 Lark 同
+                # 顶层口径展开，正文占原位置。
+                for member_kind, member_url in _expand_lark(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -77511,6 +77523,574 @@ def _expand_peg(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "PEG", _peg_lines(document))
 
 
+# ---- Lark 展开（ADR-1085） ----
+_MAX_LARK_LINES = 100_000
+_MAX_LARK_TEXT_CHARS = 16_000_000
+_LARK_RULE_NAME = r"_?[a-z][a-z0-9_]*"
+_LARK_TERMINAL_NAME = r"_?[A-Z][A-Z0-9_]*"
+_LARK_ANY_NAME = r"[A-Za-z_][A-Za-z0-9_]*"
+_LARK_ESCAPES = {
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "\\": "\\",
+    "'": "'",
+    '"': '"',
+    "[": "[",
+    "]": "]",
+    "^": "^",
+    "-": "-",
+    ".": ".",
+    "/": "/",
+}
+_LARK_DIRECTIVES = ("import", "ignore", "declare", "override", "extend")
+
+
+def _lark_lines(document: Path) -> list[str]:
+    """一份 Lark 文法 → 单元行（坏回空）。
+
+    .lark 是 Lark 解析器文法（与
+    PEG/BNF 同族的形式化定义）：
+    规则 name: 备选、终端 NAME:
+    定义，备选以 | 分隔、符号并
+    置连接；规则名前缀 ?（内
+    联）/!（保留），定义与原子可
+    带优先级 .n，备选可带别名
+    -> alias；原子含规则/终端
+    名、字符串 "..."、正则
+    /.../、字符类 [...]、分组
+    (...) 与可选 [...]，量词
+    ?/*/+ 与 ~n..m；指令
+    %import/%ignore/%declare/
+    %override/%extend；# 与 //
+    行注释。定义无收尾符，下一
+    条定义头或指令即新单元。逐
+    单元带中文类别标签渲染，备
+    选逐行，空备选标「（空）」，
+    只渲染不验证引用是否已定
+    义。编码走 decode_local_text
+    单点；文件封顶 64MiB，行/字
+    数封顶同 PEG。规则名小写、
+    终端名大写（下划线前缀可
+    选），同名不许重复定义；至
+    少一条规则或终端定义；字符
+    串/正则/字符类不空、类内区
+    间不倒置、量词区间不倒置；
+    未闭合字符串/正则/字符类/
+    分组/可选、双重量词、坏转
+    义、坏指令、注释与字符串/
+    正则/字符类外非 ASCII 整份
+    拒绝；不读外部文件（%import
+    只渲染路径，不跟随）。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_LARK_LINES:
+        return []
+    if len(text) > _MAX_LARK_TEXT_CHARS:
+        return []
+
+    # 去 # 与 // 行注释：字符串与
+    # 正则原样保留（正则内字符类
+    # 里的 / 不算收尾），注释折成
+    # 一个空格（保留行尾换行）。
+    cleaned: list[str] = []
+    pos = 0
+    total = len(text)
+    while pos < total:
+        char = text[pos]
+        if char == '"':
+            end = pos + 1
+            while end < total and text[end] != '"' and text[end] != "\n":
+                end += 2 if text[end] == "\\" else 1
+            if end >= total or text[end] != '"':
+                return []
+            cleaned.append(text[pos : end + 1])
+            pos = end + 1
+        elif char == "/" and pos + 1 < total and text[pos + 1] == "/":
+            end = text.find("\n", pos)
+            cleaned.append(" ")
+            pos = total if end < 0 else end
+        elif char == "/":
+            end = pos + 1
+            in_class = False
+            while end < total and text[end] != "\n":
+                mark = text[end]
+                if mark == "\\":
+                    end += 2
+                    continue
+                if mark == "[":
+                    in_class = True
+                elif mark == "]":
+                    in_class = False
+                elif mark == "/" and not in_class:
+                    break
+                end += 1
+            if end >= total or text[end] != "/":
+                return []
+            cleaned.append(text[pos : end + 1])
+            pos = end + 1
+        elif char == "#":
+            end = text.find("\n", pos)
+            cleaned.append(" ")
+            pos = total if end < 0 else end
+        else:
+            cleaned.append(char)
+            pos += 1
+    body = "".join(cleaned)
+    size = len(body)
+    cursor = [0]
+
+    def skip_space() -> None:
+        while cursor[0] < size and body[cursor[0]] in " \t\r\n":
+            cursor[0] += 1
+
+    def decode_escape(at: int) -> tuple[str, int]:
+        # body[at] 是反斜杠；坏转义抛
+        # ValueError，整份拒绝。
+        if at + 1 >= size:
+            raise ValueError("escape")
+        mark = body[at + 1]
+        if mark in _LARK_ESCAPES:
+            return _LARK_ESCAPES[mark], at + 2
+        if mark == "x":
+            digits = body[at + 2 : at + 4]
+            if len(digits) != 2 or any(
+                c not in "0123456789abcdefABCDEF" for c in digits
+            ):
+                raise ValueError("escape")
+            return chr(int(digits, 16)), at + 4
+        if mark == "u":
+            digits = body[at + 2 : at + 6]
+            if len(digits) != 4 or any(
+                c not in "0123456789abcdefABCDEF" for c in digits
+            ):
+                raise ValueError("escape")
+            return chr(int(digits, 16)), at + 6
+        raise ValueError("escape")
+
+    def name_kind(name: str) -> str | None:
+        if re.fullmatch(_LARK_RULE_NAME, name):
+            return "规则"
+        if re.fullmatch(_LARK_TERMINAL_NAME, name):
+            return "终端"
+        return None
+
+    def definition_head(at: int) -> tuple[str, str, str, int] | None:
+        # (前缀, 名, 优先级后缀, 冒号后位置)
+        rest = at
+        prefix = ""
+        if rest < size and body[rest] in "?!":
+            prefix = body[rest]
+            rest += 1
+            while rest < size and body[rest] in " \t":
+                rest += 1
+        match = re.match(_LARK_ANY_NAME, body[rest:])
+        if not match:
+            return None
+        name = match.group(0)
+        if name_kind(name) is None:
+            return None
+        rest += match.end()
+        priority = ""
+        probe = rest
+        while probe < size and body[probe] in " \t":
+            probe += 1
+        if probe < size and body[probe] == ".":
+            digits = re.match(r"-?[0-9]+", body[probe + 1 :])
+            if not digits:
+                return None
+            priority = "." + digits.group(0)
+            rest = probe + 1 + digits.end()
+        while rest < size and body[rest] in " \t\r\n":
+            rest += 1
+        if rest >= size or body[rest] != ":":
+            return None
+        return prefix, name, priority, rest + 1
+
+    def at_unit_start() -> bool:
+        skip_space()
+        if cursor[0] >= size:
+            return True
+        if body[cursor[0]] == "%":
+            return True
+        return definition_head(cursor[0]) is not None
+
+    def parse_string() -> str:
+        start = cursor[0]
+        cursor[0] += 1
+        chars = 0
+        while cursor[0] < size and body[cursor[0]] != '"':
+            if body[cursor[0]] == "\n":
+                raise ValueError("string")
+            if body[cursor[0]] == "\\":
+                _decoded, cursor[0] = decode_escape(cursor[0])
+            else:
+                cursor[0] += 1
+            chars += 1
+        if cursor[0] >= size or chars == 0:
+            raise ValueError("string")
+        cursor[0] += 1
+        if cursor[0] < size and body[cursor[0]] == "i":
+            cursor[0] += 1
+        return body[start : cursor[0]]
+
+    def parse_regex() -> str:
+        start = cursor[0]
+        cursor[0] += 1
+        chars = 0
+        in_class = False
+        while cursor[0] < size and body[cursor[0]] != "\n":
+            mark = body[cursor[0]]
+            if mark == "\\":
+                if cursor[0] + 1 >= size or body[cursor[0] + 1] == "\n":
+                    raise ValueError("regex")
+                if ord(body[cursor[0] + 1]) > 127:
+                    raise ValueError("regex")
+                cursor[0] += 2
+                chars += 1
+                continue
+            if mark == "[":
+                in_class = True
+            elif mark == "]":
+                in_class = False
+            elif mark == "/" and not in_class:
+                break
+            cursor[0] += 1
+            chars += 1
+        if cursor[0] >= size or body[cursor[0]] != "/" or chars == 0:
+            raise ValueError("regex")
+        cursor[0] += 1
+        flags_start = cursor[0]
+        while cursor[0] < size and body[cursor[0]] in "imsux":
+            cursor[0] += 1
+        flags = body[flags_start : cursor[0]]
+        if len(set(flags)) != len(flags):
+            raise ValueError("regex")
+        if cursor[0] < size and (body[cursor[0]].isalpha() or body[cursor[0]] == "_"):
+            raise ValueError("regex")
+        return body[start : cursor[0]]
+
+    def parse_class() -> str:
+        start = cursor[0]
+        cursor[0] += 1
+        if cursor[0] < size and body[cursor[0]] == "^":
+            cursor[0] += 1
+        items = 0
+
+        def class_char() -> str:
+            if cursor[0] >= size or body[cursor[0]] in "\n]":
+                raise ValueError("class")
+            if body[cursor[0]] == "\\":
+                decoded, cursor[0] = decode_escape(cursor[0])
+                return decoded
+            char = body[cursor[0]]
+            cursor[0] += 1
+            return char
+
+        while cursor[0] < size and body[cursor[0]] != "]":
+            low = class_char()
+            items += 1
+            if (
+                cursor[0] + 1 < size
+                and body[cursor[0]] == "-"
+                and body[cursor[0] + 1] != "]"
+            ):
+                cursor[0] += 1
+                high = class_char()
+                if low > high:
+                    raise ValueError("class")
+        if cursor[0] >= size or items == 0:
+            raise ValueError("class")
+        cursor[0] += 1
+        return body[start : cursor[0]]
+
+    def parse_atom(depth: int) -> str:
+        skip_space()
+        if cursor[0] >= size:
+            raise ValueError("atom")
+        char = body[cursor[0]]
+        if char == "(":
+            if depth >= 100:
+                raise ValueError("depth")
+            cursor[0] += 1
+            alternatives = parse_alternatives(depth + 1, top=False)
+            skip_space()
+            if cursor[0] >= size or body[cursor[0]] != ")":
+                raise ValueError("group")
+            cursor[0] += 1
+            if not any(alternatives):
+                raise ValueError("group")
+            inner = " | ".join(alt if alt else "（空）" for alt in alternatives)
+            return "( " + inner + " )"
+        if char == "[":
+            if depth >= 100:
+                raise ValueError("depth")
+            saved = cursor[0]
+            try:
+                cursor[0] += 1
+                alternatives = parse_alternatives(depth + 1, top=False)
+                skip_space()
+                if cursor[0] >= size or body[cursor[0]] != "]":
+                    raise ValueError("optional")
+                cursor[0] += 1
+                if not any(alternatives):
+                    raise ValueError("optional")
+                inner = " | ".join(alt if alt else "（空）" for alt in alternatives)
+                return "[ " + inner + " ]"
+            except ValueError:
+                # [0-9] 一类不是可选展开，
+                # 退回按字符类对账；类内不
+                # 许空格/引号/量词等展开符，
+                # 防坏可选被字符类吞掉。
+                cursor[0] = saved
+                probe = saved + 1
+                while probe < size and body[probe] != "]":
+                    if body[probe] == chr(92):
+                        probe += 1
+                    elif body[probe] in " \t\r\n\"'()|*+?~<>":
+                        raise ValueError("optional")
+                    probe += 1
+                return parse_class()
+        if char == '"':
+            return parse_string()
+        if char == "/":
+            return parse_regex()
+        match = re.match(_LARK_ANY_NAME, body[cursor[0] :])
+        if match and name_kind(match.group(0)) is not None:
+            cursor[0] += match.end()
+            return match.group(0)
+        raise ValueError("atom")
+
+    def parse_item(depth: int) -> str:
+        rendered = parse_atom(depth)
+        # 优先级/量词须贴原子：隔空
+        # 的 ? 是下一条规则的内联前
+        # 缀，不能吞成量词。
+        if cursor[0] < size and body[cursor[0]] == ".":
+            digits = re.match(r"-?[0-9]+", body[cursor[0] + 1 :])
+            if not digits:
+                raise ValueError("priority")
+            rendered += "." + digits.group(0)
+            cursor[0] += 1 + digits.end()
+        if cursor[0] < size and body[cursor[0]] in "?*+":
+            rendered += body[cursor[0]]
+            cursor[0] += 1
+        elif cursor[0] < size and body[cursor[0]] == "~":
+            cursor[0] += 1
+            low_match = re.match(r"[0-9]+", body[cursor[0] :])
+            low = low_match.group(0) if low_match else ""
+            cursor[0] += len(low)
+            if body.startswith("..", cursor[0]):
+                cursor[0] += 2
+                high_match = re.match(r"[0-9]+", body[cursor[0] :])
+                high = high_match.group(0) if high_match else ""
+                cursor[0] += len(high)
+                if not low and not high:
+                    raise ValueError("quantifier")
+                if low and high and int(low) > int(high):
+                    raise ValueError("quantifier")
+                rendered += "~" + low + ".." + high
+            else:
+                if not low:
+                    raise ValueError("quantifier")
+                rendered += "~" + low
+        return rendered
+
+    def parse_sequence(depth: int, top: bool) -> str:
+        items: list[str] = []
+        while True:
+            skip_space()
+            if cursor[0] >= size or body[cursor[0]] in "|)]":
+                break
+            if body.startswith("->", cursor[0]):
+                break
+            if top and at_unit_start():
+                break
+            items.append(parse_item(depth))
+        return " ".join(items)
+
+    def parse_alternatives(depth: int, top: bool) -> list[str]:
+        alternatives: list[str] = []
+        while True:
+            sequence = parse_sequence(depth, top)
+            skip_space()
+            if body.startswith("->", cursor[0]):
+                cursor[0] += 2
+                skip_space()
+                match = re.match(_LARK_RULE_NAME, body[cursor[0] :])
+                if not match:
+                    raise ValueError("alias")
+                sequence = (
+                    (sequence if sequence else "（空）") + " -> " + match.group(0)
+                )
+                cursor[0] += match.end()
+            alternatives.append(sequence)
+            skip_space()
+            if cursor[0] >= size or body[cursor[0]] != "|":
+                return alternatives
+            cursor[0] += 1
+
+    def parse_alias_suffix() -> str:
+        skip_space()
+        if not body.startswith("->", cursor[0]):
+            return ""
+        cursor[0] += 2
+        skip_space()
+        match = re.match(_LARK_ANY_NAME, body[cursor[0] :])
+        if not match or name_kind(match.group(0)) is None:
+            raise ValueError("alias")
+        cursor[0] += match.end()
+        return " -> " + match.group(0)
+
+    def parse_import() -> str:
+        skip_space()
+        start = cursor[0]
+        while cursor[0] < size and body[cursor[0]] == ".":
+            cursor[0] += 1
+        leading = cursor[0] - start
+        if leading > 3:
+            raise ValueError("import")
+        segments: list[str] = []
+        while True:
+            match = re.match(_LARK_ANY_NAME, body[cursor[0] :])
+            if not match:
+                raise ValueError("import")
+            segments.append(match.group(0))
+            cursor[0] += match.end()
+            if cursor[0] < size and body[cursor[0]] == ".":
+                # 点后须是名字段；. 后跟
+                # 空格/括号即路径结束。
+                nxt = cursor[0] + 1
+                if nxt < size and (body[nxt].isalpha() or body[nxt] == "_"):
+                    cursor[0] += 1
+                    continue
+            break
+        rendered = "." * leading + ".".join(segments)
+        skip_space()
+        if cursor[0] < size and body[cursor[0]] == "(":
+            cursor[0] += 1
+            names: list[str] = []
+            while True:
+                skip_space()
+                match = re.match(_LARK_ANY_NAME, body[cursor[0] :])
+                if not match or name_kind(match.group(0)) is None:
+                    raise ValueError("import")
+                cursor[0] += match.end()
+                names.append(match.group(0) + parse_alias_suffix())
+                skip_space()
+                if cursor[0] < size and body[cursor[0]] == ",":
+                    cursor[0] += 1
+                    continue
+                break
+            skip_space()
+            if cursor[0] >= size or body[cursor[0]] != ")":
+                raise ValueError("import")
+            cursor[0] += 1
+            rendered += " (" + ", ".join(names) + ")"
+        else:
+            rendered += parse_alias_suffix()
+        return rendered
+
+    units: list[str] = []
+    defined: set[str] = set()
+    try:
+        while True:
+            skip_space()
+            if cursor[0] >= size:
+                break
+            directive = ""
+            if body[cursor[0]] == "%":
+                match = re.match(r"%([a-z]+)", body[cursor[0] :])
+                if not match or match.group(1) not in _LARK_DIRECTIVES:
+                    return []
+                directive = match.group(1)
+                cursor[0] += match.end()
+                if directive == "import":
+                    units.append("指令 %import " + parse_import())
+                    units.append("结束")
+                    continue
+                if directive == "ignore":
+                    sequence = parse_sequence(0, top=True)
+                    if not sequence:
+                        return []
+                    units.append("指令 %ignore " + sequence)
+                    units.append("结束")
+                    continue
+                if directive == "declare":
+                    names: list[str] = []
+                    while True:
+                        skip_space()
+                        if cursor[0] >= size or at_unit_start():
+                            break
+                        match = re.match(_LARK_ANY_NAME, body[cursor[0] :])
+                        if not match or name_kind(match.group(0)) is None:
+                            return []
+                        names.append(match.group(0))
+                        cursor[0] += match.end()
+                    if not names:
+                        return []
+                    units.append("指令 %declare " + " ".join(names))
+                    units.append("结束")
+                    continue
+                # %override/%extend 后接
+                # 一条定义，落到下面共用。
+                skip_space()
+            head = definition_head(cursor[0])
+            if head is None:
+                return []
+            prefix, name, priority, cursor[0] = head
+            if not directive:
+                if name in defined:
+                    return []
+                defined.add(name)
+            alternatives = parse_alternatives(0, top=True)
+            label = name_kind(name)
+            shown = prefix + name + priority
+            if directive:
+                shown = "%" + directive + " " + shown
+            units.append(label + " " + shown + " :")
+            for alternative in alternatives:
+                units.append("  备选 " + (alternative if alternative else "（空）"))
+            units.append("结束")
+    except ValueError:
+        return []
+    if not defined:
+        return []
+    rendered = [f"Lark 文法 {document.stem}", *units]
+    if len(rendered) > _MAX_LARK_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_LARK_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_lark(document: Path) -> list[tuple[str, str]]:
+    """展开 Lark 文法 → [(text, URL)]。
+
+    与 PEG 同缓存口径
+    （ADR-1085）：文法抽成单个纯
+    文本 .txt 进
+    typetype-import-lark 缓存；坏
+    文件/无单元回 []，调用方按空
+    包承接。只读本地文件，不调
+    外部工具。行/字数封顶
+    同 PEG。
+    """
+    if not document.name.lower().endswith(LARK_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-lark")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Lark", _lark_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -79667,6 +80247,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_peg(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(LARK_SUFFIXES):
+            # ADR-1085：Lark 抽成单个
+            # 文本进文本组（占原文件在队列
+            # 中的位置）；不存在的无从展开、
+            # 不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_lark(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
