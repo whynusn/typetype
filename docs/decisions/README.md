@@ -1091,6 +1091,7 @@
 | 1072 | [VDM++ .vdmpp 导入](./1072-vdmpp-import.md) | 2026-12-28 | accepted |
 | 1073 | [LOTOS .lotos 导入](./1073-lotos-import.md) | 2026-12-28 | accepted |
 | 1074 | [CafeOBJ .cafe 导入](./1074-cafeobj-import.md) | 2026-12-28 | accepted |
+| 1075 | [CASL .casl 导入](./1075-casl-import.md) | 2026-12-28 | accepted |
 
 ---
 

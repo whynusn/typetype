@@ -2405,6 +2405,12 @@ LOTOS_SUFFIXES = (".lotos",)
 # endswith；单元形不符整份拒
 # 绝，不调 CafeOBJ 工具。
 CAFEOBJ_SUFFIXES = (".cafe",)
+# CASL 后缀（ADR-1075）：.casl
+# 是代数规约（与 CafeOBJ 同族）。
+# 判定一律 name.lower()。
+# endswith；单元形不符整份拒
+# 绝，不调 CASL 工具。
+CASL_SUFFIXES = (".casl",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3817,6 +3823,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1074：夹内 CafeOBJ 同
                 # 顶层口径展开，正文占原位置。
                 for member_kind, member_url in _expand_cafeobj(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(CASL_SUFFIXES):
+                # ADR-1075：夹内 CASL 同
+                # 顶层口径展开，正文占原位置。
+                for member_kind, member_url in _expand_casl(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -74698,6 +74710,231 @@ def _expand_cafeobj(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "CafeOBJ", _cafeobj_lines(document))
 
 
+# ---- CASL 展开（ADR-1075） ----
+_MAX_CASL_LINES = 100_000
+_MAX_CASL_TEXT_CHARS = 16_000_000
+_CASL_IDENT = r"[A-Za-z][A-Za-z0-9_'-]*"
+_CASL_KEYWORDS = {
+    "and",
+    "arch",
+    "axiom",
+    "end",
+    "exists",
+    "fit",
+    "forall",
+    "function",
+    "given",
+    "hide",
+    "local",
+    "op",
+    "ops",
+    "pred",
+    "predicate",
+    "preds",
+    "result",
+    "reveal",
+    "sort",
+    "sorts",
+    "spec",
+    "then",
+    "to",
+    "type",
+    "unit",
+    "units",
+    "var",
+    "vars",
+    "view",
+    "with",
+    "within",
+}
+_CASL_DECLS = {
+    "and",
+    "axiom",
+    "exists",
+    "fit",
+    "forall",
+    "function",
+    "given",
+    "hide",
+    "local",
+    "op",
+    "ops",
+    "pred",
+    "predicate",
+    "preds",
+    "result",
+    "reveal",
+    "sort",
+    "sorts",
+    "then",
+    "type",
+    "unit",
+    "units",
+    "var",
+    "vars",
+    "with",
+    "within",
+}
+_CASL_HEADER = re.compile(
+    r"(?P<kw>arch\s+spec|unit\s+spec|spec|view)\s+"
+    r"(?P<name>" + _CASL_IDENT + r")"
+    r"(?P<params>\s*\[[^\[\]]+\])?"
+    r"(?P<view>\s*:\s*" + _CASL_IDENT + r"\s+to\s+" + _CASL_IDENT + r")?"
+    r"\s*="
+)
+_CASL_END = re.compile(r"\bend\b")
+
+
+def _casl_lines(document: Path) -> list[str]:
+    """一份 CASL 规约 → 单元行（坏回空）。
+
+    .casl 是 CASL 代数规约（与
+    CafeOBJ/Maude 同族的规约语言）：
+    spec Name [参数] = 声明 end
+    为规约，arch spec / unit spec
+    为架构/单元规约，view Name :
+    A to B = 映射 end 为视图；声
+    明含 sort/op/pred/forall/
+    axiom 等，% 行注释去掉后渲
+    染；括号不同类配平。逐单元带
+    中文类别标签渲染，只渲染不调
+    CASL/Hets 工具、不验证。编码
+    走 decode_local_text 单点；文
+    件封顶 64MiB，行/字数封顶同
+    CafeOBJ。顶层只许规约/架构规
+    约/单元规约/视图且至少一份规
+    约类单元，单元名不重、不用关
+    键字，规约体非空且含声明关键
+    字、视图须 : A to B 且映射含
+    |->、体内不许嵌套 spec/view，
+    end 缺失/尾随残文整份拒绝；
+    不读外部文件。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_CASL_LINES:
+        return []
+    if len(text) > _MAX_CASL_TEXT_CHARS:
+        return []
+
+    cleaned: list[str] = []
+    index = 0
+    while index < len(text):
+        if text[index] == "%":
+            while index < len(text) and text[index] != "\n":
+                cleaned.append(" ")
+                index += 1
+            continue
+        cleaned.append(text[index])
+        index += 1
+    source = "".join(cleaned)
+
+    pairs = {")": "(", "]": "[", "}": "{"}
+    stack: list[str] = []
+    for char in source:
+        if char in "([{":
+            stack.append(char)
+        elif char in pairs:
+            if not stack or stack[-1] != pairs[char]:
+                return []
+            stack.pop()
+    if stack:
+        return []
+
+    def _collapse(unit: str) -> str:
+        return " ".join(unit.split())
+
+    names_seen: set[str] = set()
+    spec_count = 0
+    units: list[str] = []
+    rest = source.strip()
+    while rest:
+        matched = _CASL_HEADER.match(rest)
+        if matched is None:
+            return []
+        keyword = _collapse(matched.group("kw"))
+        name = matched.group("name")
+        is_view = keyword == "view"
+        if name in _CASL_KEYWORDS or name in names_seen:
+            return []
+        if is_view and matched.group("view") is None:
+            return []
+        if not is_view and matched.group("view") is not None:
+            return []
+        if is_view and matched.group("params") is not None:
+            return []
+        if matched.group("view") is not None and any(
+            part in _CASL_KEYWORDS
+            for part in re.findall(r"[A-Za-z][A-Za-z0-9_'-]*", matched.group("view"))
+            if part != "to"
+        ):
+            return []
+        names_seen.add(name)
+        if not is_view:
+            spec_count += 1
+        body_start = matched.end()
+        end_match = _CASL_END.search(rest, body_start)
+        if end_match is None:
+            return []
+        body = rest[body_start : end_match.start()]
+        body_text = _collapse(body)
+        if not body_text:
+            return []
+        words = set(re.findall(r"[A-Za-z][A-Za-z0-9_'-]*", body))
+        if words & {"spec", "view"}:
+            return []
+        if is_view:
+            if "|->" not in body:
+                return []
+        elif not words & _CASL_DECLS:
+            return []
+        header = _collapse(rest[: matched.end()])
+        label = {
+            "spec": "规约",
+            "arch spec": "架构规约",
+            "unit spec": "单元规约",
+            "view": "视图",
+        }[keyword]
+        units.append(f"{label} {header}")
+        units.append(f"{'映射' if is_view else '定义'} {body_text}")
+        units.append(f"结束 end {name}")
+        rest = rest[end_match.end() :].strip()
+    if not units or spec_count == 0:
+        return []
+    rendered = [f"CASL 规约 {document.stem}", *units]
+    if len(rendered) > _MAX_CASL_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_CASL_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_casl(document: Path) -> list[tuple[str, str]]:
+    """展开 CASL 规约 → [(text, URL)]。
+
+    与 CafeOBJ 同缓存口径
+    （ADR-1075）：规约抽成单个纯
+    文本 .txt 进
+    typetype-import-casl 缓存；坏
+    文件/无单元回 []，调用方按空
+    包承接。只读本地文件，不调
+    CASL/Hets 工具。行/字数封顶
+    同 CafeOBJ。
+    """
+    if not document.name.lower().endswith(CASL_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-casl")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "CASL", _casl_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -76764,6 +77001,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_cafeobj(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(CASL_SUFFIXES):
+            # ADR-1075：CASL 抽成单个
+            # 文本进文本组（占原文件在队列
+            # 中的位置）；不存在的无从展开、
+            # 不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_casl(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
