@@ -2453,6 +2453,12 @@ EBNF_SUFFIXES = (".ebnf",)
 # name.lower().endswith；单元
 # 形不符整份拒绝，不调外部工具。
 BNF_SUFFIXES = (".bnf",)
+# PEG 后缀（ADR-1083）：.peg
+# 是解析表达式文法（与 BNF
+# 同族）。判定一律
+# name.lower().endswith；单元
+# 形不符整份拒绝，不调外部工具。
+PEG_SUFFIXES = (".peg",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3913,6 +3919,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1082：夹内 BNF 同
                 # 顶层口径展开，正文占原位置。
                 for member_kind, member_url in _expand_bnf(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(PEG_SUFFIXES):
+                # ADR-1083：夹内 PEG 同
+                # 顶层口径展开，正文占原位置。
+                for member_kind, member_url in _expand_peg(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -77198,6 +77210,307 @@ def _expand_bnf(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "BNF", _bnf_lines(document))
 
 
+# ---- PEG 展开（ADR-1083） ----
+_MAX_PEG_LINES = 100_000
+_MAX_PEG_TEXT_CHARS = 16_000_000
+_PEG_NAME = r"[A-Za-z_][A-Za-z0-9_]*"
+_PEG_ESCAPES = {
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "\\": "\\",
+    "'": "'",
+    '"': '"',
+    "[": "[",
+    "]": "]",
+    "^": "^",
+    "-": "-",
+    ".": ".",
+    "/": "/",
+}
+
+
+def _peg_lines(document: Path) -> list[str]:
+    """一份 PEG 文法 → 单元行（坏回空）。
+
+    .peg 是解析表达式文法（与
+    BNF/EBNF 同族的形式化定义）：
+    规则 Name <- 表达式，备选以
+    / 有序分隔，符号并置连接；
+    因子可带前缀 &（肯定前瞻）/
+    !（否定前瞻）与后缀 ?/*/+，
+    原子含规则名、终端串
+    "..." 或 '...'、字符类
+    [...]、任意字符 . 与括号分
+    组，# 起行注释。规则无收尾
+    符，下一条 Name <- 即新规则
+    头。逐规则带中文类别标签渲
+    染，备选逐行，空备选（空序
+    列）标「（空）」，只渲染不
+    验证引用是否已定义。编码走
+    decode_local_text 单点；文件
+    封顶 64MiB，行/字数封顶同
+    BNF。规则名大小写敏感、不
+    许重名；至少一条规则；终端
+    串与字符类不空、类内区间不
+    倒置；未闭合终端串/字符类/
+    分组、双重前缀/后缀、坏转
+    义、注释与终端串/字符类外
+    非 ASCII 整份拒绝；不读外部
+    文件。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_PEG_LINES:
+        return []
+    if len(text) > _MAX_PEG_TEXT_CHARS:
+        return []
+
+    # 去 # 行注释：终端串与字符类
+    # 原样保留，注释折成一个空格
+    # （保留行尾换行），其余照抄。
+    cleaned: list[str] = []
+    pos = 0
+    total = len(text)
+    while pos < total:
+        char = text[pos]
+        if char in ('"', "'"):
+            end = pos + 1
+            while end < total and text[end] != char and text[end] != "\n":
+                end += 2 if text[end] == "\\" else 1
+            if end >= total or text[end] != char:
+                return []
+            cleaned.append(text[pos : end + 1])
+            pos = end + 1
+        elif char == "[":
+            end = pos + 1
+            while end < total and text[end] != "]" and text[end] != "\n":
+                end += 2 if text[end] == "\\" else 1
+            if end >= total or text[end] != "]":
+                return []
+            cleaned.append(text[pos : end + 1])
+            pos = end + 1
+        elif char == "#":
+            end = text.find("\n", pos)
+            cleaned.append(" ")
+            pos = total if end < 0 else end
+        else:
+            cleaned.append(char)
+            pos += 1
+    body = "".join(cleaned)
+    size = len(body)
+    cursor = [0]
+
+    def skip_space() -> None:
+        while cursor[0] < size and body[cursor[0]] in " \t\r\n":
+            cursor[0] += 1
+
+    def decode_escape(at: int) -> tuple[str, int]:
+        # body[at] 是反斜杠；坏转义抛
+        # ValueError，整份拒绝。
+        if at + 1 >= size:
+            raise ValueError("escape")
+        mark = body[at + 1]
+        if mark in _PEG_ESCAPES:
+            return _PEG_ESCAPES[mark], at + 2
+        if mark == "x":
+            digits = body[at + 2 : at + 4]
+            if len(digits) != 2 or any(
+                c not in "0123456789abcdefABCDEF" for c in digits
+            ):
+                raise ValueError("escape")
+            return chr(int(digits, 16)), at + 4
+        if mark == "u":
+            digits = body[at + 2 : at + 6]
+            if len(digits) != 4 or any(
+                c not in "0123456789abcdefABCDEF" for c in digits
+            ):
+                raise ValueError("escape")
+            return chr(int(digits, 16)), at + 6
+        raise ValueError("escape")
+
+    def rule_head(at: int) -> tuple[str, int] | None:
+        match = re.match(_PEG_NAME, body[at:])
+        if not match:
+            return None
+        rest = at + match.end()
+        while rest < size and body[rest] in " \t\r\n":
+            rest += 1
+        if not body.startswith("<-", rest):
+            return None
+        return match.group(0), rest + 2
+
+    def parse_literal() -> str:
+        quote = body[cursor[0]]
+        start = cursor[0]
+        cursor[0] += 1
+        chars = 0
+        while cursor[0] < size and body[cursor[0]] != quote:
+            if body[cursor[0]] == "\n":
+                raise ValueError("literal")
+            if body[cursor[0]] == "\\":
+                _decoded, cursor[0] = decode_escape(cursor[0])
+            else:
+                cursor[0] += 1
+            chars += 1
+        if cursor[0] >= size or chars == 0:
+            raise ValueError("literal")
+        cursor[0] += 1
+        return body[start : cursor[0]]
+
+    def parse_class() -> str:
+        start = cursor[0]
+        cursor[0] += 1
+        if cursor[0] < size and body[cursor[0]] == "^":
+            cursor[0] += 1
+        items = 0
+
+        def class_char() -> str:
+            if cursor[0] >= size or body[cursor[0]] in "\n]":
+                raise ValueError("class")
+            if body[cursor[0]] == "\\":
+                decoded, cursor[0] = decode_escape(cursor[0])
+                return decoded
+            char = body[cursor[0]]
+            cursor[0] += 1
+            return char
+
+        while cursor[0] < size and body[cursor[0]] != "]":
+            low = class_char()
+            items += 1
+            if (
+                cursor[0] + 1 < size
+                and body[cursor[0]] == "-"
+                and body[cursor[0] + 1] != "]"
+            ):
+                cursor[0] += 1
+                high = class_char()
+                if low > high:
+                    raise ValueError("class")
+        if cursor[0] >= size or items == 0:
+            raise ValueError("class")
+        cursor[0] += 1
+        return body[start : cursor[0]]
+
+    def parse_primary(depth: int) -> str:
+        skip_space()
+        if cursor[0] >= size:
+            raise ValueError("primary")
+        char = body[cursor[0]]
+        if char == "(":
+            if depth >= 100:
+                raise ValueError("depth")
+            cursor[0] += 1
+            alternatives = parse_expr(depth + 1, top=False)
+            skip_space()
+            if cursor[0] >= size or body[cursor[0]] != ")":
+                raise ValueError("group")
+            cursor[0] += 1
+            inner = " / ".join(alt if alt else "（空）" for alt in alternatives)
+            return "( " + inner + " )"
+        if char in ('"', "'"):
+            return parse_literal()
+        if char == "[":
+            return parse_class()
+        if char == ".":
+            cursor[0] += 1
+            return "."
+        match = re.match(_PEG_NAME, body[cursor[0] :])
+        if match:
+            cursor[0] += match.end()
+            return match.group(0)
+        raise ValueError("primary")
+
+    def parse_factor(depth: int) -> str:
+        skip_space()
+        prefix = ""
+        if cursor[0] < size and body[cursor[0]] in "&!":
+            prefix = body[cursor[0]]
+            cursor[0] += 1
+        rendered = prefix + parse_primary(depth)
+        skip_space()
+        if cursor[0] < size and body[cursor[0]] in "?*+":
+            rendered += body[cursor[0]]
+            cursor[0] += 1
+        return rendered
+
+    def parse_seq(depth: int, top: bool) -> str:
+        factors: list[str] = []
+        while True:
+            skip_space()
+            if cursor[0] >= size or body[cursor[0]] in "/)":
+                break
+            if top and rule_head(cursor[0]) is not None:
+                break
+            factors.append(parse_factor(depth))
+        return " ".join(factors)
+
+    def parse_expr(depth: int, top: bool) -> list[str]:
+        alternatives = [parse_seq(depth, top)]
+        while True:
+            skip_space()
+            if cursor[0] >= size or body[cursor[0]] != "/":
+                return alternatives
+            cursor[0] += 1
+            alternatives.append(parse_seq(depth, top))
+
+    units: list[str] = []
+    defined: set[str] = set()
+    try:
+        while True:
+            skip_space()
+            if cursor[0] >= size:
+                break
+            head = rule_head(cursor[0])
+            if head is None:
+                return []
+            name, cursor[0] = head
+            if name in defined:
+                return []
+            defined.add(name)
+            alternatives = parse_expr(0, top=True)
+            units.append("规则 " + name + " <-")
+            for alternative in alternatives:
+                units.append("  备选 " + (alternative if alternative else "（空）"))
+            units.append("结束")
+    except ValueError:
+        return []
+    if not defined:
+        return []
+    rendered = [f"PEG 文法 {document.stem}", *units]
+    if len(rendered) > _MAX_PEG_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_PEG_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_peg(document: Path) -> list[tuple[str, str]]:
+    """展开 PEG 文法 → [(text, URL)]。
+
+    与 BNF 同缓存口径
+    （ADR-1083）：文法抽成单个纯
+    文本 .txt 进
+    typetype-import-peg 缓存；坏
+    文件/无单元回 []，调用方按空
+    包承接。只读本地文件，不调
+    外部工具。行/字数封顶
+    同 BNF。
+    """
+    if not document.name.lower().endswith(PEG_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-peg")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "PEG", _peg_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -79344,6 +79657,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_bnf(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(PEG_SUFFIXES):
+            # ADR-1083：PEG 抽成单个
+            # 文本进文本组（占原文件在队列
+            # 中的位置）；不存在的无从展开、
+            # 不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_peg(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
