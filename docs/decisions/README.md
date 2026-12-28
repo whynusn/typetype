@@ -1081,6 +1081,7 @@
 | 1062 | [AVISPA .hlpsl 导入](./1062-hlpsl-import.md) | 2026-12-28 | accepted |
 | 1063 | [Verifpal .vp 导入](./1063-verifpal-import.md) | 2026-12-28 | accepted |
 | 1064 | [Alice & Bob .anb 导入](./1064-anb-import.md) | 2026-12-28 | accepted |
+| 1065 | [CryptoVerif .cv 导入](./1065-cv-import.md) | 2026-12-28 | accepted |
 
 ---
 

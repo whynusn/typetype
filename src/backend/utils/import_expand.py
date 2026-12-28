@@ -2345,6 +2345,12 @@ VP_SUFFIXES = (".vp",)
 # 一律 name.lower().endswith；未知段/
 # 类型/目标整份拒绝，不调 OFMC。
 ANB_SUFFIXES = (".anb",)
+# CryptoVerif 后缀（ADR-1065）：.cv 是
+# 计算模型协议证明脚本（type/fun/
+# query/process 声明）。判定
+# 一律 name.lower().endswith；未知
+# 声明头整份拒绝，不调 CryptoVerif。
+CV_SUFFIXES = (".cv",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3697,6 +3703,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1064：夹内 Alice & Bob 同顶层
                 # 口径展开，正文占原文件位置。
                 for member_kind, member_url in _expand_anb(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(CV_SUFFIXES):
+                # ADR-1065：夹内 CryptoVerif 同顶层
+                # 口径展开，正文占原文件位置。
+                for member_kind, member_url in _expand_cv(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -71869,6 +71881,168 @@ def _expand_anb(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Alice & Bob", _anb_lines(document))
 
 
+# ---- CryptoVerif 展开（ADR-1065） ----
+_MAX_CV_LINES = 100_000
+_MAX_CV_TEXT_CHARS = 16_000_000
+_CV_IDENT = r"[A-Za-z_][A-Za-z0-9_']*"
+_CV_LABELS = {
+    "type": "类型",
+    "const": "常量",
+    "fun": "函数",
+    "reduc": "归约",
+    "equation": "方程",
+    "channel": "通道",
+    "query": "查询",
+    "event": "事件",
+    "table": "表",
+    "pred": "谓词",
+    "let": "定义",
+    "def": "定义",
+    "param": "参数",
+    "set": "设定",
+    "equiv": "等价",
+    "nounif": "不可区分",
+    "process": "过程",
+}
+_CV_NAMED = ("type", "const", "fun", "channel", "event", "table", "pred")
+
+
+def _cv_lines(document: Path) -> list[str]:
+    """一份 CryptoVerif 模型 → 声明/查询/过程行
+
+    .cv 是 CryptoVerif 计算模型安全
+    协议证明脚本：type/const/fun/
+    reduc/equation/channel/query/
+    event/table/pred/let/process 等
+    声明以句点结尾，(* *) 注释（可
+    嵌套）。逐声明带中文类别标签渲
+    染，只渲染不调 CryptoVerif、不
+    证明。编码走 decode_local_text
+    单点；文件封顶 64MiB，行/字数封
+    顶同 Alice & Bob。未知声明头、
+    无查询且无过程、过程不在末尾或
+    多个、括号不同类配平、注释未闭
+    合整份拒绝；不读外部文件。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_CV_LINES:
+        return []
+    if len(text) > _MAX_CV_TEXT_CHARS:
+        return []
+
+    # 去 (* *) 注释（嵌套计数，未闭合拒绝）
+    cleaned: list[str] = []
+    depth = 0
+    index = 0
+    while index < len(text):
+        pair = text[index : index + 2]
+        if pair == "(*":
+            depth += 1
+            index += 2
+            continue
+        if pair == "*)":
+            if depth == 0:
+                return []
+            depth -= 1
+            index += 2
+            continue
+        if depth == 0:
+            cleaned.append(text[index])
+        index += 1
+    if depth:
+        return []
+    body = "".join(cleaned)
+
+    pairs = {")": "(", "]": "[", "}": "{"}
+    stack: list[str] = []
+    for char in body:
+        if char in "([{":
+            stack.append(char)
+        elif char in pairs:
+            if not stack or stack[-1] != pairs[char]:
+                return []
+            stack.pop()
+    if stack:
+        return []
+
+    # 按顶层句点切声明（括号内句点不切）
+    units: list[str] = []
+    current: list[str] = []
+    level = 0
+    for char in body:
+        if char in "([{":
+            level += 1
+        elif char in pairs:
+            level -= 1
+        if char == "." and level == 0:
+            units.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+    if "".join(current).strip():
+        return []
+    units = [" ".join(unit.split()) for unit in units]
+    units = [unit for unit in units if unit]
+    if not units:
+        return []
+
+    rendered: list[str] = [f"CryptoVerif 模型 {document.stem}"]
+    kinds: list[str] = []
+    for unit in units:
+        match = re.match(r"([a-z]+)\b\s*(.*)$", unit)
+        if not match or match.group(1) not in _CV_LABELS:
+            return []
+        keyword, rest = match.group(1), match.group(2).strip()
+        if not rest:
+            return []
+        if keyword in _CV_NAMED and not re.match(_CV_IDENT, rest):
+            return []
+        if re.search(r"\binclude\b", unit):
+            return []
+        kinds.append(keyword)
+        rendered.append(f"{_CV_LABELS[keyword]} {unit}.")
+    if kinds.count("process") > 1:
+        return []
+    if "process" in kinds and kinds[-1] != "process":
+        return []
+    if "query" not in kinds and "process" not in kinds:
+        return []
+    if not any(kind in _CV_NAMED for kind in kinds):
+        return []
+    if len(rendered) > _MAX_CV_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_CV_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_cv(document: Path) -> list[tuple[str, str]]:
+    """展开 CryptoVerif 模型 → [(text, URL)]。
+
+    与 Alice & Bob 同缓存口径
+    （ADR-1065）：声明/查询/过程抽成
+    单个纯文本 .txt 进
+    typetype-import-cv 缓存；坏文件/
+    无查询且无过程回 []，调用方按空
+    包承接。只读本地文件，不调
+    CryptoVerif。行/字数封顶同
+    Alice & Bob。
+    """
+    if not document.name.lower().endswith(CV_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-cv")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "CryptoVerif", _cv_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -73842,6 +74016,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_anb(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(CV_SUFFIXES):
+            # ADR-1065：CryptoVerif 抽成单个文本进
+            # 文本组（占原文件在队列中的位置）；不
+            # 存在的无从展开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_cv(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
