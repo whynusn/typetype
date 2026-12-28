@@ -2375,6 +2375,12 @@ TTCN3_SUFFIXES = (".ttcn3",)
 # name.lower().endswith；未知声明
 # 头整份拒绝，不编译不执行。
 STRL_SUFFIXES = (".strl",)
+# SDL 后缀（ADR-1070）：.sdl 是
+# SDL 形式化规约（system/block/
+# process 等定义嵌套）。判定一律
+# name.lower().endswith；未知声明
+# 头整份拒绝，不编译不执行。
+SDL_SUFFIXES = (".sdl",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3757,6 +3763,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1069：夹内 Esterel 同顶层
                 # 口径展开，正文占原文件位置。
                 for member_kind, member_url in _expand_strl(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(SDL_SUFFIXES):
+                # ADR-1070：夹内 SDL 同顶层
+                # 口径展开，正文占原文件位置。
+                for member_kind, member_url in _expand_sdl(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -73131,6 +73143,330 @@ def _expand_strl(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Esterel", _strl_lines(document))
 
 
+# ---- SDL展开（ADR-1070） ----
+_MAX_SDL_LINES = 100_000
+_MAX_SDL_TEXT_CHARS = 16_000_000
+_SDL_IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
+_SDL_OPENERS = {
+    "system": "系统",
+    "package": "包",
+    "block": "块",
+    "process": "进程",
+    "procedure": "过程",
+    "service": "服务",
+    "state": "状态",
+    "newtype": "新类型",
+    "channel": "通道",
+    "gate": "门",
+    "substructure": "子结构",
+    "operator": "运算符",
+    "method": "方法",
+    "decision": "判定",
+}
+_SDL_TOP = {"system", "package", "block", "process", "procedure", "service"}
+_SDL_LABELS = {
+    "signal": "信号",
+    "signallist": "信号表",
+    "dcl": "声明",
+    "synonym": "同义名",
+    "timer": "定时器",
+    "fpar": "形参",
+    "start": "启动",
+    "input": "输入",
+    "output": "输出",
+    "nextstate": "次态",
+    "task": "任务",
+    "create": "创建",
+    "stop": "停止",
+    "return": "返回",
+    "call": "调用",
+    "set": "设置定时器",
+    "reset": "复位定时器",
+    "save": "保存",
+    "priority": "优先级",
+    "continuous": "持续信号",
+    "provided": "条件",
+    "export": "导出",
+    "import": "导入",
+    "remote": "远程",
+    "view": "视图",
+    "revealed": "揭示",
+    "value": "值",
+    "operators": "运算符表",
+    "literals": "字面量",
+    "axioms": "公理",
+    "properties": "性质",
+    "inherits": "继承",
+    "default": "缺省",
+    "from": "来源",
+    "use": "使用",
+    "select": "选择",
+    "alternative": "备选",
+    "any": "任意",
+    "join": "汇合",
+    "label": "标签",
+    "else": "否则",
+    "in": "入信号",
+    "out": "出信号",
+    "with": "携带",
+    "via": "经由",
+    "to": "去向",
+    "connection": "连接",
+    "connect": "连接",
+    "signalroute": "信号路由",
+    "exception": "异常",
+    "handle": "处理",
+    "raise": "抛出",
+    "constant": "常量",
+    "variable": "变量",
+    "type": "类型",
+    "context": "上下文",
+    "endconnection": "连接结束",
+}
+
+
+def _sdl_lines(document: Path) -> list[str]:
+    """一份 SDL 规约 → 单元行
+
+    .sdl 是 SDL（Specification and
+    Description Language）文本规约：
+    system/package/block/process/
+    procedure/service 等定义以
+    end<关键字> [名字]; 收尾可嵌套，
+    内含 signal/dcl/state/input/
+    output/nextstate 等分号收尾的单
+    元，/* */ 与 comment…endcomment
+    注释、双引号字符串与单引号字符
+    字面量，关键字大小写不敏感。逐
+    单元带中文类别标签渲染，只渲染
+    不编译、不执行。编码走
+    decode_local_text 单点；文件封
+    顶 64MiB，行/字数封顶同 Esterel。
+    顶层非定义、未知单元头、定义未
+    闭合或错配/名字对不上、定义体
+    为空、定义名重复、referenced 引
+    用形之外的裸声明、括号不同类配
+    平、注释/字符串未闭合、尾随残文
+    整份拒绝；不读外部文件（use/
+    referenced 只渲染不跟随）。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_SDL_LINES:
+        return []
+    if len(text) > _MAX_SDL_TEXT_CHARS:
+        return []
+
+    # 去注释（字符串/字面量内不去，未闭合拒绝）
+    cleaned: list[str] = []
+    index = 0
+    while index < len(text):
+        pair = text[index : index + 2]
+        char = text[index]
+        if pair == "/*":
+            end = text.find("*/", index + 2)
+            if end < 0:
+                return []
+            cleaned.append(" ")
+            index = end + 2
+            continue
+        if char in "\"'":
+            end = index + 1
+            while end < len(text):
+                if char == '"' and text[end] == "\\":
+                    end += 2
+                    continue
+                if text[end] == char or text[end] == "\n":
+                    break
+                end += 1
+            if end >= len(text) or text[end] != char:
+                return []
+            cleaned.append(text[index : end + 1])
+            index = end + 1
+            continue
+        if char.isascii() and (char.isalpha() or char == "_"):
+            word = re.match(_SDL_IDENT, text[index:])
+            assert word is not None
+            if word.group(0).lower() == "comment":
+                tail = text[index + word.end() :]
+                close = re.search(r"\bendcomment\b", tail, re.IGNORECASE)
+                if not close:
+                    return []
+                cleaned.append(" ")
+                index += word.end() + close.end()
+                continue
+            cleaned.append(word.group(0))
+            index += word.end()
+            continue
+        cleaned.append(char)
+        index += 1
+    body = "".join(cleaned).strip()
+    if not body or not body.endswith(";"):
+        return []
+
+    pairs = {")": "(", "]": "[", "}": "{"}
+    stack: list[str] = []
+    quote = ""
+    index = 0
+    while index < len(body):
+        char = body[index]
+        if quote:
+            if quote == '"' and char == "\\":
+                index += 1
+            elif char == quote:
+                quote = ""
+        elif char in "\"'":
+            quote = char
+        elif char in "([{":
+            stack.append(char)
+        elif char in pairs:
+            if not stack or stack[-1] != pairs[char]:
+                return []
+            stack.pop()
+        index += 1
+    if stack or quote:
+        return []
+
+    # 分号切单元（括号内/字符串内不切）
+    units: list[str] = []
+    depth = 0
+    quote = ""
+    start = 0
+    index = 0
+    while index < len(body):
+        char = body[index]
+        if quote:
+            if quote == '"' and char == "\\":
+                index += 1
+            elif char == quote:
+                quote = ""
+        elif char in "\"'":
+            quote = char
+        elif char in "([{":
+            depth += 1
+        elif char in pairs:
+            depth -= 1
+        elif char == ";" and depth == 0:
+            unit = " ".join(body[start:index].split())
+            if not unit:
+                return []
+            units.append(unit)
+            start = index + 1
+        index += 1
+    if body[start:].strip() or not units:
+        return []
+
+    rendered: list[str] = [f"SDL 规约 {document.stem}"]
+    names: set[str] = set()
+    # 栈元素：(关键字, 名字, 直接子单元数)
+    open_stack: list[list] = []
+    top_count = 0
+    for unit in units:
+        head_match = re.match(r"([A-Za-z_][A-Za-z0-9_]*)\b", unit)
+        head = head_match.group(1).lower() if head_match else ""
+        is_closer = head.startswith("end") and head[3:] in _SDL_OPENERS
+        if open_stack and not is_closer:
+            open_stack[-1][2] += 1
+        if head in _SDL_OPENERS and not re.search(
+            r"\breferenced$", unit, re.IGNORECASE
+        ):
+            if not open_stack and head not in _SDL_TOP:
+                return []
+            if head == "state":
+                named = re.match(
+                    r"state\s+(\*|" + _SDL_IDENT + r")\b",
+                    unit,
+                    re.IGNORECASE,
+                )
+                if not named:
+                    return []
+                name = named.group(1)
+            elif head == "decision":
+                name = ""
+            else:
+                named = re.match(
+                    head + r"\s+(" + _SDL_IDENT + r")\b",
+                    unit,
+                    re.IGNORECASE,
+                )
+                if not named:
+                    return []
+                name = named.group(1)
+                if name in names:
+                    return []
+                names.add(name)
+            open_stack.append([head, name, 0])
+            if len(open_stack) == 1:
+                top_count += 1
+            rendered.append(f"{_SDL_OPENERS[head]} {unit};")
+            continue
+        if head.startswith("end") and head[3:] in _SDL_OPENERS:
+            keyword = head[3:]
+            if not open_stack or open_stack[-1][0] != keyword:
+                return []
+            if open_stack[-1][2] < 1:
+                return []
+            named = re.match(
+                head + r"(?:\s+(" + _SDL_IDENT + r"))?$",
+                unit,
+                re.IGNORECASE,
+            )
+            if not named:
+                return []
+            if named.group(1) and named.group(1) != open_stack[-1][1]:
+                return []
+            open_stack.pop()
+            rendered.append(f"结束 {unit};")
+            continue
+        if not open_stack:
+            return []
+        if head in _SDL_OPENERS:
+            # referenced 引用形：只渲染不跟随
+            rendered.append(f"{_SDL_OPENERS[head]}引用 {unit};")
+            continue
+        if head in _SDL_LABELS:
+            rendered.append(f"{_SDL_LABELS[head]} {unit};")
+            continue
+        if re.match(_SDL_IDENT + r"\s*(:=|\()", unit):
+            rendered.append(f"任务 {unit};")
+            continue
+        if re.match(r"\(.*\)\s*:", unit):
+            rendered.append(f"判定分支 {unit};")
+            continue
+        return []
+    if open_stack or top_count < 1 or len(rendered) < 4:
+        return []
+    if len(rendered) > _MAX_SDL_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_SDL_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_sdl(document: Path) -> list[tuple[str, str]]:
+    """展开 SDL 规约 → [(text, URL)]。
+
+    与 Esterel 同缓存口径（ADR-1070）：
+    规约抽成单个纯文本 .txt 进
+    typetype-import-sdl 缓存；坏文件/
+    无定义回 []，调用方按空包承接。
+    只读本地文件，不编译、不执行。
+    行/字数封顶同 Esterel。
+    """
+    if not document.name.lower().endswith(SDL_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-sdl")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "SDL", _sdl_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -75149,6 +75485,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_strl(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(SDL_SUFFIXES):
+            # ADR-1070：SDL 抽成单个文本进
+            # 文本组（占原文件在队列中的位置）；不
+            # 存在的无从展开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_sdl(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
