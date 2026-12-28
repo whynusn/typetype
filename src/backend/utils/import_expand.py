@@ -2411,6 +2411,12 @@ CAFEOBJ_SUFFIXES = (".cafe",)
 # endswith；单元形不符整份拒
 # 绝，不调 CASL 工具。
 CASL_SUFFIXES = (".casl",)
+# RAISE 后缀（ADR-1076）：.rsl
+# 是形式规约（与 CASL 同族）。
+# 判定一律 name.lower()。
+# endswith；单元形不符整份拒
+# 绝，不调 RAISE 工具。
+RSL_SUFFIXES = (".rsl",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3829,6 +3835,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1075：夹内 CASL 同
                 # 顶层口径展开，正文占原位置。
                 for member_kind, member_url in _expand_casl(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(RSL_SUFFIXES):
+                # ADR-1076：夹内 RAISE 同
+                # 顶层口径展开，正文占原位置。
+                for member_kind, member_url in _expand_rsl(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -74935,6 +74947,189 @@ def _expand_casl(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "CASL", _casl_lines(document))
 
 
+# ---- RAISE 展开（ADR-1076） ----
+_MAX_RSL_LINES = 100_000
+_MAX_RSL_TEXT_CHARS = 16_000_000
+_RSL_IDENT = r"[A-Za-z][A-Za-z0-9_']*"
+_RSL_KEYWORDS = {
+    "axiom",
+    "channel",
+    "class",
+    "end",
+    "extend",
+    "hide",
+    "object",
+    "scheme",
+    "theory",
+    "type",
+    "use",
+    "value",
+    "variable",
+    "with",
+}
+_RSL_DECLS = {
+    "axiom",
+    "channel",
+    "object",
+    "type",
+    "value",
+    "variable",
+}
+_RSL_HEADER = re.compile(
+    r"(?P<kw>scheme|theory)\s+"
+    r"(?P<name>" + _RSL_IDENT + r")"
+    r"\s*=\s*class\b"
+)
+_RSL_OBJECT = re.compile(
+    r"object\s+"
+    r"(?P<name>" + _RSL_IDENT + r")"
+    r"\s*:\s*"
+    r"(?P<scheme>" + _RSL_IDENT + r")"
+    r"(?=\s|$)"
+)
+_RSL_END = re.compile(r"\bend\b")
+
+
+def _rsl_lines(document: Path) -> list[str]:
+    """一份 RAISE 规约 → 单元行（坏回空）。
+
+    .rsl 是 RAISE 规约语言 RSL
+    （与 CASL 同族的形式规约）：
+    scheme/theory Name = class
+    声明 end 为模式/理论，object
+    Name : Scheme 为对象；声明含
+    type/value/variable/channel/
+    axiom/object 等，-- 行注释去
+    掉后渲染；括号不同类配平。逐
+    单元带中文类别标签渲染，只渲
+    染不调 RAISE 工具、不验证。编
+    码走 decode_local_text 单点；
+    文件封顶 64MiB，行/字数封顶
+    同 CASL。顶层只许模式/理论/
+    对象且至少一份模式/理论，单
+    元名不重、不用关键字，类体非
+    空且含声明关键字、对象须
+    : Scheme 且方案名不用关键字，
+    体内不许嵌套 scheme/theory/
+    class，end 缺失/尾随残文整份
+    拒绝；不读外部文件。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_RSL_LINES:
+        return []
+    if len(text) > _MAX_RSL_TEXT_CHARS:
+        return []
+
+    cleaned: list[str] = []
+    index = 0
+    while index < len(text):
+        if text.startswith("--", index):
+            while index < len(text) and text[index] != "\n":
+                cleaned.append(" ")
+                index += 1
+            continue
+        cleaned.append(text[index])
+        index += 1
+    source = "".join(cleaned)
+
+    pairs = {")": "(", "]": "[", "}": "{"}
+    stack: list[str] = []
+    for char in source:
+        if char in "([{":
+            stack.append(char)
+        elif char in pairs:
+            if not stack or stack[-1] != pairs[char]:
+                return []
+            stack.pop()
+    if stack:
+        return []
+
+    def _collapse(unit: str) -> str:
+        return " ".join(unit.split())
+
+    names_seen: set[str] = set()
+    scheme_count = 0
+    units: list[str] = []
+    rest = source.strip()
+    while rest:
+        object_match = _RSL_OBJECT.match(rest)
+        if object_match is not None:
+            name = object_match.group("name")
+            scheme = object_match.group("scheme")
+            if name in _RSL_KEYWORDS or name in names_seen:
+                return []
+            if scheme in _RSL_KEYWORDS:
+                return []
+            names_seen.add(name)
+            header = _collapse(rest[: object_match.end()])
+            units.append(f"对象 {header}")
+            rest = rest[object_match.end() :].strip()
+            continue
+        matched = _RSL_HEADER.match(rest)
+        if matched is None:
+            return []
+        keyword = matched.group("kw")
+        name = matched.group("name")
+        if name in _RSL_KEYWORDS or name in names_seen:
+            return []
+        names_seen.add(name)
+        scheme_count += 1
+        body_start = matched.end()
+        end_match = _RSL_END.search(rest, body_start)
+        if end_match is None:
+            return []
+        body = rest[body_start : end_match.start()]
+        body_text = _collapse(body)
+        if not body_text:
+            return []
+        words = set(re.findall(r"[A-Za-z][A-Za-z0-9_']*", body))
+        if words & {"scheme", "theory", "class"}:
+            return []
+        if not words & _RSL_DECLS:
+            return []
+        header = _collapse(rest[: matched.end()])
+        label = {"scheme": "模式", "theory": "理论"}[keyword]
+        units.append(f"{label} {header}")
+        units.append(f"定义 {body_text}")
+        units.append(f"结束 end {name}")
+        rest = rest[end_match.end() :].strip()
+    if not units or scheme_count == 0:
+        return []
+    rendered = [f"RAISE 规约 {document.stem}", *units]
+    if len(rendered) > _MAX_RSL_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_RSL_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_rsl(document: Path) -> list[tuple[str, str]]:
+    """展开 RAISE 规约 → [(text, URL)]。
+
+    与 CASL 同缓存口径
+    （ADR-1076）：规约抽成单个纯
+    文本 .txt 进
+    typetype-import-rsl 缓存；坏
+    文件/无单元回 []，调用方按空
+    包承接。只读本地文件，不调
+    RAISE 工具。行/字数封顶
+    同 CASL。
+    """
+    if not document.name.lower().endswith(RSL_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-rsl")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "RAISE", _rsl_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -77011,6 +77206,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_casl(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(RSL_SUFFIXES):
+            # ADR-1076：RAISE 抽成单个
+            # 文本进文本组（占原文件在队列
+            # 中的位置）；不存在的无从展开、
+            # 不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_rsl(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
