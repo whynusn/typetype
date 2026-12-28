@@ -2399,6 +2399,12 @@ VDMPP_SUFFIXES = (".vdmpp",)
 # name.lower().endswith；单元形
 # 不符整份拒绝，不调 LOTOS 工具。
 LOTOS_SUFFIXES = (".lotos",)
+# CafeOBJ 后缀（ADR-1074）：.cafe
+# 是代数规约（与 Maude 同族）。
+# 判定一律 name.lower()。
+# endswith；单元形不符整份拒
+# 绝，不调 CafeOBJ 工具。
+CAFEOBJ_SUFFIXES = (".cafe",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3805,6 +3811,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1073：夹内 LOTOS 同顶
                 # 层口径展开，正文占原文件位置。
                 for member_kind, member_url in _expand_lotos(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(CAFEOBJ_SUFFIXES):
+                # ADR-1074：夹内 CafeOBJ 同
+                # 顶层口径展开，正文占原位置。
+                for member_kind, member_url in _expand_cafeobj(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -74423,6 +74435,269 @@ def _expand_lotos(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "LOTOS", _lotos_lines(document))
 
 
+# ---- CafeOBJ 展开（ADR-1074） ----
+_MAX_CAFEOBJ_LINES = 100_000
+_MAX_CAFEOBJ_TEXT_CHARS = 16_000_000
+_CAFEOBJ_IDENT = r"[A-Za-z][A-Za-z0-9_'-]*"
+_CAFEOBJ_KEYWORDS = {
+    "bop",
+    "bpred",
+    "ceq",
+    "ctrans",
+    "eq",
+    "ex",
+    "from",
+    "inc",
+    "mod",
+    "module",
+    "op",
+    "ops",
+    "pred",
+    "preds",
+    "pr",
+    "protecting",
+    "sort",
+    "sorts",
+    "to",
+    "trans",
+    "us",
+    "using",
+    "var",
+    "vars",
+    "view",
+}
+_CAFEOBJ_DECLS = {
+    "bop",
+    "bpred",
+    "ceq",
+    "ctrans",
+    "eq",
+    "ex",
+    "inc",
+    "op",
+    "ops",
+    "pred",
+    "preds",
+    "pr",
+    "protecting",
+    "sort",
+    "sorts",
+    "trans",
+    "us",
+    "using",
+    "var",
+    "vars",
+}
+_CAFEOBJ_HEADER = re.compile(
+    r"(?P<kw>mod\*|mod!|mod|module|view)\s+"
+    r"(?P<name>" + _CAFEOBJ_IDENT + r")"
+    r"(?P<params>\s*\[[^\[\]]+\])?"
+    r"(?P<view>\s+from\s+" + _CAFEOBJ_IDENT + r"\s+to\s+" + _CAFEOBJ_IDENT + r")?"
+    r"\s*\{"
+)
+
+
+def _cafeobj_lines(document: Path) -> list[str]:
+    """一份 CafeOBJ 规约 → 单元行（坏回空）。
+
+    .cafe 是 CafeOBJ 代数规约（与
+    Maude 同族的等式逻辑规约）：
+    mod/mod*/mod!/module Name
+    [参数] { 声明 } 为模块（!
+    严格、* 松散），view Name
+    from A to B { 映射 } 为视图；
+    声明含 pr/ex/us 引入、
+    sort/op/var/eq/ceq/pred/trans
+    等。-- 行注释去掉后渲染，
+    双引号字符串保留、注释标记在
+    字符串内不算注释；括号不同类
+    配平。逐单元带中文类别标签渲
+    染，只渲染不调 CafeOBJ 工具、
+    不验证。编码走
+    decode_local_text 单点；文件
+    封顶 64MiB，行/字数封顶同
+    LOTOS。顶层只许模块/视图且至
+    少一份模块，单元名不重、不用
+    关键字，模块体非空且含声明关
+    键字、视图须 from/to 且映射含
+    ->、体内不许嵌套模块/视图，
+    花括号未闭合/字符串未闭合/尾
+    随残文整份拒绝；不读外部文件。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_CAFEOBJ_LINES:
+        return []
+    if len(text) > _MAX_CAFEOBJ_TEXT_CHARS:
+        return []
+
+    cleaned: list[str] = []
+    index = 0
+    in_string = False
+    while index < len(text):
+        char = text[index]
+        if in_string:
+            cleaned.append(char)
+            if char == "\\" and index + 1 < len(text):
+                cleaned.append(text[index + 1])
+                index += 2
+                continue
+            if char == '"':
+                in_string = False
+            elif char == "\n":
+                return []
+            index += 1
+            continue
+        if char == '"':
+            in_string = True
+            cleaned.append(char)
+            index += 1
+            continue
+        if text.startswith("--", index):
+            while index < len(text) and text[index] != "\n":
+                cleaned.append(" ")
+                index += 1
+            continue
+        cleaned.append(char)
+        index += 1
+    if in_string:
+        return []
+    source = "".join(cleaned)
+
+    pairs = {")": "(", "]": "[", "}": "{"}
+    stack: list[str] = []
+    in_string = False
+    index = 0
+    while index < len(source):
+        char = source[index]
+        if in_string:
+            if char == "\\":
+                index += 2
+                continue
+            if char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in "([{":
+            stack.append(char)
+        elif char in pairs:
+            if not stack or stack[-1] != pairs[char]:
+                return []
+            stack.pop()
+        index += 1
+    if stack or in_string:
+        return []
+
+    def _collapse(unit: str) -> str:
+        return " ".join(unit.split())
+
+    def _body_end(segment: str, start: int) -> int | None:
+        depth = 1
+        pos = start
+        quoted = False
+        while pos < len(segment):
+            char = segment[pos]
+            if quoted:
+                if char == "\\":
+                    pos += 2
+                    continue
+                if char == '"':
+                    quoted = False
+            elif char == '"':
+                quoted = True
+            elif char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    return pos
+            pos += 1
+        return None
+
+    names_seen: set[str] = set()
+    module_count = 0
+    units: list[str] = []
+    rest = source.strip()
+    while rest:
+        matched = _CAFEOBJ_HEADER.match(rest)
+        if matched is None:
+            return []
+        keyword = matched.group("kw")
+        name = matched.group("name")
+        is_view = keyword == "view"
+        if name in _CAFEOBJ_KEYWORDS or name in names_seen:
+            return []
+        if is_view and matched.group("view") is None:
+            return []
+        if not is_view and matched.group("view") is not None:
+            return []
+        if is_view and matched.group("params") is not None:
+            return []
+        if matched.group("view") is not None and any(
+            part in _CAFEOBJ_KEYWORDS
+            for part in re.findall(r"[A-Za-z][A-Za-z0-9_'-]*", matched.group("view"))
+            if part not in {"from", "to"}
+        ):
+            return []
+        names_seen.add(name)
+        if not is_view:
+            module_count += 1
+        end_at = _body_end(rest, matched.end())
+        if end_at is None:
+            return []
+        body = rest[matched.end() : end_at]
+        body_text = _collapse(body)
+        if not body_text:
+            return []
+        words = set(re.findall(r"[A-Za-z][A-Za-z0-9_'-]*", body))
+        if words & {"mod", "module", "view"}:
+            return []
+        if is_view:
+            if "->" not in body:
+                return []
+        elif not words & _CAFEOBJ_DECLS:
+            return []
+        header = _collapse(rest[: matched.end()])
+        label = "视图" if is_view else "模块"
+        units.append(f"{label} {header}")
+        units.append(f"{'映射' if is_view else '定义'} {body_text}")
+        units.append(f"结束 }} {name}")
+        rest = rest[end_at + 1 :].strip()
+    if not units or module_count == 0:
+        return []
+    rendered = [f"CafeOBJ 规约 {document.stem}", *units]
+    if len(rendered) > _MAX_CAFEOBJ_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_CAFEOBJ_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_cafeobj(document: Path) -> list[tuple[str, str]]:
+    """展开 CafeOBJ 规约 → [(text, URL)]。
+
+    与 LOTOS 同缓存口径（ADR-1074）：
+    规约抽成单个纯文本 .txt 进
+    typetype-import-cafeobj 缓存；
+    坏文件/无单元回 []，调用方按
+    空包承接。只读本地文件，不调
+    CafeOBJ 工具。行/字数封顶同
+    LOTOS。
+    """
+    if not document.name.lower().endswith(CAFEOBJ_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-cafeobj")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "CafeOBJ", _cafeobj_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -76479,6 +76754,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_lotos(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(CAFEOBJ_SUFFIXES):
+            # ADR-1074：CafeOBJ 抽成单个
+            # 文本进文本组（占原文件在队列
+            # 中的位置）；不存在的无从展开、
+            # 不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_cafeobj(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
