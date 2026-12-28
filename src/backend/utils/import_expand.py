@@ -2351,6 +2351,12 @@ ANB_SUFFIXES = (".anb",)
 # 一律 name.lower().endswith；未知
 # 声明头整份拒绝，不调 CryptoVerif。
 CV_SUFFIXES = (".cv",)
+# P语言 后缀（ADR-1066）：.p 是
+# 状态机建模脚本（event/machine/
+# spec 声明，与 Prolog 同后缀）。判定
+# 一律 name.lower().endswith；未知
+# 声明头整份拒绝，不调 P 编译器。
+P_SUFFIXES = (".p",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3709,6 +3715,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1065：夹内 CryptoVerif 同顶层
                 # 口径展开，正文占原文件位置。
                 for member_kind, member_url in _expand_cv(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(P_SUFFIXES):
+                # ADR-1066：夹内 P语言 同顶层
+                # 口径展开，正文占原文件位置。
+                for member_kind, member_url in _expand_p(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -72043,6 +72055,207 @@ def _expand_cv(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "CryptoVerif", _cv_lines(document))
 
 
+# ---- P语言展开（ADR-1066） ----
+_MAX_P_LINES = 100_000
+_MAX_P_TEXT_CHARS = 16_000_000
+_P_IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
+_P_LABELS = {
+    "type": "类型",
+    "event": "事件",
+    "machine": "机器",
+    "spec": "规格",
+    "fun": "函数",
+    "interface": "接口",
+    "module": "模块",
+    "test": "测试",
+    "enum": "枚举",
+    "implementation": "实现",
+}
+_P_BRACE_HEADS = ("machine", "spec", "enum", "module", "implementation")
+_P_SEMI_HEADS = ("type", "event", "interface")
+
+
+def _p_lines(document: Path) -> list[str]:
+    """一份 P语言模型 → 事件/机器/规格行
+
+    .p 是 P 状态机建模语言脚本（与
+    Prolog 同后缀，故严格对账）：type/
+    event/machine/spec/fun/interface/
+    module/test/enum 等顶层声明，//
+    与 /* */ 注释、双引号字符串。逐
+    声明带中文类别标签渲染，只渲染不
+    调 P 编译器、不做模型检查。编码走
+    decode_local_text 单点；文件封顶
+    64MiB，行/字数封顶同 CryptoVerif。
+    未知声明头、无机器、机器无 start
+    state、规格无 observes、括号不同
+    类配平、注释/字符串未闭合整份拒
+    绝；不读外部文件。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_P_LINES:
+        return []
+    if len(text) > _MAX_P_TEXT_CHARS:
+        return []
+
+    # 去注释（字符串内不去，未闭合拒绝）
+    cleaned: list[str] = []
+    index = 0
+    while index < len(text):
+        pair = text[index : index + 2]
+        char = text[index]
+        if pair == "//":
+            end = text.find("\n", index)
+            index = len(text) if end < 0 else end
+            continue
+        if pair == "/*":
+            end = text.find("*/", index + 2)
+            if end < 0:
+                return []
+            cleaned.append(" ")
+            index = end + 2
+            continue
+        if char == '"':
+            end = index + 1
+            while end < len(text):
+                if text[end] == "\\":
+                    end += 2
+                    continue
+                if text[end] == '"' or text[end] == "\n":
+                    break
+                end += 1
+            if end >= len(text) or text[end] != '"':
+                return []
+            cleaned.append(text[index : end + 1])
+            index = end + 1
+            continue
+        cleaned.append(char)
+        index += 1
+    body = "".join(cleaned)
+
+    pairs = {")": "(", "]": "[", "}": "{"}
+    stack: list[str] = []
+    in_string = False
+    index = 0
+    while index < len(body):
+        char = body[index]
+        if in_string:
+            if char == "\\":
+                index += 1
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in "([{":
+            stack.append(char)
+        elif char in pairs:
+            if not stack or stack[-1] != pairs[char]:
+                return []
+            stack.pop()
+        index += 1
+    if stack or in_string:
+        return []
+
+    # 按顶层声明切分：深度 0 的 ; 或收尾 }
+    units: list[str] = []
+    current: list[str] = []
+    depth = 0
+    in_string = False
+    index = 0
+    while index < len(body):
+        char = body[index]
+        current.append(char)
+        if in_string:
+            if char == "\\" and index + 1 < len(body):
+                current.append(body[index + 1])
+                index += 1
+            elif char == '"':
+                in_string = False
+            index += 1
+            continue
+        if char == '"':
+            in_string = True
+        elif char in "([{":
+            depth += 1
+        elif char in pairs:
+            depth -= 1
+            if char == "}" and depth == 0:
+                # module 形 } 后可跟 ;，一并收进本单元
+                look = index + 1
+                while look < len(body) and body[look] in " \t\r\n":
+                    look += 1
+                if look < len(body) and body[look] == ";":
+                    current.append(body[look])
+                    index = look
+                units.append("".join(current))
+                current = []
+        elif char == ";" and depth == 0:
+            units.append("".join(current))
+            current = []
+        index += 1
+    if "".join(current).strip():
+        return []
+    units = [" ".join(unit.split()) for unit in units]
+    units = [unit for unit in units if unit]
+    if len(units) < 2:
+        return []
+
+    rendered: list[str] = [f"P语言 模型 {document.stem}"]
+    kinds: list[str] = []
+    for unit in units:
+        match = re.match(r"([a-z]+)\s+(" + _P_IDENT + r")\b(.*)$", unit)
+        if not match or match.group(1) not in _P_LABELS:
+            return []
+        keyword, rest = match.group(1), match.group(3).strip()
+        if not rest:
+            return []
+        if keyword in _P_BRACE_HEADS and not unit.endswith("}"):
+            return []
+        if keyword in _P_SEMI_HEADS and not unit.endswith(";"):
+            return []
+        if keyword == "machine" and not re.search(
+            r"\bstart\s+(cold\s+|hot\s+)?state\b", unit
+        ):
+            return []
+        if keyword == "spec" and not re.search(r"\bobserves\b", unit):
+            return []
+        kinds.append(keyword)
+        rendered.append(f"{_P_LABELS[keyword]} {unit}")
+    if "machine" not in kinds:
+        return []
+    if len(rendered) > _MAX_P_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_P_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_p(document: Path) -> list[tuple[str, str]]:
+    """展开 P语言模型 → [(text, URL)]。
+
+    与 CryptoVerif 同缓存口径
+    （ADR-1066）：事件/机器/规格抽成
+    单个纯文本 .txt 进
+    typetype-import-p 缓存；坏文件/
+    无机器回 []，调用方按空包承接。
+    只读本地文件，不调 P 编译器。行/
+    字数封顶同 CryptoVerif。
+    """
+    if not document.name.lower().endswith(P_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-p")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "P语言", _p_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -74025,6 +74238,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_cv(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(P_SUFFIXES):
+            # ADR-1066：P语言 抽成单个文本进
+            # 文本组（占原文件在队列中的位置）；不
+            # 存在的无从展开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_p(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
