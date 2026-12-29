@@ -1116,6 +1116,7 @@
 | 1097 | [Flex .l/.lex 导入](./1097-flex-import.md) | 2026-12-29 | accepted |
 | 1098 | [re2c .re 导入](./1098-re2c-import.md) | 2026-12-29 | accepted |
 | 1099 | [Ragel .rl/.rh 导入](./1099-ragel-import.md) | 2026-12-29 | accepted |
+| 1100 | [gperf .gperf 导入](./1100-gperf-import.md) | 2026-12-29 | accepted |
 
 ---
 

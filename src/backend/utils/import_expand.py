@@ -2552,6 +2552,13 @@ RE2C_SUFFIXES = (".re",)
 # name.lower().endswith；形不
 # 符整份拒绝，不调外部工具。
 RAGEL_SUFFIXES = (".rl", ".rh")
+# gperf 后缀（ADR-1100）：.gperf
+# 是 GNU gperf 完美哈希关键词
+# 表（声明/%%/关键词/函数三
+# 段）。判定一律
+# name.lower().endswith；形不
+# 符整份拒绝，不调外部工具。
+GPERF_SUFFIXES = (".gperf",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4111,6 +4118,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_ragel(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(GPERF_SUFFIXES):
+                # ADR-1100：夹内 gperf
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_gperf(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -86916,6 +86930,847 @@ def _expand_ragel(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "ragel", _ragel_lines(document))
 
 
+# ---- gperf 展开（ADR-1100） ----
+_MAX_GPERF_LINES = 100_000
+_MAX_GPERF_TEXT_CHARS = 16_000_000
+_GPERF_FLAG_DECLS = frozenset(
+    {
+        "struct-type",
+        "ignore-case",
+        "7bit",
+        "compare-lengths",
+        "compare-strncmp",
+        "readonly-tables",
+        "enum",
+        "includes",
+        "global-table",
+        "pic",
+        "null-strings",
+        "omit-struct-type",
+    }
+)
+_GPERF_VALUE_DECLS = frozenset({"delimiters", "language", "switch"})
+_GPERF_DEFINE_NAMES = frozenset(
+    {
+        "slot-name",
+        "initializer-suffix",
+        "hash-function-name",
+        "lookup-function-name",
+        "class-name",
+        "string-pool-name",
+        "constants-prefix",
+        "word-array-name",
+        "length-table-name",
+    }
+)
+_GPERF_LANGUAGES = frozenset({"KR-C", "C", "ANSI-C", "C++"})
+_GPERF_NAME_RE = r"[A-Za-z_][A-Za-z0-9_]*"
+
+
+def _gperf_lines(document: Path) -> list[str]:
+    """一份 gperf 关键词表 → 单元行（坏回空）。
+
+    .gperf 是 GNU gperf（完美哈希
+    函数生成器）输入：声明段、%%
+    、关键词段、可选 %% 与函数段；
+    声明段为空时首个 %% 可省、直
+    接写关键词。声明段含 %{ %}
+    原样 C 代码、% 声明（无参形
+    %compare-lengths、带参形
+    %switch=数、命名形 %define
+    名 值，名单按 gperf 手册全
+    表）、用户 struct（须为声明
+    段最后一件，首字段为 slot-
+    name 指定的 char * 字段，
+    %pic 时为 int；缩写形 struct
+    名; 表示已在别处声明），其前
+    可有 enum/typedef/前置 struct
+    类型件。关键词行首列起写、
+    无前导空白：简单名或 C 语法
+    双引号串（转义对账），其后以
+    分隔符（默认逗号，%delimiters
+    可改）带属性字段至行尾，属
+    性按顶层分隔符切分并对账引
+    号/字符字面量/括号配平；#
+    首列行为注释，% 首列行不得
+    出现在关键词段。关键词不许
+    重复（%ignore-case 时 ASCII
+    大小写等同），%7bit 时须全
+    ASCII，串内 NUL 转义须有
+    %compare-lengths；struct 全
+    定义时属性数不得超过字段数
+    减一。逐件带中文类别标签渲
+    染，原样代码与函数段只标存
+    在不渲染正文、不执行。未知
+    声明/重复声明/未闭合整份拒
+    绝。编码走 decode_local_text
+    单点；文件封顶 64MiB，行/字
+    数封顶同 Ragel。不调外部工
+    具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if "\x00" in text:
+        return []
+    if text.count("\n") > _MAX_GPERF_LINES:
+        return []
+    if len(text) > _MAX_GPERF_TEXT_CHARS:
+        return []
+    lines = text.splitlines()
+    units: list[str] = []
+    decls: dict[str, str] = {}
+    delimiters = [","]
+    struct_fields: list[str] | None = None
+    struct_seen = [False]
+    seen_keywords: set[str] = set()
+    keyword_count = [0]
+
+    def fail() -> None:
+        raise ValueError("gperf")
+
+    def is_name(value: str) -> bool:
+        return re.fullmatch(_GPERF_NAME_RE, value) is not None
+
+    def strip_trailing_comment(line: str) -> str:
+        # 声明行尾的 /* */ 或 // 注释
+        # 不算声明的一部分（串内不切：
+        # 声明值不含引号串，见各校验）。
+        cut = len(line)
+        for marker in (" /*", "\t/*", " //", "\t//"):
+            index = line.find(marker)
+            if index >= 0:
+                cut = min(cut, index)
+        return line[:cut].rstrip()
+
+    def parse_c_string(line: str, start: int) -> tuple[str, int]:
+        # line[start] 为开引号；回（解码
+        # 关键词， 闭引号后下标）。
+        # C 转义全表对账，八进制至多
+        # 三位、十六进制至少一位、
+        # \u/\U 定宽；未知转义拒绝。
+        out: list[str] = []
+        index = start + 1
+        simple = {
+            "a": "\a",
+            "b": "\b",
+            "f": "\f",
+            "n": "\n",
+            "r": "\r",
+            "t": "\t",
+            "v": "\v",
+            "\\": "\\",
+            "'": "'",
+            '"': '"',
+            "?": "?",
+        }
+        while index < len(line):
+            ch = line[index]
+            if ch == '"':
+                return "".join(out), index + 1
+            if ch != "\\":
+                out.append(ch)
+                index += 1
+                continue
+            index += 1
+            if index >= len(line):
+                fail()
+            esc = line[index]
+            if esc in simple:
+                out.append(simple[esc])
+                index += 1
+            elif esc in "01234567":
+                end = index
+                while end < len(line) and end < index + 3 and line[end] in "01234567":
+                    end += 1
+                out.append(chr(int(line[index:end], 8) & 0xFF))
+                index = end
+            elif esc == "x":
+                end = index + 1
+                while end < len(line) and line[end] in "0123456789abcdefABCDEF":
+                    end += 1
+                if end == index + 1:
+                    fail()
+                out.append(chr(int(line[index + 1 : end], 16) & 0xFF))
+                index = end
+            elif esc in "uU":
+                width = 4 if esc == "u" else 8
+                digits = line[index + 1 : index + 1 + width]
+                if len(digits) != width or any(
+                    c not in "0123456789abcdefABCDEF" for c in digits
+                ):
+                    fail()
+                code = int(digits, 16)
+                if code > 0x10FFFF or 0xD800 <= code <= 0xDFFF:
+                    fail()
+                out.append(chr(code))
+                index += 1 + width
+            else:
+                fail()
+        fail()
+        return "", index  # 不可达，安抚类型检查
+
+    def scan_literal(text_in: str, start: int) -> int:
+        # 属性字段内的串/字符字面量对
+        # 账，回闭合后下标；字符字面
+        # 量内容非空、转义同 C 口径。
+        quote = text_in[start]
+        if quote == '"':
+            _decoded, end = parse_c_string(text_in, start)
+            return end
+        index = start + 1
+        if index >= len(text_in):
+            fail()
+        count = 0
+        while index < len(text_in):
+            ch = text_in[index]
+            if ch == "'":
+                if count == 0:
+                    fail()
+                return index + 1
+            if ch == "\\":
+                index += 1
+                if index >= len(text_in):
+                    fail()
+                esc = text_in[index]
+                if esc in "abfnrtv\\'\"?":
+                    index += 1
+                elif esc in "01234567":
+                    end = index
+                    while (
+                        end < len(text_in)
+                        and end < index + 3
+                        and text_in[end] in "01234567"
+                    ):
+                        end += 1
+                    index = end
+                elif esc == "x":
+                    end = index + 1
+                    while end < len(text_in) and text_in[end] in (
+                        "0123456789abcdefABCDEF"
+                    ):
+                        end += 1
+                    if end == index + 1:
+                        fail()
+                    index = end
+                elif esc in "uU":
+                    width = 4 if esc == "u" else 8
+                    digits = text_in[index + 1 : index + 1 + width]
+                    if len(digits) != width or any(
+                        c not in "0123456789abcdefABCDEF" for c in digits
+                    ):
+                        fail()
+                    index += 1 + width
+                else:
+                    fail()
+            else:
+                index += 1
+            count += 1
+        fail()
+        return index  # 不可达
+
+    def split_top_level(text_in: str, separators: str) -> list[str]:
+        # 按顶层分隔符切分：引号串/字
+        # 符字面量内与 ()[]{} 嵌套内
+        # 的分隔符不切；括号须配平、
+        # 字面量须闭合。C++ 数字分隔
+        # 符 1'000 不当字符字面量。
+        parts: list[str] = []
+        depth = 0
+        start = 0
+        index = 0
+        pairs = {")": "(", "]": "[", "}": "{"}
+        stack: list[str] = []
+        while index < len(text_in):
+            ch = text_in[index]
+            if ch == '"':
+                index = scan_literal(text_in, index)
+                continue
+            if ch == "'":
+                prev = text_in[index - 1] if index > 0 else ""
+                nxt = text_in[index + 1] if index + 1 < len(text_in) else ""
+                if prev.isdigit() and nxt.isdigit():
+                    index += 1
+                    continue
+                index = scan_literal(text_in, index)
+                continue
+            if ch in "([{":
+                stack.append(ch)
+                depth += 1
+            elif ch in ")]}":
+                if not stack or stack[-1] != pairs[ch]:
+                    fail()
+                stack.pop()
+                depth -= 1
+            elif depth == 0 and ch in separators:
+                parts.append(text_in[start:index])
+                start = index + 1
+            index += 1
+        if stack:
+            fail()
+        parts.append(text_in[start:])
+        return parts
+
+    def strip_c_comments(text_in: str) -> str:
+        # 声明段类型件的注释剥除：串/
+        # 字符字面量内不动，未闭合块
+        # 注释拒绝；注释换成空格防粘连。
+        out: list[str] = []
+        index = 0
+        while index < len(text_in):
+            ch = text_in[index]
+            if ch in "\"'":
+                end = scan_literal(text_in, index)
+                out.append(text_in[index:end])
+                index = end
+                continue
+            if text_in.startswith("/*", index):
+                end = text_in.find("*/", index + 2)
+                if end < 0:
+                    fail()
+                out.append(" ")
+                index = end + 2
+                continue
+            if text_in.startswith("//", index):
+                end = text_in.find("\n", index)
+                index = len(text_in) if end < 0 else end
+                continue
+            out.append(ch)
+            index += 1
+        return "".join(out)
+
+    def collapse_ws(text_in: str) -> str:
+        # 折叠空白但不动串/字符字面
+        # 量内部（属性值原样保留）。
+        out: list[str] = []
+        index = 0
+        pending_space = False
+        while index < len(text_in):
+            ch = text_in[index]
+            if ch in " \t":
+                pending_space = bool(out)
+                index += 1
+                continue
+            if pending_space:
+                out.append(" ")
+                pending_space = False
+            if ch in "\"'":
+                end = scan_literal(text_in, index)
+                out.append(text_in[index:end])
+                index = end
+                continue
+            out.append(ch)
+            index += 1
+        return "".join(out)
+
+    def declarator_name(decl: str) -> tuple[str, str]:
+        # 一件字段声明 → (类型， 名)。
+        # 数组后缀与位域宽度先剥，函
+        # 数指针 (*名) 单独认，其余取
+        # 最后一个标识符为名。
+        body = decl.strip()
+        if not body:
+            fail()
+        # C++ 字段默认值 = 表达式不
+        # 影响字段名与计数，先剥掉
+        # （顶层等号，嵌套内不算）。
+        depth_eq = 0
+        for index, ch in enumerate(body):
+            if ch in "([{":
+                depth_eq += 1
+            elif ch in ")]}":
+                depth_eq -= 1
+            elif ch == "=" and depth_eq == 0:
+                if not body[index + 1 :].strip():
+                    fail()
+                body = body[:index].rstrip()
+                break
+        # 位域：顶层冒号后是宽度表达
+        # 式（嵌套 struct 内的冒号不
+        # 在顶层，split 已保证件内
+        # 冒号只可能是位域或标签）。
+        depth = 0
+        colon = -1
+        for index, ch in enumerate(body):
+            if ch in "([{":
+                depth += 1
+            elif ch in ")]}":
+                depth -= 1
+            elif ch == ":" and depth == 0:
+                colon = index
+        if colon >= 0:
+            width = body[colon + 1 :].strip()
+            if not width:
+                fail()
+            body = body[:colon].rstrip()
+        while body.endswith("]"):
+            open_index = body.rfind("[")
+            if open_index < 0:
+                fail()
+            body = body[:open_index].rstrip()
+        pointer = re.search(r"\(\s*\*\s*(" + _GPERF_NAME_RE + r")\s*\)", body)
+        if pointer:
+            return body[: pointer.start()].strip(), pointer.group(1)
+        names = list(re.finditer(_GPERF_NAME_RE, body))
+        if not names:
+            fail()
+        last = names[-1]
+        if last.end() != len(body):
+            fail()
+        return body[: last.start()].strip(), last.group(0)
+
+    def parse_struct_fields(body: str) -> list[tuple[str, str]]:
+        # struct 花括号内 → [(类型， 名)]
+        # 逐字段；嵌套类型声明件（只
+        # 声明类型、不占字段）跳过，
+        # 匿名成员拒绝（属性计数无从
+        # 对账）。多声明符逐个计数。
+        fields: list[tuple[str, str]] = []
+        for piece in split_top_level(body, ";"):
+            piece = piece.strip()
+            if not piece:
+                continue
+            if re.fullmatch(
+                r"(struct|union|enum)\s+" + _GPERF_NAME_RE + r"\s*\{.*\}",
+                piece,
+                re.DOTALL,
+            ):
+                continue
+            for decl in split_top_level(piece, ","):
+                decl = decl.strip()
+                if not decl:
+                    fail()
+                type_text, name = declarator_name(decl)
+                if fields and not type_text:
+                    # 多声明符的后续件继承
+                    # 首件类型，只记名。
+                    type_text = fields[-1][0]
+                if not type_text:
+                    fail()
+                fields.append((type_text, name))
+        if not fields:
+            fail()
+        names = [name for _type, name in fields]
+        if len(set(names)) != len(names):
+            fail()
+        return fields
+
+    def parse_type_components(text_in: str) -> None:
+        # 声明段类型件全量对账：最后
+        # 一件须是用户 struct，其前只
+        # 许 enum/typedef/前置 struct/
+        # 先行 struct 类型件。
+        nonlocal struct_fields
+        cleaned = strip_c_comments(text_in)
+        pieces = [piece.strip() for piece in split_top_level(cleaned, ";")]
+        pieces = [piece for piece in pieces if piece]
+        if not pieces:
+            return
+        for position, piece in enumerate(pieces):
+            last_piece = position == len(pieces) - 1
+            flat = " ".join(piece.split())
+            abbreviated = re.fullmatch(r"struct\s+(" + _GPERF_NAME_RE + r")", flat)
+            full = re.fullmatch(
+                r"(typedef\s+)?struct(?:\s+(" + _GPERF_NAME_RE + r"))?"
+                r"\s*\{(.*)\}(?:\s+(" + _GPERF_NAME_RE + r"))?",
+                piece.strip(),
+                re.DOTALL,
+            )
+            enum = re.fullmatch(
+                r"(typedef\s+)?enum(?:\s+(" + _GPERF_NAME_RE + r"))?"
+                r"\s*\{(.*)\}(?:\s+(" + _GPERF_NAME_RE + r"))?",
+                piece.strip(),
+                re.DOTALL,
+            )
+            if abbreviated:
+                units.append(f"结构 struct {abbreviated.group(1)};")
+                if last_piece:
+                    struct_seen[0] = True
+                    struct_fields = None
+                continue
+            if full:
+                typedef_mark, tag, body, alias = full.groups()
+                if typedef_mark:
+                    if not alias:
+                        fail()
+                elif alias:
+                    # struct { ... } 变量; 不是
+                    # 类型声明，gperf 不认。
+                    fail()
+                if not tag and not alias:
+                    fail()
+                fields = parse_struct_fields(body)
+                display = tag or alias
+                names = ", ".join(name for _type, name in fields)
+                units.append(f"结构 struct {display} {{ {names} }}")
+                if last_piece:
+                    struct_seen[0] = True
+                    struct_fields = [name for _type, name in fields]
+                    first_type, first_name = fields[0]
+                    slot = decls.get("slot-name", "name")
+                    if first_name != slot:
+                        fail()
+                    if "pic" in decls:
+                        if "*" in first_type or not re.search(r"\bint\b", first_type):
+                            fail()
+                    elif "char" in first_type:
+                        if "*" not in first_type:
+                            fail()
+                    elif re.search(r"\bint\b", first_type) and "*" not in first_type:
+                        # 无 %pic 的 int 首字段
+                        # 可能靠命令行 -P，文件
+                        # 内无从判定，放行。
+                        pass
+                    else:
+                        fail()
+                continue
+            if enum:
+                _typedef_mark, tag, body, alias = enum.groups()
+                if not tag and not alias:
+                    fail()
+                enumerators: list[str] = []
+                for item in split_top_level(body, ","):
+                    item = item.strip()
+                    if not item:
+                        continue
+                    name = item.split("=", 1)[0].strip()
+                    if not is_name(name):
+                        fail()
+                    enumerators.append(name)
+                if not enumerators:
+                    fail()
+                if len(set(enumerators)) != len(enumerators):
+                    fail()
+                display = tag or alias
+                units.append(f"枚举 enum {display} {{ {', '.join(enumerators)} }}")
+                continue
+            if flat.startswith("typedef ") and not last_piece:
+                if len(flat) > 500:
+                    fail()
+                units.append(f"类型 {flat};")
+                continue
+            fail()
+        if not struct_seen[0]:
+            # 类型件存在却无 struct 收尾
+            # （如只有 enum）：声明段形
+            # 不符，整份拒绝。
+            fail()
+
+    def parse_declaration(line: str) -> None:
+        if line.startswith("%delimiters="):
+            # 分隔符可为字面制表符，整
+            # 行 strip 会把它吃掉，单独
+            # 取等号后原文（仅剥行尾空
+            # 格与等号后格式空格）。
+            if "delimiters" in decls:
+                fail()
+            value = line[len("%delimiters=") :].rstrip(" ")
+            if value.strip(" \t"):
+                value = value.lstrip(" ")
+            if not value or len(set(value)) != len(value):
+                fail()
+            for ch in value:
+                if ch.isalnum() or ch in '"\\#%' or ord(ch) < 0x20 and ch != "\t":
+                    fail()
+            delimiters[0] = value
+            decls["delimiters"] = value
+            shown = value.replace("\t", "\\t").replace(" ", "␣")
+            units.append(f"声明 %delimiters={shown}")
+            return
+        body = strip_trailing_comment(line[1:].strip())
+        if not body:
+            fail()
+        if body.startswith("define ") or body == "define":
+            rest = body[len("define") :].strip()
+            match = re.match(r"([a-z][a-z0-9-]*)\s*(?:=\s*|\s+)?(.*)$", rest, re.DOTALL)
+            if not match:
+                fail()
+            name, value = match.group(1), match.group(2).strip()
+            if name not in _GPERF_DEFINE_NAMES:
+                fail()
+            if name in decls:
+                fail()
+            if name == "initializer-suffix":
+                if not value.startswith(","):
+                    fail()
+                suffix_fields = split_top_level(value[1:], ",")
+                if any(not field.strip() for field in suffix_fields):
+                    fail()
+                value = ", " + ", ".join(field.strip() for field in suffix_fields)
+            elif name == "constants-prefix":
+                if value and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value):
+                    fail()
+            elif name == "class-name":
+                if not re.fullmatch(
+                    _GPERF_NAME_RE + r"(::" + _GPERF_NAME_RE + r")*", value
+                ):
+                    fail()
+            elif not is_name(value):
+                fail()
+            decls[name] = value
+            units.append(f"声明 %define {name} {value}".rstrip())
+            return
+        match = re.match(r"([a-z0-9][a-z0-9-]*)\s*(?:=\s*(.*))?$", body, re.DOTALL)
+        if not match:
+            fail()
+        name, value = match.group(1), match.group(2)
+        if name in decls:
+            fail()
+        if name in _GPERF_FLAG_DECLS:
+            if value is not None:
+                fail()
+            decls[name] = ""
+            units.append(f"声明 %{name}")
+            return
+        if name not in _GPERF_VALUE_DECLS or value is None:
+            fail()
+        value = value.strip()
+        if name == "language":
+            if value not in _GPERF_LANGUAGES:
+                fail()
+        elif name == "switch":
+            if not value.isdigit() or not 1 <= int(value) <= 100_000:
+                fail()
+            value = str(int(value))
+        elif name == "delimiters":
+            # 带格式空格的形（%delimiters
+            # = ,）走这里，制表符形已在
+            # 上面单独处理。
+            if not value or len(set(value)) != len(value):
+                fail()
+            for ch in value:
+                if ch.isalnum() or ch in '"\\#%' or ord(ch) < 0x20:
+                    fail()
+            delimiters[0] = value
+        decls[name] = value
+        shown = value.replace("\t", "\\t")
+        units.append(f"声明 %{name}={shown}")
+
+    def parse_keyword(line: str) -> None:
+        if line[0] in " \t":
+            fail()
+        if line.startswith('"'):
+            decoded, end = parse_c_string(line, 0)
+            shown = line[:end]
+            rest = line[end:]
+        else:
+            end = 0
+            while end < len(line):
+                ch = line[end]
+                if ch in " \t" or ch in delimiters[0]:
+                    break
+                end += 1
+            shown = line[:end]
+            decoded = shown
+            rest = line[end:]
+            if (
+                not shown
+                or '"' in shown
+                or "\\" in shown
+                or shown.startswith(("#", "%", "/*", "//"))
+                or any(not ch.isprintable() for ch in shown)
+            ):
+                fail()
+        if not decoded:
+            fail()
+        if "\x00" in decoded and "compare-lengths" not in decls:
+            fail()
+        if "7bit" in decls and any(ord(ch) > 127 for ch in decoded):
+            fail()
+        key = decoded
+        if "ignore-case" in decls:
+            key = "".join(
+                chr(ord(ch) + 32) if "A" <= ch <= "Z" else ch for ch in decoded
+            )
+        if key in seen_keywords:
+            fail()
+        seen_keywords.add(key)
+        attributes: list[str] = []
+        if rest.strip(" \t"):
+            if rest[0] in delimiters[0]:
+                attr_text = rest[1:]
+            else:
+                stripped_rest = rest.strip(" \t")
+                if stripped_rest[0] not in delimiters[0]:
+                    fail()
+                attr_text = stripped_rest[1:]
+            fields = split_top_level(attr_text, delimiters[0])
+            for position, field in enumerate(fields):
+                field = field.strip()
+                if not field:
+                    # 尾随分隔符容忍（C 初
+                    # 始化式同口径），中间空
+                    # 字段拒绝。
+                    if position != len(fields) - 1:
+                        fail()
+                    continue
+                if field.startswith("#") or any(
+                    not ch.isprintable() and ch != "\t" for ch in field
+                ):
+                    fail()
+                attributes.append(collapse_ws(field))
+        if struct_fields is not None and len(attributes) > len(struct_fields) - 1:
+            fail()
+        keyword_count[0] += 1
+        rendered = f"关键词 {shown}"
+        if attributes:
+            rendered += ", " + ", ".join(attributes)
+        units.append(rendered)
+
+    def is_separator(line: str) -> bool:
+        return line.rstrip(" \t") == "%%"
+
+    def starts_type_piece(line: str) -> bool:
+        return re.match(
+            r"(typedef\s+)?(struct|enum)\b", line
+        ) is not None or line.startswith(("/*", "//"))
+
+    try:
+        # 定位首个 %%（%{ %} 原样块内
+        # 的 %% 行不算分隔符），并判
+        # 定声明段是否省略：首个 %%
+        # 之前出现 % 声明/原样块/类
+        # 型件即声明段在场。
+        first_sep: int | None = None
+        declarations_present = False
+        in_verbatim = False
+        for index, line in enumerate(lines):
+            if in_verbatim:
+                if line.rstrip(" \t") == "%}":
+                    in_verbatim = False
+                continue
+            if line.rstrip(" \t") == "%{":
+                declarations_present = True
+                in_verbatim = True
+                continue
+            if is_separator(line):
+                first_sep = index
+                break
+            if line.startswith("%") or starts_type_piece(line):
+                declarations_present = True
+        if in_verbatim:
+            fail()
+        if declarations_present and first_sep is None:
+            fail()
+
+        index = 0
+        if declarations_present:
+            type_lines: list[str] = []
+            type_started = False
+            while index < len(lines) and not is_separator(lines[index]):
+                line = lines[index]
+                stripped = line.strip()
+                if (
+                    not stripped
+                    or line.startswith("#")
+                    and not re.match(
+                        r"#\s*(include|define|ifdef|ifndef|endif|pragma|undef|"
+                        r"error|warning|if|else|elif)\b",
+                        line,
+                    )
+                ):
+                    index += 1
+                    continue
+                if line.startswith("#"):
+                    if type_started:
+                        fail()
+                    units.append("声明代码 { 代码 }")
+                    index += 1
+                    continue
+                if line.rstrip(" \t") == "%{":
+                    if type_started:
+                        fail()
+                    end = index + 1
+                    while end < len(lines) and lines[end].rstrip(" \t") != "%}":
+                        end += 1
+                    if end >= len(lines):
+                        fail()
+                    if not any(part.strip() for part in lines[index + 1 : end]):
+                        fail()
+                    units.append("声明代码 { 代码 }")
+                    index = end + 1
+                    continue
+                if line.startswith("%"):
+                    if type_started:
+                        # struct 须为声明段最
+                        # 后一件，其后不许再有
+                        # % 声明或原样块。
+                        fail()
+                    parse_declaration(line)
+                    index += 1
+                    continue
+                type_started = True
+                type_lines.append(line)
+                index += 1
+            if index >= len(lines):
+                fail()
+            if type_lines:
+                parse_type_components("\n".join(type_lines))
+            # 声明间对账：依赖 struct 的
+            # 声明在无 struct 时无从生效
+            # （命令行 -t 也要求文件内有
+            # struct），%struct-type 本身
+            # 更是明说须有 struct。
+            if not struct_seen[0] and any(
+                name in decls
+                for name in (
+                    "struct-type",
+                    "slot-name",
+                    "initializer-suffix",
+                    "omit-struct-type",
+                )
+            ):
+                fail()
+            index += 1  # 跳过首个 %%
+        # 关键词段：至下一个 %% 或文件尾。
+        while index < len(lines) and not is_separator(lines[index]):
+            line = lines[index]
+            if line.strip() and not line.startswith("#"):
+                if line.startswith("%"):
+                    fail()
+                parse_keyword(line)
+            index += 1
+        if keyword_count[0] == 0:
+            fail()
+        if index < len(lines):
+            # 函数段原样保留，只标存在。
+            if any(part.strip() for part in lines[index + 1 :]):
+                units.append("函数代码 { 代码 }")
+    except (ValueError, IndexError, RecursionError):
+        return []
+    rendered_lines = [f"gperf 关键词表 {document.stem}", *units]
+    if len(rendered_lines) > _MAX_GPERF_LINES:
+        return []
+    if sum(len(line) for line in rendered_lines) > _MAX_GPERF_TEXT_CHARS:
+        return []
+    return rendered_lines
+
+
+def _expand_gperf(document: Path) -> list[tuple[str, str]]:
+    """展开 gperf 关键词表 → [(text, URL)]。
+
+    与 Ragel 同缓存口径
+    （ADR-1100）：关键词表抽成单
+    个纯文本 .txt 进
+    typetype-import-gperf 缓存；
+    坏文件/无关键词回 []，调用方
+    按空包承接。只读本地文件，不
+    调外部工具。行/字数封顶同
+    Ragel。
+    """
+    if not document.name.lower().endswith(GPERF_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-gperf")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "gperf", _gperf_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -89222,6 +90077,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_ragel(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(GPERF_SUFFIXES):
+            # ADR-1100：gperf 抽成单
+            # 个文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_gperf(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
