@@ -2490,6 +2490,12 @@ PEGGY_SUFFIXES = (".pegjs", ".peggy")
 # 判定一律 name.lower().endswith；
 # 形不符整份拒绝，不调外部工具。
 OHM_SUFFIXES = (".ohm",)
+# Langium 后缀（ADR-1090）：
+# .langium 是 Langium 解析器
+# 文法（与 Ohm 同族）。判定一
+# 律 name.lower().endswith；
+# 形不符整份拒绝，不调外部工具。
+LANGIUM_SUFFIXES = (".langium",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3986,6 +3992,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1089：夹内 Ohm 同
                 # 顶层口径展开，正文占原位置。
                 for member_kind, member_url in _expand_ohm(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(LANGIUM_SUFFIXES):
+                # ADR-1090：夹内 Langium
+                # 同顶层口径展开，正文占原位置。
+                for member_kind, member_url in _expand_langium(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -80204,6 +80216,610 @@ def _expand_ohm(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Ohm", _ohm_lines(document))
 
 
+# ---- Langium 展开（ADR-1090） ----
+_MAX_LANGIUM_LINES = 100_000
+_MAX_LANGIUM_TEXT_CHARS = 16_000_000
+_LANGIUM_PRIMITIVES = ("string", "number", "boolean", "bigint", "Date")
+_LANGIUM_RESERVED = frozenset(
+    {
+        "grammar",
+        "import",
+        "entry",
+        "fragment",
+        "infix",
+        "on",
+        "terminal",
+        "hidden",
+        "interface",
+        "type",
+        "extends",
+        "returns",
+        "infers",
+        "infer",
+        "assoc",
+        "left",
+        "right",
+        "current",
+        "true",
+        "false",
+    }
+)
+
+
+def _langium_lines(document: Path) -> list[str]:
+    """一份 Langium 文法 → 单元行（坏回空）。
+
+    .langium 是 Langium（TypeScript
+    生态、与 Ohm/Peggy 同族的解析器
+    文法生成器）文法文件：可选首行
+    grammar Name 语言声明、import
+    '路径'; 导入（不读外部文件），
+    声明含 entry 入口规则（至多一
+    条）、fragment 片段规则、infix
+    中缀规则、(hidden)? terminal 终
+    结符规则、interface 接口、type
+    类型别名与普通句法/数据类型规
+    则。规则体为 EBNF 备选（| 分
+    隔、序列空白并置、& 无序组），
+    元素含赋值 =/+=/?=、关键字、
+    规则调用（可带 <守卫实参>）、
+    交叉引用 [+Type:TOKEN]、分组、
+    动作 {infer? Type(.属性=
+    current)?}、守卫 <条件> 前缀，
+    后缀基数 ?/*/+ 至多一个；终结
+    符体为 JS 正则字面量或 EBNF
+    （字符区间 'a'..'z'、通配 .、
+    否定 !、until ->）。// 与
+    /* */ 注释。逐声明带中文类别
+    标签渲染、备选逐行，只渲染不
+    验证引用/类型/导入目标存在。
+    编码走 decode_local_text 单
+    点；文件封顶 64MiB，行/字数封
+    顶同 Ohm。至少一条声明；声明
+    名不许重复或用保留字、入口至
+    多一条、守卫形参/接口属性/继
+    承不许重复；空备选/空分组、双
+    重基数、空关键字或含空白、区
+    间倒置、坏正则/标志、未闭合字
+    符串/分组/注释整份拒绝；不调
+    外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_LANGIUM_LINES:
+        return []
+    if len(text) > _MAX_LANGIUM_TEXT_CHARS:
+        return []
+    size = len(text)
+    cursor = [0]
+
+    def fail() -> None:
+        raise ValueError("langium")
+
+    def skip_space() -> None:
+        while cursor[0] < size:
+            char = text[cursor[0]]
+            if char in " \t\r\n\v\f\ufeff":
+                cursor[0] += 1
+            elif text.startswith("//", cursor[0]):
+                end = text.find("\n", cursor[0])
+                cursor[0] = size if end < 0 else end
+            elif text.startswith("/*", cursor[0]):
+                end = text.find("*/", cursor[0] + 2)
+                if end < 0:
+                    fail()
+                cursor[0] = end + 2
+            else:
+                return
+
+    def peek() -> str:
+        skip_space()
+        return text[cursor[0]] if cursor[0] < size else ""
+
+    def parse_name() -> str:
+        skip_space()
+        start = cursor[0]
+        if start >= size or not (
+            text[start] == "_" or text[start].isascii() and text[start].isalpha()
+        ):
+            fail()
+        cursor[0] += 1
+        while cursor[0] < size:
+            char = text[cursor[0]]
+            if char == "_" or char.isascii() and char.isalnum():
+                cursor[0] += 1
+            else:
+                break
+        return text[start : cursor[0]]
+
+    def peek_word(word: str) -> bool:
+        skip_space()
+        if not text.startswith(word, cursor[0]):
+            return False
+        end = cursor[0] + len(word)
+        if end < size and (
+            text[end] == "_" or text[end].isascii() and text[end].isalnum()
+        ):
+            return False
+        return True
+
+    def eat_word(word: str) -> bool:
+        if peek_word(word):
+            cursor[0] += len(word)
+            return True
+        return False
+
+    def expect(char: str) -> None:
+        if peek() != char:
+            fail()
+        cursor[0] += 1
+
+    def parse_string() -> str:
+        skip_space()
+        if cursor[0] >= size or text[cursor[0]] not in "'\"":
+            fail()
+        quote = text[cursor[0]]
+        end = cursor[0] + 1
+        while end < size and text[end] != quote:
+            if text[end] in "\r\n":
+                fail()
+            end += 1
+        if end >= size:
+            fail()
+        value = text[cursor[0] + 1 : end]
+        cursor[0] = end + 1
+        return quote + value + quote
+
+    def string_value(rendered: str) -> str:
+        return rendered[1:-1]
+
+    def parse_regex() -> str:
+        skip_space()
+        start = cursor[0]
+        if start >= size or text[start] != "/":
+            fail()
+        pos = start + 1
+        in_class = False
+        while pos < size:
+            char = text[pos]
+            if char in "\r\n":
+                fail()
+            if char == "\\":
+                pos += 2
+                continue
+            if char == "[":
+                in_class = True
+            elif char == "]":
+                in_class = False
+            elif char == "/" and not in_class:
+                break
+            pos += 1
+        if pos >= size or pos == start + 1:
+            fail()
+        pos += 1
+        flags_start = pos
+        while pos < size and text[pos].isascii() and text[pos].isalpha():
+            pos += 1
+        flags = text[flags_start:pos]
+        if len(set(flags)) != len(flags) or any(
+            flag not in "dgimsuvy" for flag in flags
+        ):
+            fail()
+        cursor[0] = pos
+        return text[start:pos]
+
+    def parse_guard_expr() -> str:
+        parts = [parse_guard_atom()]
+        while True:
+            skip_space()
+            if cursor[0] < size and text[cursor[0]] in "&|":
+                operator = text[cursor[0]]
+                cursor[0] += 1
+                parts.append(operator)
+                parts.append(parse_guard_atom())
+            else:
+                return " ".join(parts)
+
+    def parse_guard_atom() -> str:
+        negated = ""
+        if peek() == "!":
+            cursor[0] += 1
+            negated = "!"
+        name = parse_name()
+        return negated + name
+
+    def parse_guard_params() -> list[str]:
+        params: list[str] = []
+        if peek() == "<":
+            cursor[0] += 1
+            params.append(parse_name())
+            while peek() == ",":
+                cursor[0] += 1
+                params.append(parse_name())
+            expect(">")
+            if len(set(params)) != len(params):
+                fail()
+            if any(param in _LANGIUM_RESERVED for param in params):
+                fail()
+        return params
+
+    def parse_cardinality() -> str:
+        skip_space()
+        if cursor[0] < size and text[cursor[0]] in "?*+":
+            # ?= 是赋值不是基数，由调用方先行判定。
+            if text.startswith("?=", cursor[0]):
+                return ""
+            card = text[cursor[0]]
+            cursor[0] += 1
+            skip_space()
+            if cursor[0] < size and text[cursor[0]] in "?*+":
+                if not text.startswith("?=", cursor[0]):
+                    fail()
+            return card
+        return ""
+
+    def parse_primary(terminal_mode: bool) -> str:
+        char = peek()
+        if char in "'\"":
+            rendered = parse_string()
+            value = string_value(rendered)
+            if not value:
+                fail()
+            if not terminal_mode and any(c.isspace() for c in value):
+                fail()
+            skip_space()
+            if terminal_mode and text.startswith("..", cursor[0]):
+                cursor[0] += 2
+                high = parse_string()
+                high_value = string_value(high)
+                if len(value) != 1 or len(high_value) != 1:
+                    fail()
+                if ord(value) > ord(high_value):
+                    fail()
+                return f"{rendered}..{high}"
+            return rendered
+        if char == "(":
+            cursor[0] += 1
+            alternatives = parse_alternatives(terminal_mode)
+            expect(")")
+            return "( " + " | ".join(alternatives) + " )"
+        if char == "[" and not terminal_mode:
+            cursor[0] += 1
+            multi = ""
+            if peek() == "+":
+                cursor[0] += 1
+                multi = "+"
+            target = parse_name()
+            token = ""
+            if peek() == ":":
+                cursor[0] += 1
+                token = ":" + parse_name()
+            expect("]")
+            return f"[{multi}{target}{token}]"
+        if char == "{" and not terminal_mode:
+            cursor[0] += 1
+            infer = "infer " if eat_word("infer") else ""
+            type_name = parse_name()
+            suffix = ""
+            if peek() == ".":
+                cursor[0] += 1
+                prop = parse_name()
+                expect("=")
+                if not eat_word("current"):
+                    fail()
+                suffix = f".{prop}=current"
+            expect("}")
+            return "{" + infer + type_name + suffix + "}"
+        if char == "." and terminal_mode:
+            cursor[0] += 1
+            return "."
+        if char == "!" and terminal_mode:
+            cursor[0] += 1
+            return "!" + parse_primary(terminal_mode)
+        name = parse_name()
+        if name in _LANGIUM_RESERVED:
+            fail()
+        rendered = name
+        if not terminal_mode and peek() == "<":
+            cursor[0] += 1
+            rendered += "<" + parse_guard_expr() + ">"
+            expect(">")
+        return rendered
+
+    def parse_element(terminal_mode: bool) -> str:
+        if not terminal_mode and peek() == "<":
+            cursor[0] += 1
+            guard = parse_guard_expr()
+            expect(">")
+            return f"<{guard}> " + parse_element(terminal_mode)
+        # 赋值须先于规则调用判定：名字后跟 =/+=/?=。
+        if not terminal_mode:
+            skip_space()
+            save = cursor[0]
+            try:
+                name = parse_name()
+            except ValueError:
+                name = ""
+            if name:
+                skip_space()
+                operator = ""
+                for candidate in ("+=", "?=", "="):
+                    if text.startswith(candidate, cursor[0]) and not text.startswith(
+                        "==", cursor[0]
+                    ):
+                        operator = candidate
+                        break
+                if operator:
+                    cursor[0] += len(operator)
+                    rhs = parse_primary(terminal_mode)
+                    if operator == "?=" and rhs[0] not in "'\"":
+                        fail()
+                    return f"{name}{operator}{rhs}" + parse_cardinality()
+            cursor[0] = save
+        rendered = parse_primary(terminal_mode)
+        return rendered + parse_cardinality()
+
+    def parse_sequence(terminal_mode: bool) -> str:
+        parts = [parse_element(terminal_mode)]
+        while True:
+            char = peek()
+            if char in "|;)" or not char:
+                return "".join(parts)
+            if char == "&" and not terminal_mode:
+                cursor[0] += 1
+                parts.append(" & " + parse_element(terminal_mode))
+                continue
+            if terminal_mode and text.startswith("->", cursor[0]):
+                cursor[0] += 2
+                parts.append(" -> " + parse_element(terminal_mode))
+                continue
+            parts.append(" " + parse_element(terminal_mode))
+
+    def parse_alternatives(terminal_mode: bool) -> list[str]:
+        alternatives = [parse_sequence(terminal_mode)]
+        while peek() == "|":
+            cursor[0] += 1
+            alternatives.append(parse_sequence(terminal_mode))
+        return alternatives
+
+    def parse_body(terminal_mode: bool) -> list[str]:
+        alternatives = parse_alternatives(terminal_mode)
+        expect(";")
+        return alternatives
+
+    def parse_returns() -> str:
+        if eat_word("returns"):
+            return " returns " + parse_name()
+        if eat_word("infers"):
+            return " infers " + parse_name()
+        return ""
+
+    def decl_name(seen: set[str]) -> str:
+        name = parse_name()
+        if name in _LANGIUM_RESERVED or name in _LANGIUM_PRIMITIVES:
+            fail()
+        if name in seen:
+            fail()
+        seen.add(name)
+        return name
+
+    def parse_type_union() -> list[str]:
+        alternatives = [parse_type_atom()]
+        while peek() == "|":
+            cursor[0] += 1
+            alternatives.append(parse_type_atom())
+        return alternatives
+
+    def parse_type_atom() -> str:
+        char = peek()
+        if char in "'\"":
+            rendered = parse_string()
+            if not string_value(rendered):
+                fail()
+            return rendered
+        if char == "(":
+            cursor[0] += 1
+            inner = " | ".join(parse_type_union())
+            expect(")")
+            rendered = f"( {inner} )"
+        else:
+            ref = ""
+            if char == "@":
+                cursor[0] += 1
+                ref = "@"
+            rendered = ref + parse_name()
+        while peek() == "[":
+            cursor[0] += 1
+            expect("]")
+            rendered += "[]"
+        return rendered
+
+    try:
+        units: list[str] = []
+        seen: set[str] = set()
+        declarations = 0
+        entry_seen = False
+        first = True
+        while peek():
+            if peek_word("grammar"):
+                if not first:
+                    fail()
+                cursor[0] += len("grammar")
+                units.append(f"语言 {decl_name(set())}")
+            elif eat_word("import"):
+                path = parse_string()
+                if not string_value(path):
+                    fail()
+                if peek() == ";":
+                    cursor[0] += 1
+                units.append(f"导入 {path}")
+            elif peek_word("interface"):
+                cursor[0] += len("interface")
+                name = decl_name(seen)
+                header = f"接口 {name}"
+                if eat_word("extends"):
+                    parents = [parse_name()]
+                    while peek() == ",":
+                        cursor[0] += 1
+                        parents.append(parse_name())
+                    if len(set(parents)) != len(parents):
+                        fail()
+                    header += " extends " + ", ".join(parents)
+                expect("{")
+                units.append(header)
+                props: set[str] = set()
+                while peek() != "}":
+                    if not peek():
+                        fail()
+                    prop = parse_name()
+                    if prop in props:
+                        fail()
+                    props.add(prop)
+                    optional = ""
+                    if peek() == "?":
+                        cursor[0] += 1
+                        optional = "?"
+                    expect(":")
+                    types = parse_type_union()
+                    if peek() == ";":
+                        cursor[0] += 1
+                    units.append(f"  属性 {prop}{optional}: " + " | ".join(types))
+                cursor[0] += 1
+                units.append("结束")
+                declarations += 1
+            elif peek_word("type"):
+                cursor[0] += len("type")
+                name = decl_name(seen)
+                expect("=")
+                alternatives = parse_type_union()
+                if peek() == ";":
+                    cursor[0] += 1
+                units.append(f"类型别名 {name} =")
+                units.extend(f"  备选 {alt}" for alt in alternatives)
+                units.append("结束")
+                declarations += 1
+            elif peek_word("hidden") or peek_word("terminal"):
+                hidden = eat_word("hidden")
+                if not eat_word("terminal"):
+                    fail()
+                name = decl_name(seen)
+                returns = ""
+                if eat_word("returns"):
+                    primitive = parse_name()
+                    if primitive not in _LANGIUM_PRIMITIVES:
+                        fail()
+                    returns = f" returns {primitive}"
+                expect(":")
+                if peek() == "/":
+                    alternatives = [parse_regex()]
+                    expect(";")
+                else:
+                    alternatives = parse_body(terminal_mode=True)
+                label = "隐藏终结符规则" if hidden else "终结符规则"
+                units.append(f"{label} {name}{returns}:")
+                units.extend(f"  备选 {alt}" for alt in alternatives)
+                units.append("结束")
+                declarations += 1
+            elif peek_word("infix"):
+                cursor[0] += len("infix")
+                name = decl_name(seen)
+                returns = parse_returns()
+                if not eat_word("on"):
+                    fail()
+                primary = parse_name()
+                expect(":")
+                units.append(f"中缀规则 {name}{returns} on {primary}:")
+                while True:
+                    assoc = ""
+                    if eat_word("left"):
+                        assoc = "left "
+                    elif eat_word("right"):
+                        assoc = "right "
+                    if assoc:
+                        if not eat_word("assoc"):
+                            fail()
+                        assoc += "assoc "
+                    operators = [parse_string()]
+                    if not string_value(operators[0]):
+                        fail()
+                    while peek() == "|":
+                        cursor[0] += 1
+                        operator = parse_string()
+                        if not string_value(operator):
+                            fail()
+                        operators.append(operator)
+                    units.append("  层级 " + assoc + " | ".join(operators))
+                    if peek() == ">":
+                        cursor[0] += 1
+                        continue
+                    break
+                expect(";")
+                units.append("结束")
+                declarations += 1
+            else:
+                label = "句法规则"
+                if eat_word("entry"):
+                    if entry_seen:
+                        fail()
+                    entry_seen = True
+                    label = "入口规则"
+                elif eat_word("fragment"):
+                    label = "片段规则"
+                name = decl_name(seen)
+                params = parse_guard_params()
+                returns = parse_returns()
+                if label == "句法规则" and returns.startswith(" returns "):
+                    if returns.removeprefix(" returns ") in _LANGIUM_PRIMITIVES:
+                        label = "数据类型规则"
+                expect(":")
+                alternatives = parse_body(terminal_mode=False)
+                head = f"{label} {name}"
+                if params:
+                    head += "<" + ", ".join(params) + ">"
+                head += returns + ":"
+                units.append(head)
+                units.extend(f"  备选 {alt}" for alt in alternatives)
+                units.append("结束")
+                declarations += 1
+            first = False
+        if declarations == 0:
+            fail()
+    except (ValueError, RecursionError):
+        return []
+    rendered = [f"Langium 文法 {document.stem}", *units]
+    if len(rendered) > _MAX_LANGIUM_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_LANGIUM_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_langium(document: Path) -> list[tuple[str, str]]:
+    """展开 Langium 文法 → [(text, URL)]。
+
+    与 Ohm 同缓存口径
+    （ADR-1090）：文法抽成单个纯
+    文本 .txt 进
+    typetype-import-langium 缓
+    存；坏文件/无单元回 []，调用
+    方按空包承接。只读本地文件，
+    不调外部工具。行/字数封顶同
+    Ohm。
+    """
+    if not document.name.lower().endswith(LANGIUM_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-langium")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Langium", _langium_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -82410,6 +83026,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_ohm(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(LANGIUM_SUFFIXES):
+            # ADR-1090：Langium 抽成
+            # 单个文本进文本组（占原文件在
+            # 队列中的位置）；不存在的无从
+            # 展开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_langium(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
