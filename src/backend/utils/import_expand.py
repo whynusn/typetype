@@ -2540,6 +2540,12 @@ BISON_SUFFIXES = (".y", ".ypp")
 # name.lower().endswith；形不
 # 符整份拒绝，不调外部工具。
 FLEX_SUFFIXES = (".l", ".lex")
+# re2c 后缀（ADR-1098）：.re 是
+# re2c 词法规格（宿主代码与
+# /*!re2c*/ 块交错）。判定一律
+# name.lower().endswith；形不
+# 符整份拒绝，不调外部工具。
+RE2C_SUFFIXES = (".re",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4085,6 +4091,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_flex(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(RE2C_SUFFIXES):
+                # ADR-1098：夹内 re2c
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_re2c(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -85072,6 +85085,846 @@ def _expand_flex(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Flex", _flex_lines(document))
 
 
+# ---- re2c 展开（ADR-1098） ----
+_MAX_RE2C_LINES = 100_000
+_MAX_RE2C_TEXT_CHARS = 16_000_000
+_RE2C_AUX_BLOCKS = frozenset(
+    {
+        "max",
+        "maxnmatch",
+        "stags",
+        "mtags",
+        "getstate",
+        "conditions",
+        "types",
+    }
+)
+_RE2C_MAIN_BLOCKS = frozenset({"local", "rules", "use"})
+
+
+def _re2c_lines(document: Path) -> list[str]:
+    """一份 re2c 词法 → 单元行（坏回空）。
+
+    .re 是 re2c（词法分析器生成
+    器，宿主语言预处理器）规格文
+    件：宿主代码与特殊注释块交
+    错——全局块 /*!re2c[:名] */、
+    本地块 /*!local:re2c */、规则
+    块 /*!rules:re2c */、复用块
+    /*!use:re2c */，辅助指令块
+    max/maxnmatch/stags/mtags/
+    getstate/conditions/types，
+    include/header/ignore 指令。
+    块内语句：配置 re2c:... =
+    值;、定义 名 = 正则;、规则
+    正则 { 动作 } 或正则 := 动
+    作，含默认规则 *、输入结束
+    规则 $、条件前缀 <条件,...>
+    与 =>/:=> 转移、<!条件> 前
+    置动作、!use:名; 与
+    !include "文件"; 指令。正
+    则按 re2c 语法对账（双/单引
+    号串、字符类与差集 \\、.、
+    重复、分组、|、/ 前瞻、名引
+    用、@/# 标签）。逐块逐声明带
+    中文类别标签渲染、规则逐
+    行；宿主代码与动作只标存在
+    不渲染正文、不执行，include
+    只标路径不跟随读取。定义须
+    先声明后引用且同作用域不许
+    重定义（全局块定义进全局作
+    用域、本地/规则/复用块局部
+    作用域），复用引用的规则块
+    须已定义，块名不许重复，一
+    个块内条件模式与普通模式不
+    许混排，转移目标条件须在块
+    内出现，未知指令/未闭合整份
+    拒绝。编码走
+    decode_local_text 单点；文
+    件封顶 64MiB，行/字数封顶
+    同 Flex。不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_RE2C_LINES:
+        return []
+    if len(text) > _MAX_RE2C_TEXT_CHARS:
+        return []
+    size = len(text)
+    pos = [0]
+    units: list[str] = []
+    global_defs: set[str] = set()
+    named_blocks: set[str] = set()
+    rules_blocks: dict[str, set[str]] = {}
+    last_rules_defs: set[str] | None = None
+    stats = {"main_blocks": 0, "rules": 0}
+    header_open = [False]
+    aux_refs: list[str] = []
+
+    def fail() -> None:
+        raise ValueError("re2c")
+
+    def peek(offset: int = 0) -> str:
+        index = pos[0] + offset
+        return text[index] if index < size else ""
+
+    def starts(token: str) -> bool:
+        return text.startswith(token, pos[0])
+
+    def skip_ws_comments() -> None:
+        while True:
+            while peek() and peek() in " \t\r\n":
+                pos[0] += 1
+            if starts("//"):
+                end = text.find("\n", pos[0])
+                pos[0] = size if end < 0 else end + 1
+                continue
+            return
+
+    def read_name() -> str:
+        start = pos[0]
+        if not (peek().isalpha() or peek() == "_"):
+            fail()
+        while peek().isalnum() or peek() == "_":
+            pos[0] += 1
+        return text[start : pos[0]]
+
+    def collapse(chunk: str) -> str:
+        # 折叠串/类外的空白串为单个空格，
+        # 串与字符类内的空白原样保留。
+        out: list[str] = []
+        index = 0
+        pending_space = False
+        while index < len(chunk):
+            char = chunk[index]
+            if char in "\"'[":
+                if pending_space and out:
+                    out.append(" ")
+                pending_space = False
+                closer = "]" if char == "[" else char
+                out.append(char)
+                index += 1
+                if char == "[" and index < len(chunk) and chunk[index] == "^":
+                    out.append("^")
+                    index += 1
+                while index < len(chunk):
+                    inner = chunk[index]
+                    out.append(inner)
+                    index += 1
+                    if inner == "\\" and index < len(chunk):
+                        out.append(chunk[index])
+                        index += 1
+                    elif inner == closer:
+                        break
+                continue
+            if char in " \t\r\n":
+                pending_space = True
+                index += 1
+                continue
+            if pending_space and out:
+                out.append(" ")
+            pending_space = False
+            out.append(char)
+            index += 1
+        return "".join(out).strip()
+
+    # 正则对账：递归下降，名引用查作用域表。
+    def parse_regex(scope: set[str], allow_lookahead: bool) -> str:
+        start = pos[0]
+
+        def parse_escape() -> str:
+            # 返回转义代表的字符（未知回空串）。
+            pos[0] += 1  # 反斜杠
+            char = peek()
+            if not char:
+                fail()
+            pos[0] += 1
+            simple = {
+                "a": "\a",
+                "b": "\b",
+                "f": "\f",
+                "n": "\n",
+                "r": "\r",
+                "t": "\t",
+                "v": "\v",
+                "\\": "\\",
+                '"': '"',
+                "'": "'",
+            }
+            if char in simple:
+                return simple[char]
+            if char in "01234567":
+                digits = char
+                while len(digits) < 3 and peek() in "01234567":
+                    digits += peek()
+                    pos[0] += 1
+                return chr(int(digits, 8) & 0xFF)
+            widths = {"x": 2, "u": 4, "U": 8}
+            if char in widths:
+                width = widths[char]
+                digits = text[pos[0] : pos[0] + width]
+                if len(digits) != width or not all(
+                    c in "0123456789abcdefABCDEF" for c in digits
+                ):
+                    fail()
+                pos[0] += width
+                value = int(digits, 16)
+                return chr(value) if value <= 0x10FFFF else ""
+            fail()
+            return ""
+
+        def parse_string() -> None:
+            quote = peek()
+            pos[0] += 1
+            while True:
+                char = peek()
+                if not char or char == "\n":
+                    fail()
+                if char == quote:
+                    pos[0] += 1
+                    return
+                if char == "\\":
+                    parse_escape()
+                else:
+                    pos[0] += 1
+
+        def parse_class() -> None:
+            pos[0] += 1  # [
+            if peek() == "^":
+                pos[0] += 1
+            if peek() == "]":  # [] 空类 / [^] 任意字符
+                pos[0] += 1
+                return
+            while True:
+                char = peek()
+                if not char or char == "\n":
+                    fail()
+                if char == "]":
+                    pos[0] += 1
+                    return
+                low = parse_escape() if char == "\\" else char
+                if char != "\\":
+                    pos[0] += 1
+                if peek() == "-" and peek(1) not in ("", "]", "\n"):
+                    pos[0] += 1
+                    high_char = peek()
+                    high = parse_escape() if high_char == "\\" else high_char
+                    if high_char != "\\":
+                        pos[0] += 1
+                    if low and high and ord(high) < ord(low):
+                        fail()
+
+        def parse_atom() -> str:
+            char = peek()
+            if char in "\"'":
+                parse_string()
+                return "atom"
+            if char == "[":
+                parse_class()
+                return "class"
+            if char == ".":
+                pos[0] += 1
+                return "atom"
+            if char == "(":
+                pos[0] += 1
+                skip_ws_comments()
+                parse_alt()
+                skip_ws_comments()
+                if peek() != ")":
+                    fail()
+                pos[0] += 1
+                return "atom"
+            if char in "@#":
+                pos[0] += 1
+                read_name()
+                return "tag"
+            if char.isalpha() or char == "_":
+                name = read_name()
+                if name not in scope:
+                    fail()
+                return "name"
+            fail()
+            return ""
+
+        def parse_repeat() -> None:
+            kind = parse_atom()
+            skip_ws_comments()
+            if peek() == "\\" and kind in ("class", "name"):
+                # 字符类差集 R \ S。
+                pos[0] += 1
+                skip_ws_comments()
+                if parse_atom() not in ("class", "name"):
+                    fail()
+                skip_ws_comments()
+            char = peek()
+            if char and char in "*+?":
+                pos[0] += 1
+            elif char == "{" and peek(1).isdigit():
+                end = text.find("}", pos[0])
+                if end < 0:
+                    fail()
+                bounds = text[pos[0] + 1 : end].split(",")
+                if len(bounds) > 2 or not bounds[0].isdigit():
+                    fail()
+                if len(bounds) == 2 and bounds[1]:
+                    if not bounds[1].isdigit() or int(bounds[1]) < int(bounds[0]):
+                        fail()
+                pos[0] = end + 1
+
+        def parse_concat() -> None:
+            count = 0
+            while True:
+                skip_ws_comments()
+                char = peek()
+                if not char or char in "|)/;{" or starts("*/"):
+                    break
+                if char == "/" or starts(":=") or starts("=>"):
+                    break
+                parse_repeat()
+                count += 1
+            if not count:
+                fail()
+
+        def parse_alt() -> None:
+            parse_concat()
+            while True:
+                skip_ws_comments()
+                if peek() != "|":
+                    return
+                pos[0] += 1
+                parse_concat()
+
+        parse_alt()
+        skip_ws_comments()
+        if peek() == "/":
+            if not allow_lookahead:
+                fail()
+            pos[0] += 1
+            parse_alt()
+            skip_ws_comments()
+        return collapse(text[start : pos[0]])
+
+    def parse_action_code() -> None:
+        # { 动作 }：花括号配平，串/字符/
+        # 注释内的花括号不计数。
+        if peek() != "{":
+            fail()
+        depth = 0
+        while pos[0] < size:
+            if starts("//"):
+                end = text.find("\n", pos[0])
+                pos[0] = size if end < 0 else end + 1
+                continue
+            if starts("/*"):
+                end = text.find("*/", pos[0] + 2)
+                if end < 0:
+                    fail()
+                pos[0] = end + 2
+                continue
+            char = peek()
+            if char == '"':
+                pos[0] += 1
+                while peek() and peek() != '"':
+                    if peek() == "\\":
+                        pos[0] += 1
+                    pos[0] += 1
+                if not peek():
+                    fail()
+                pos[0] += 1
+                continue
+            if char == "'":
+                # 字符字面量至多 '\x' 形；
+                # 形不符按普通字符走（生命周期等）。
+                closing = text.find("'", pos[0] + 1, pos[0] + 6)
+                if closing > pos[0] + 1 and "\n" not in text[pos[0] : closing]:
+                    pos[0] = closing + 1
+                    continue
+                pos[0] += 1
+                continue
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                pos[0] += 1
+                if depth == 0:
+                    return
+                continue
+            pos[0] += 1
+        fail()
+
+    def parse_action() -> str:
+        # 返回动作的渲染后缀。
+        skip_ws_comments()
+        if starts(":=>"):
+            pos[0] += 3
+            skip_ws_comments()
+            return ":=> " + read_name()
+        if starts("=>"):
+            pos[0] += 2
+            skip_ws_comments()
+            target = read_name()
+            return "=> " + target + " " + parse_action_body()
+        return parse_action_body()
+
+    def parse_action_body() -> str:
+        skip_ws_comments()
+        if peek() == "{":
+            parse_action_code()
+            return "{ 代码 }"
+        if starts(":="):
+            pos[0] += 2
+            # := 动作到「换行后跟非空白」为止。
+            while pos[0] < size:
+                if peek() == "\n" and peek(1) not in ("", " ", "\t", "\r", "\n"):
+                    return ":= 代码"
+                pos[0] += 1
+            fail()
+        fail()
+        return ""
+
+    def parse_config_value() -> str:
+        skip_ws_comments()
+        char = peek()
+        if char in "\"'":
+            start = pos[0]
+            pos[0] += 1
+            while peek() and peek() != char and peek() != "\n":
+                if peek() == "\\":
+                    pos[0] += 1
+                pos[0] += 1
+            if peek() != char:
+                fail()
+            pos[0] += 1
+            return text[start : pos[0]]
+        start = pos[0]
+        if char == "-":
+            pos[0] += 1
+        while peek().isalnum() or peek() in "_.-":
+            pos[0] += 1
+        value = text[start : pos[0]]
+        if not value or value == "-":
+            fail()
+        return value
+
+    def expect_semicolon() -> None:
+        skip_ws_comments()
+        if peek() != ";":
+            fail()
+        pos[0] += 1
+
+    def parse_block_body(kind: str, block_name: str) -> set[str] | None:
+        # kind: global/local/rules/use。
+        local_defs: set[str] = set()
+        if kind == "use":
+            merged = rules_blocks.get(block_name) if block_name else last_rules_defs
+            if merged is None:
+                fail()
+            local_defs |= merged
+        scope = global_defs | local_defs
+        conditions: set[str] = set()
+        targets: set[str] = set()
+        mode = [""]
+        specials: set[tuple[str, str]] = set()
+
+        def note_mode(condition_mode: bool) -> None:
+            want = "cond" if condition_mode else "plain"
+            if mode[0] and mode[0] != want:
+                fail()
+            mode[0] = want
+
+        while True:
+            skip_ws_comments()
+            if starts("*/"):
+                pos[0] += 2
+                break
+            if pos[0] >= size:
+                fail()
+            if starts("!use:"):
+                pos[0] += 5
+                name = read_name()
+                expect_semicolon()
+                if name not in rules_blocks:
+                    fail()
+                for merged_name in rules_blocks[name]:
+                    if merged_name in local_defs:
+                        fail()
+                    local_defs.add(merged_name)
+                scope = global_defs | local_defs
+                units.append(f"复用 !use:{name}")
+                continue
+            if starts("!include"):
+                pos[0] += 8
+                skip_ws_comments()
+                if peek() != '"':
+                    fail()
+                path = parse_config_value()
+                expect_semicolon()
+                units.append(f"包含 !include {path}")
+                continue
+            if starts("re2c:"):
+                start = pos[0]
+                pos[0] += 5
+                segments = [read_name()]
+                while peek() == ":":
+                    pos[0] += 1
+                    segments.append(read_name())
+                if peek() == "@":
+                    pos[0] += 1
+                    read_name()
+                config_name = text[start : pos[0]]
+                skip_ws_comments()
+                if peek() != "=" or starts("=>"):
+                    fail()
+                pos[0] += 1
+                value = parse_config_value()
+                expect_semicolon()
+                units.append(f"配置 {config_name} = {value}")
+                continue
+            # 规则（含可选条件前缀）或定义。
+            prefix = ""
+            entry = False
+            pre_action = False
+            if peek() == "<":
+                note_mode(True)
+                if starts("<!>") or starts("<!"):
+                    pre_action = True
+                    pos[0] += 2
+                else:
+                    pos[0] += 1
+                skip_ws_comments()
+                if peek() == ">":
+                    if pre_action:
+                        fail()
+                    entry = True
+                    names: list[str] = []
+                    pos[0] += 1
+                elif peek() == "*":
+                    if pre_action:
+                        fail()
+                    names = ["*"]
+                    pos[0] += 1
+                    skip_ws_comments()
+                    if peek() != ">":
+                        fail()
+                    pos[0] += 1
+                else:
+                    names = [read_name()]
+                    while True:
+                        skip_ws_comments()
+                        if peek() == ",":
+                            pos[0] += 1
+                            skip_ws_comments()
+                            names.append(read_name())
+                            continue
+                        break
+                    skip_ws_comments()
+                    if peek() != ">":
+                        fail()
+                    pos[0] += 1
+                if len(set(names)) != len(names):
+                    fail()
+                conditions.update(n for n in names if n != "*")
+                prefix = ("<!" if pre_action else "<") + ", ".join(names) + "> "
+                if entry:
+                    prefix = "<> "
+                skip_ws_comments()
+                if pre_action or entry:
+                    action = parse_action()
+                    if action.startswith(":=>"):
+                        targets.add(action[4:])
+                    elif action.startswith("=>"):
+                        targets.add(action.split(" ")[1])
+                    label = "前置动作" if pre_action else "规则"
+                    units.append(f"{label} {prefix}{action}")
+                    stats["rules"] += 1
+                    continue
+            else:
+                # 定义：名后跟 =（非 =>）；
+                # 否则是规则。
+                save = pos[0]
+                if peek().isalpha() or peek() == "_":
+                    name = read_name()
+                    skip_ws_comments()
+                    if peek() == "=" and not starts("=>"):
+                        pos[0] += 1
+                        skip_ws_comments()
+                        rendered = parse_regex(scope, allow_lookahead=False)
+                        expect_semicolon()
+                        if kind == "global":
+                            if name in global_defs:
+                                fail()
+                            global_defs.add(name)
+                        else:
+                            if name in local_defs:
+                                fail()
+                            local_defs.add(name)
+                        scope = global_defs | local_defs
+                        units.append(f"定义 {name} = {rendered}")
+                        continue
+                    pos[0] = save
+                note_mode(False)
+            if peek() in "*$" and peek(1) in " \t\r\n{":
+                special = peek()
+                key = (prefix, special)
+                if key in specials:
+                    fail()
+                specials.add(key)
+                pos[0] += 1
+                action = parse_action()
+                if action.startswith(":=>"):
+                    targets.add(action[4:])
+                elif action.startswith("=>"):
+                    targets.add(action.split(" ")[1])
+                units.append(f"规则 {prefix}{special} {action}")
+                stats["rules"] += 1
+                continue
+            rendered = parse_regex(scope, allow_lookahead=True)
+            action = parse_action()
+            if action.startswith(":=>"):
+                if not prefix:
+                    fail()
+                targets.add(action[4:])
+            elif action.startswith("=>"):
+                if not prefix:
+                    fail()
+                targets.add(action.split(" ")[1])
+            units.append(f"规则 {prefix}{rendered} {action}")
+            stats["rules"] += 1
+        if not targets <= conditions:
+            fail()
+        if kind == "rules":
+            if block_name:
+                rules_blocks[block_name] = set(local_defs)
+            return local_defs
+        return None
+
+    def parse_aux_body(kind: str) -> None:
+        while True:
+            skip_ws_comments()
+            if starts("*/"):
+                pos[0] += 2
+                return
+            if pos[0] >= size:
+                fail()
+            name = read_name()
+            if name not in ("format", "separator"):
+                fail()
+            skip_ws_comments()
+            if peek() != "=" or starts("=>"):
+                fail()
+            pos[0] += 1
+            skip_ws_comments()
+            if peek() not in "\"'":
+                fail()
+            value = parse_config_value()
+            expect_semicolon()
+            units.append(f"配置 {name} = {value}")
+
+    def directive_at(index: int) -> tuple[str, str, int] | None:
+        # index 处 /*! 是否为 re2c 指令；
+        # 回 (类别, 块名, 指令头后下标)。
+        # 类别：global/local/rules/use/
+        # aux 名/include/header-on/
+        # header-off/ignore；未知
+        # xxx:re2c 抛错，非指令回 None。
+        if not text.startswith("/*!", index):
+            return None
+        cursor = index + 3
+        start = cursor
+        while cursor < size and (text[cursor].isalnum()):
+            cursor += 1
+        word = text[start:cursor]
+        if word == "re2c" and not (
+            cursor < size and (text[cursor].isalnum() or text[cursor] == "_")
+        ):
+            kind = "global"
+        elif text.startswith(":re2c", cursor) and not (
+            cursor + 5 < size
+            and (text[cursor + 5].isalnum() or text[cursor + 5] == "_")
+        ):
+            if word in _RE2C_MAIN_BLOCKS or word in _RE2C_AUX_BLOCKS:
+                kind = word
+            elif word in ("include", "header", "ignore"):
+                kind = word
+            else:
+                fail()
+                return None
+            cursor += 5
+        else:
+            return None
+        if kind == "header":
+            for suffix, label in ((":on", "header-on"), (":off", "header-off")):
+                if text.startswith(suffix, cursor):
+                    return label, "", cursor + len(suffix)
+            fail()
+        names: list[str] = []
+        while cursor < size and text[cursor] == ":":
+            cursor += 1
+            name_start = cursor
+            if not (cursor < size and (text[cursor].isalpha() or text[cursor] == "_")):
+                fail()
+            while cursor < size and (text[cursor].isalnum() or text[cursor] == "_"):
+                cursor += 1
+            names.append(text[name_start:cursor])
+        if kind in ("global", "local", "rules", "use") and len(names) > 1:
+            fail()
+        if kind in ("include", "ignore") and names:
+            fail()
+        if cursor < size and text[cursor] not in " \t\r\n*":
+            fail()
+        return kind, ":".join(names), cursor
+
+    try:
+        while pos[0] < size:
+            found = text.find("/*!", pos[0])
+            if found < 0:
+                if text[pos[0] :].strip():
+                    units.append("宿主代码 { 代码 }")
+                pos[0] = size
+                break
+            directive = directive_at(found)
+            if directive is None:
+                # 非指令的 /*! 是宿主注释，
+                # 并入宿主代码继续找。
+                end = text.find("*/", found + 3)
+                if end < 0:
+                    if text[pos[0] :].strip():
+                        units.append("宿主代码 { 代码 }")
+                    pos[0] = size
+                    break
+                # 先看注释之后还有没有指令；
+                # 没有就整段算宿主代码。
+                probe = end + 2
+                has_directive = False
+                while True:
+                    nxt = text.find("/*!", probe)
+                    if nxt < 0:
+                        break
+                    if directive_at(nxt) is not None:
+                        has_directive = True
+                        break
+                    probe = nxt + 3
+                if not has_directive:
+                    if text[pos[0] :].strip():
+                        units.append("宿主代码 { 代码 }")
+                    pos[0] = size
+                    break
+                if text[pos[0] : end + 2].strip():
+                    units.append("宿主代码 { 代码 }")
+                pos[0] = end + 2
+                continue
+            if text[pos[0] : found].strip():
+                units.append("宿主代码 { 代码 }")
+            kind, block_name, cursor = directive
+            pos[0] = cursor
+            if kind == "ignore":
+                end = text.find("*/", pos[0])
+                if end < 0:
+                    fail()
+                pos[0] = end + 2
+                units.append("忽略块 /*!ignore:re2c*/")
+                continue
+            if kind in ("header-on", "header-off"):
+                skip_ws_comments()
+                if not starts("*/"):
+                    fail()
+                pos[0] += 2
+                if kind == "header-on":
+                    if header_open[0]:
+                        fail()
+                    header_open[0] = True
+                    units.append("头文件开 /*!header:re2c:on*/")
+                else:
+                    if not header_open[0]:
+                        fail()
+                    header_open[0] = False
+                    units.append("头文件关 /*!header:re2c:off*/")
+                continue
+            if kind == "include":
+                skip_ws_comments()
+                if peek() != '"':
+                    fail()
+                path = parse_config_value()
+                skip_ws_comments()
+                if not starts("*/"):
+                    fail()
+                pos[0] += 2
+                units.append(f"包含 /*!include:re2c {path}*/")
+                continue
+            if kind in _RE2C_AUX_BLOCKS:
+                header = f"/*!{kind}:re2c"
+                if block_name:
+                    header += f":{block_name}"
+                    aux_refs.extend(block_name.split(":"))
+                header += "*/"
+                units.append(f"指令 {header}")
+                parse_aux_body(kind)
+                continue
+            # 主块 global/local/rules/use。
+            stats["main_blocks"] += 1
+            if block_name and kind != "use":
+                if block_name in named_blocks:
+                    fail()
+                named_blocks.add(block_name)
+            labels = {
+                "global": "全局块",
+                "local": "本地块",
+                "rules": "规则块",
+                "use": "复用块",
+            }
+            if kind == "global":
+                header = "/*!re2c"
+            else:
+                header = f"/*!{kind}:re2c"
+            if block_name:
+                header += f":{block_name}"
+            header += "*/"
+            units.append(f"{labels[kind]} {header}")
+            result = parse_block_body(kind, block_name)
+            if kind == "rules":
+                last_rules_defs = result
+        if header_open[0]:
+            fail()
+        if not set(aux_refs) <= named_blocks:
+            fail()
+        if not stats["main_blocks"] or not stats["rules"]:
+            fail()
+    except (ValueError, IndexError, RecursionError):
+        return []
+    rendered = [f"re2c 词法 {document.stem}", *units]
+    if len(rendered) > _MAX_RE2C_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_RE2C_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_re2c(document: Path) -> list[tuple[str, str]]:
+    """展开 re2c 词法 → [(text, URL)]。
+
+    与 Flex 同缓存口径
+    （ADR-1098）：词法抽成单个纯
+    文本 .txt 进
+    typetype-import-re2c 缓存；
+    坏文件/无单元回 []，调用方
+    按空包承接。只读本地文件，
+    不调外部工具。行/字数封顶同
+    Flex。
+    """
+    if not document.name.lower().endswith(RE2C_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-re2c")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "re2c", _re2c_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -87358,6 +88211,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_flex(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(RE2C_SUFFIXES):
+            # ADR-1098：re2c 抽成单
+            # 个文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_re2c(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
