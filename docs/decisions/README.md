@@ -1103,6 +1103,7 @@
 | 1084 | [ruff format/check 全仓守卫进测试套件](./1084-ruff-format-guard.md) | 2026-12-29 | accepted |
 | 1085 | [Lark .lark 导入](./1085-lark-import.md) | 2026-12-29 | accepted |
 | 1086 | [Pest .pest 导入](./1086-pest-import.md) | 2026-12-29 | accepted |
+| 1087 | [Nearley .ne 导入](./1087-nearley-import.md) | 2026-12-29 | accepted |
 
 ---
 

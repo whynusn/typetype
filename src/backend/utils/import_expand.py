@@ -2471,6 +2471,12 @@ LARK_SUFFIXES = (".lark",)
 # name.lower().endswith；单元
 # 形不符整份拒绝，不调外部工具。
 PEST_SUFFIXES = (".pest",)
+# Nearley 后缀（ADR-1087）：.ne
+# 是 Nearley 解析器文法（与
+# Pest 同族）。判定一律
+# name.lower().endswith；单元
+# 形不符整份拒绝，不调外部工具。
+NEARLEY_SUFFIXES = (".ne",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3949,6 +3955,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1086：夹内 Pest 同
                 # 顶层口径展开，正文占原位置。
                 for member_kind, member_url in _expand_pest(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(NEARLEY_SUFFIXES):
+                # ADR-1087：夹内 Nearley 同
+                # 顶层口径展开，正文占原位置。
+                for member_kind, member_url in _expand_nearley(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -78485,6 +78497,482 @@ def _expand_pest(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Pest", _pest_lines(document))
 
 
+# ---- Nearley 展开（ADR-1087） ----
+_MAX_NEARLEY_LINES = 100_000
+_MAX_NEARLEY_TEXT_CHARS = 16_000_000
+_NEARLEY_NAME = r"[A-Za-z_][A-Za-z0-9_]*"
+_NEARLEY_ESCAPES = {
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "b": "\b",
+    "f": "\f",
+    "v": "\v",
+    "\\": "\\",
+    "'": "'",
+    '"': '"',
+    "/": "/",
+    "0": "\0",
+}
+
+
+def _nearley_lines(document: Path) -> list[str]:
+    """一份 Nearley 文法 → 单元行（坏回空）。
+
+    .ne 是 Nearley 解析器文法
+    （与 Pest/Lark 同族的形式化
+    定义）：规则 name -> 备选，
+    备选以 | 分隔、序列以空白并
+    置连接；符号含非终结名、字
+    符串 "..." 与 '...'、字符
+    类 [...]、词元 %name、空符
+    号 null、分组 (...)、宏定
+    义 name[X, Y] -> ... 与宏调
+    用 name[符号, ...]，EBNF 后
+    缀 :?/:*/:+ 至多一个；备选
+    末可带后处理 {% ... %}，顶
+    层可有指令 @builtin/@include
+    "文件"（不读外部文件）、
+    @lexer 名字、@preprocessor
+    名字，与 JS 代码块 @{ ... %}；
+    # 行注释。逐规则带中文类别
+    标签渲染，备选逐行，只渲染
+    不验证引用是否已定义、不执
+    行后处理与代码块。编码走
+    decode_local_text 单点；文件
+    封顶 64MiB，行/字数封顶同
+    Pest。至少一条规则；同名规
+    则可多处定义（Nearley 本义
+    即备选合并）；字符类区间不
+    倒置；空备选、空分组、空宏
+    参数、双重后缀、坏转义、未
+    闭合字符串/字符类/分组/后处
+    理/代码块、未知指令、注释与
+    字符串/字符类/代码外非 ASCII
+    整份拒绝；不读外部文件、不
+    调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_NEARLEY_LINES:
+        return []
+    if len(text) > _MAX_NEARLEY_TEXT_CHARS:
+        return []
+
+    # 去 # 行注释：字符串、字符类
+    # 与 {% %}/@{ %} 代码原样保留
+    # （代码内 # 不是注释），注释
+    # 折成一个空格（保留行尾换行）。
+    cleaned: list[str] = []
+    pos = 0
+    total = len(text)
+    while pos < total:
+        if text.startswith("{%", pos) or text.startswith("@{", pos):
+            end = text.find("%}", pos + 2)
+            if end < 0:
+                return []
+            cleaned.append(text[pos : end + 2])
+            pos = end + 2
+        elif text[pos] in "\"'":
+            quote = text[pos]
+            end = pos + 1
+            while end < total and text[end] != quote and text[end] != "\n":
+                end += 2 if text[end] == "\\" else 1
+            if end >= total or text[end] != quote:
+                return []
+            cleaned.append(text[pos : end + 1])
+            pos = end + 1
+        elif text[pos] == "[":
+            end = pos + 1
+            if end < total and text[end] == "^":
+                end += 1
+            if end < total and text[end] == "]":
+                end += 1
+            while end < total and text[end] != "]" and text[end] != "\n":
+                end += 2 if text[end] == "\\" else 1
+            if end >= total or text[end] != "]":
+                return []
+            cleaned.append(text[pos : end + 1])
+            pos = end + 1
+        elif text[pos] == "#":
+            end = text.find("\n", pos)
+            cleaned.append(" ")
+            pos = total if end < 0 else end
+        else:
+            cleaned.append(text[pos])
+            pos += 1
+    body = "".join(cleaned)
+    size = len(body)
+    cursor = [0]
+
+    def skip_space() -> None:
+        while cursor[0] < size and body[cursor[0]] in " \t\r\n":
+            cursor[0] += 1
+
+    def decode_escape(at: int) -> tuple[str, int]:
+        # body[at] 是反斜杠；坏转义抛
+        # ValueError，整份拒绝。
+        if at + 1 >= size:
+            raise ValueError("escape")
+        mark = body[at + 1]
+        if mark in _NEARLEY_ESCAPES:
+            return _NEARLEY_ESCAPES[mark], at + 2
+        if mark == "x":
+            digits = body[at + 2 : at + 4]
+            if len(digits) != 2 or any(
+                c not in "0123456789abcdefABCDEF" for c in digits
+            ):
+                raise ValueError("escape")
+            return chr(int(digits, 16)), at + 4
+        if mark == "u":
+            if at + 2 < size and body[at + 2] == "{":
+                end = body.find("}", at + 3)
+                if end < 0:
+                    raise ValueError("escape")
+                digits = body[at + 3 : end]
+                if not 1 <= len(digits) <= 6 or any(
+                    c not in "0123456789abcdefABCDEF" for c in digits
+                ):
+                    raise ValueError("escape")
+                code = int(digits, 16)
+                if code > 0x10FFFF or 0xD800 <= code <= 0xDFFF:
+                    raise ValueError("escape")
+                return chr(code), end + 1
+            digits = body[at + 2 : at + 6]
+            if len(digits) != 4 or any(
+                c not in "0123456789abcdefABCDEF" for c in digits
+            ):
+                raise ValueError("escape")
+            code = int(digits, 16)
+            if 0xD800 <= code <= 0xDFFF:
+                raise ValueError("escape")
+            return chr(code), at + 6
+        raise ValueError("escape")
+
+    def parse_string() -> str:
+        start = cursor[0]
+        quote = body[cursor[0]]
+        cursor[0] += 1
+        while cursor[0] < size and body[cursor[0]] != quote:
+            if body[cursor[0]] == "\n":
+                raise ValueError("string")
+            if body[cursor[0]] == "\\":
+                _decoded, cursor[0] = decode_escape(cursor[0])
+            else:
+                cursor[0] += 1
+        if cursor[0] >= size:
+            raise ValueError("string")
+        cursor[0] += 1
+        return body[start : cursor[0]]
+
+    def parse_class() -> str:
+        # 字符类 [...]：可选 ^ 否定，
+        # 首位 ] 是字面量；成员为单字
+        # 或区间 lo-hi，区间不倒置，
+        # 空类与尾随 - 拒绝。
+        start = cursor[0]
+        cursor[0] += 1
+        if cursor[0] < size and body[cursor[0]] == "^":
+            cursor[0] += 1
+        members: list[str] = []
+
+        def read_char() -> str:
+            if cursor[0] >= size or body[cursor[0]] in "\n]":
+                raise ValueError("class")
+            if body[cursor[0]] == "\\":
+                decoded, cursor[0] = decode_escape(cursor[0])
+                return decoded
+            decoded = body[cursor[0]]
+            cursor[0] += 1
+            return decoded
+
+        if cursor[0] < size and body[cursor[0]] == "]":
+            members.append(read_char())
+        while cursor[0] < size and body[cursor[0]] != "]":
+            low = read_char()
+            if (
+                cursor[0] + 1 < size
+                and body[cursor[0]] == "-"
+                and body[cursor[0] + 1] != "]"
+            ):
+                cursor[0] += 1
+                high = read_char()
+                if low > high:
+                    raise ValueError("class")
+            members.append(low)
+        if not members or cursor[0] >= size:
+            raise ValueError("class")
+        cursor[0] += 1
+        return body[start : cursor[0]]
+
+    def parse_code() -> str:
+        # {% ... %} 后处理或 @{ ... %}
+        # 代码块：原文折成一行渲染，
+        # 空代码拒绝，不执行。
+        opener = body[cursor[0] : cursor[0] + 2]
+        end = body.find("%}", cursor[0] + 2)
+        if end < 0:
+            raise ValueError("code")
+        inner = " ".join(body[cursor[0] + 2 : end].split())
+        if not inner:
+            raise ValueError("code")
+        cursor[0] = end + 2
+        return opener + " " + inner + " %}"
+
+    def parse_symbol(depth: int) -> str:
+        skip_space()
+        if cursor[0] >= size:
+            raise ValueError("symbol")
+        char = body[cursor[0]]
+        if char == "(":
+            if depth >= 100:
+                raise ValueError("depth")
+            cursor[0] += 1
+            alternatives = parse_alternatives(depth + 1, in_group=True)
+            skip_space()
+            if cursor[0] >= size or body[cursor[0]] != ")":
+                raise ValueError("group")
+            cursor[0] += 1
+            rendered = "( " + " | ".join(alternatives) + " )"
+        elif char in "\"'":
+            rendered = parse_string()
+        elif char == "[":
+            rendered = parse_class()
+        elif char == "%":
+            cursor[0] += 1
+            match = re.match(_NEARLEY_NAME, body[cursor[0] :])
+            if not match:
+                raise ValueError("token")
+            rendered = "%" + match.group(0)
+            cursor[0] += match.end()
+        else:
+            match = re.match(_NEARLEY_NAME, body[cursor[0] :])
+            if not match:
+                raise ValueError("symbol")
+            rendered = match.group(0)
+            cursor[0] += match.end()
+            if cursor[0] < size and body[cursor[0]] == "[":
+                # 宏调用 name[符号, ...]
+                # （[ 与名字相邻，隔空白的
+                # [ 是序列里的字符类）：
+                # 参数是符号（可带后缀），
+                # 至少一个、逗号分隔。
+                if depth >= 100:
+                    raise ValueError("depth")
+                cursor[0] += 1
+                args = [parse_unary(depth + 1)]
+                while True:
+                    skip_space()
+                    if cursor[0] < size and body[cursor[0]] == ",":
+                        cursor[0] += 1
+                        args.append(parse_unary(depth + 1))
+                        continue
+                    break
+                skip_space()
+                if cursor[0] >= size or body[cursor[0]] != "]":
+                    raise ValueError("macro")
+                cursor[0] += 1
+                rendered += "[" + ", ".join(args) + "]"
+        return rendered
+
+    def parse_unary(depth: int) -> str:
+        rendered = parse_symbol(depth)
+        skip_space()
+        if cursor[0] < size and body[cursor[0]] == ":":
+            if cursor[0] + 1 >= size or body[cursor[0] + 1] not in "?*+":
+                raise ValueError("suffix")
+            rendered += body[cursor[0] : cursor[0] + 2]
+            cursor[0] += 2
+        return rendered
+
+    def parse_alternatives(depth: int, in_group: bool = False) -> list[str]:
+        # 备选以 | 分隔；每条备选是
+        # 空白并置的符号序列，规则层
+        # 备选末可带一个后处理。停在
+        # 分组 )、下一规则/指令/代码
+        # 块或文末之前——由调用方判
+        # 定边界：符号解析失败即整份
+        # 拒绝，故序列靠「下一符号形
+        # 不成立」收尾，须先探边界。
+        alternatives: list[str] = []
+        while True:
+            items: list[str] = []
+            while True:
+                skip_space()
+                if cursor[0] >= size:
+                    break
+                char = body[cursor[0]]
+                if char in "|)":
+                    break
+                if body.startswith("{%", cursor[0]):
+                    break
+                if char == "@":
+                    break
+                if _at_rule_start():
+                    break
+                items.append(parse_unary(depth))
+            if not items:
+                raise ValueError("alternative")
+            skip_space()
+            if not in_group and body.startswith("{%", cursor[0]):
+                items.append(parse_code())
+            alternatives.append(" ".join(items))
+            skip_space()
+            if cursor[0] < size and body[cursor[0]] == "|":
+                cursor[0] += 1
+                continue
+            return alternatives
+
+    def _at_rule_start() -> bool:
+        # 当前位置是「name ->」或
+        # 「name[参数] ->」的规则头？
+        # 序列里裸名后跟 -> 不合法，
+        # 故以此判上一规则收尾；宏调
+        # 用 name[符号] 后不跟 ->，
+        # 不误判。
+        match = re.match(_NEARLEY_NAME, body[cursor[0] :])
+        if not match:
+            return False
+        at = cursor[0] + match.end()
+        while at < size and body[at] in " \t\r\n":
+            at += 1
+        if body.startswith("->", at):
+            return True
+        if at < size and body[at] == "[":
+            depth = 0
+            while at < size:
+                if body[at] == "[":
+                    depth += 1
+                elif body[at] == "]":
+                    depth -= 1
+                    if depth == 0:
+                        at += 1
+                        break
+                elif body[at] in "\"'":
+                    quote = body[at]
+                    at += 1
+                    while at < size and body[at] != quote:
+                        at += 2 if body[at] == "\\" else 1
+                    at += 1
+                    continue
+                at += 1
+            else:
+                return False
+            while at < size and body[at] in " \t\r\n":
+                at += 1
+            return body.startswith("->", at)
+        return False
+
+    units: list[str] = []
+    rules = 0
+    try:
+        while True:
+            skip_space()
+            if cursor[0] >= size:
+                break
+            if body.startswith("@{", cursor[0]):
+                units.append("代码块 " + parse_code())
+                continue
+            if body[cursor[0]] == "@":
+                cursor[0] += 1
+                match = re.match(_NEARLEY_NAME, body[cursor[0] :])
+                if not match:
+                    return []
+                directive = match.group(0)
+                cursor[0] += match.end()
+                skip_space()
+                if directive in ("builtin", "include"):
+                    if cursor[0] >= size or body[cursor[0]] not in "\"'":
+                        return []
+                    units.append("指令 @" + directive + " " + parse_string())
+                elif directive in ("lexer", "preprocessor"):
+                    match = re.match(_NEARLEY_NAME, body[cursor[0] :])
+                    if not match:
+                        return []
+                    cursor[0] += match.end()
+                    units.append("指令 @" + directive + " " + match.group(0))
+                else:
+                    return []
+                continue
+            match = re.match(_NEARLEY_NAME, body[cursor[0] :])
+            if not match:
+                return []
+            name = match.group(0)
+            cursor[0] += match.end()
+            skip_space()
+            params = ""
+            if cursor[0] < size and body[cursor[0]] == "[":
+                # 宏定义 name[X, Y] -> ...：
+                # 参数是名字，至少一个、
+                # 不许重复。
+                cursor[0] += 1
+                names: list[str] = []
+                while True:
+                    skip_space()
+                    match = re.match(_NEARLEY_NAME, body[cursor[0] :])
+                    if not match:
+                        return []
+                    if match.group(0) in names:
+                        return []
+                    names.append(match.group(0))
+                    cursor[0] += match.end()
+                    skip_space()
+                    if cursor[0] < size and body[cursor[0]] == ",":
+                        cursor[0] += 1
+                        continue
+                    break
+                skip_space()
+                if cursor[0] >= size or body[cursor[0]] != "]":
+                    return []
+                cursor[0] += 1
+                params = "[" + ", ".join(names) + "]"
+                skip_space()
+            if not body.startswith("->", cursor[0]):
+                return []
+            cursor[0] += 2
+            alternatives = parse_alternatives(0)
+            rules += 1
+            units.append("规则 " + name + params + " ->")
+            for alternative in alternatives:
+                units.append("  备选 " + alternative)
+            units.append("结束")
+    except ValueError:
+        return []
+    if not rules:
+        return []
+    rendered = [f"Nearley 文法 {document.stem}", *units]
+    if len(rendered) > _MAX_NEARLEY_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_NEARLEY_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_nearley(document: Path) -> list[tuple[str, str]]:
+    """展开 Nearley 文法 → [(text, URL)]。
+
+    与 Pest 同缓存口径
+    （ADR-1087）：文法抽成单个纯
+    文本 .txt 进
+    typetype-import-nearley 缓存；
+    坏文件/无单元回 []，调用方按
+    空包承接。只读本地文件，不调
+    外部工具。行/字数封顶同 Pest。
+    """
+    if not document.name.lower().endswith(NEARLEY_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-nearley")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Nearley", _nearley_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -80661,6 +81149,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_pest(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(NEARLEY_SUFFIXES):
+            # ADR-1087：Nearley 抽成单个
+            # 文本进文本组（占原文件在队列
+            # 中的位置）；不存在的无从展开、
+            # 不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_nearley(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
