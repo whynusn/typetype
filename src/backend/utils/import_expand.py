@@ -2578,6 +2578,12 @@ OCAMLLEX_SUFFIXES = (".mll",)
 # name.lower().endswith；形不符
 # 整份拒绝，不调外部工具。
 JISON_SUFFIXES = (".jison",)
+# Coco/R 后缀（ADR-1104）：.atg 是
+# Coco/R 文法规格（COMPILER/
+# 字符集/记号/产生式/END）。判定
+# 一律 name.lower().endswith；形
+# 不符整份拒绝，不调外部工具。
+ATG_SUFFIXES = (".atg",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4165,6 +4171,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_jison(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(ATG_SUFFIXES):
+                # ADR-1104：夹内 Coco/R
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_atg(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -89827,6 +89840,614 @@ def _expand_jison(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "jison", _jison_lines(document))
 
 
+# ---- Coco/R 展开（ADR-1104） ----
+_MAX_ATG_LINES = 100_000
+_MAX_ATG_TEXT_CHARS = 16_000_000
+_ATG_ID_RE = r"[A-Za-z_][A-Za-z0-9_]*"
+_ATG_KEYWORDS = frozenset(
+    {
+        "COMPILER",
+        "END",
+        "CHARACTERS",
+        "TOKENS",
+        "PRAGMAS",
+        "COMMENTS",
+        "FROM",
+        "TO",
+        "NESTED",
+        "IGNORE",
+        "PRODUCTIONS",
+        "WEAK",
+        "ANY",
+        "SYNC",
+        "IF",
+        "CONTEXT",
+    }
+)
+
+
+def _atg_lines(document: Path) -> list[str]:
+    """一份 Coco/R 文法 → 单元行（坏回空）。
+
+    .atg 是 Coco/R 编译器生成器
+    的文法规格：COMPILER 名开
+    头，CHARACTERS 字符集、
+    TOKENS 记号、PRAGMAS 指
+    示、COMMENTS FROM…TO…注
+    释定界、IGNORE 忽略字符、
+    PRODUCTIONS 产生式各节，
+    END 名. 结尾且名须与
+    COMPILER 一致；产生式形如
+    名 [<属性>] [(. 动作 .)] =
+    表达式 .，表达式认 | 备选、
+    ( ) [ ] { } 分组、WEAK/
+    ANY/SYNC/IF 解析器与
+    (. 语义动作 .)。逐件带中
+    文类别标签渲染，语义动作与
+    IF 条件只标存在不渲染正
+    文、不执行，属性逐字保留。
+    定义名不许重复，字符集引用
+    须已定义，产生式引用须指向
+    已定义记号或产生式（WEAK
+    须指向记号），节不许重复
+    （COMMENTS 除外）、空节、
+    未知形态与未闭合整份拒绝。
+    编码走 decode_local_text
+    单点；文件封顶 64MiB，行/
+    字数封顶同 Jison。不调外部
+    工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if "\x00" in text:
+        return []
+    if text.count("\n") > _MAX_ATG_LINES:
+        return []
+    if len(text) > _MAX_ATG_TEXT_CHARS:
+        return []
+    try:
+        units = _atg_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    rendered = [f"Coco/R 文法 {document.stem}", *units]
+    if len(rendered) > _MAX_ATG_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_ATG_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _atg_parse(text: str) -> list[str]:
+    def fail() -> None:
+        raise ValueError("atg")
+
+    n = len(text)
+
+    def strip_comments(chunk: str) -> str:
+        out: list[str] = []
+        i = 0
+        while i < len(chunk):
+            if chunk.startswith("/*", i):
+                end = chunk.find("*/", i + 2)
+                if end < 0:
+                    fail()
+                i = end + 2
+            elif chunk.startswith("//", i):
+                end = chunk.find("\n", i)
+                i = len(chunk) if end < 0 else end
+            elif chunk[i] in "'\"":
+                quote = chunk[i]
+                j = i + 1
+                while j < len(chunk) and chunk[j] != quote:
+                    if chunk[j] == "\\":
+                        j += 1
+                    j += 1
+                out.append(chunk[i : j + 1])
+                i = j + 1
+            else:
+                out.append(chunk[i])
+                i += 1
+        return "".join(out)
+
+    def scan_code_string(pos: int) -> int:
+        # pos 在引号处（宿主代码内），回闭合引号后下标。
+        quote = text[pos]
+        i = pos + 1
+        while i < n and text[i] != quote:
+            if text[i] == "\\":
+                i += 1
+            elif text[i] == "\n" and quote == "'":
+                return pos + 1
+            i += 1
+        if i >= n:
+            fail()
+        return i + 1
+
+    def scan_semaction(pos: int) -> int:
+        # text[pos:pos+2] 为 (.，回配平 .) 的后下标；
+        # 串/字符/注释内的 (. 与 .) 不计，嵌套 (. 计深。
+        depth = 0
+        i = pos
+        while i < n:
+            if text.startswith("/*", i):
+                end = text.find("*/", i + 2)
+                if end < 0:
+                    fail()
+                i = end + 2
+                continue
+            if text.startswith("//", i):
+                end = text.find("\n", i)
+                i = n if end < 0 else end + 1
+                continue
+            if text[i] in "'\"":
+                i = scan_code_string(i)
+                continue
+            if text.startswith("(.", i):
+                depth += 1
+                i += 2
+                continue
+            if text.startswith(".)", i):
+                depth -= 1
+                i += 2
+                if depth == 0:
+                    return i
+                continue
+            i += 1
+        fail()
+        return n
+
+    def scan_attrs(pos: int) -> tuple[str, int]:
+        # text[pos] 为 <，回 (规范化属性, 配平 > 后下标)。
+        depth = 0
+        i = pos
+        while i < n:
+            if text.startswith("/*", i):
+                end = text.find("*/", i + 2)
+                if end < 0:
+                    fail()
+                i = end + 2
+                continue
+            if text.startswith("//", i):
+                end = text.find("\n", i)
+                i = n if end < 0 else end + 1
+                continue
+            if text[i] in "'\"":
+                i = scan_code_string(i)
+                continue
+            if text[i] == "<":
+                depth += 1
+            elif text[i] == ">":
+                depth -= 1
+                if depth == 0:
+                    inner = " ".join(strip_comments(text[pos + 1 : i]).split())
+                    if not inner:
+                        fail()
+                    return f"<{inner}>", i + 1
+            i += 1
+        fail()
+        return "", n
+
+    def scan_if(pos: int) -> int:
+        # pos 在 IF 后的 ( 处，回配平 ) 后下标；条件非空。
+        depth = 0
+        i = pos
+        while i < n:
+            if text.startswith("/*", i):
+                end = text.find("*/", i + 2)
+                if end < 0:
+                    fail()
+                i = end + 2
+                continue
+            if text.startswith("//", i):
+                end = text.find("\n", i)
+                i = n if end < 0 else end + 1
+                continue
+            if text[i] in "'\"":
+                i = scan_code_string(i)
+                continue
+            if text[i] == "(":
+                depth += 1
+            elif text[i] == ")":
+                depth -= 1
+                if depth == 0:
+                    if not strip_comments(text[pos + 1 : i]).strip():
+                        fail()
+                    return i + 1
+            i += 1
+        fail()
+        return n
+
+    # ---------- 词法 ----------
+    # token: (kind, value)；kind 为
+    # id/string/char/action/attrs/if/标点/eof
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    while pos < n:
+        char = text[pos]
+        if char.isspace():
+            pos += 1
+            continue
+        if text.startswith("/*", pos):
+            end = text.find("*/", pos + 2)
+            if end < 0:
+                fail()
+            pos = end + 2
+            continue
+        if text.startswith("//", pos):
+            end = text.find("\n", pos)
+            pos = n if end < 0 else end + 1
+            continue
+        if text.startswith("(.", pos):
+            end = scan_semaction(pos)
+            if not strip_comments(text[pos + 2 : end - 2]).strip():
+                fail()
+            tokens.append(("action", "(. 代码 .)"))
+            pos = end
+            continue
+        if char == "<":
+            value, pos = scan_attrs(pos)
+            tokens.append(("attrs", value))
+            continue
+        if char == '"':
+            i = pos + 1
+            while i < n and text[i] != '"':
+                if text[i] == "\n":
+                    fail()
+                if text[i] == "\\":
+                    i += 1
+                    if i >= n:
+                        fail()
+                i += 1
+            if i >= n or i == pos + 1:
+                fail()
+            tokens.append(("string", text[pos : i + 1]))
+            pos = i + 1
+            continue
+        if char == "'":
+            match = re.match(
+                r"'(?:\\(?:x[0-9A-Fa-f]+|u[0-9A-Fa-f]+|.)|[^'\\\n])'",
+                text[pos:],
+            )
+            if not match:
+                fail()
+            tokens.append(("char", match.group(0)))
+            pos += match.end()
+            continue
+        if text.startswith("..", pos):
+            tokens.append(("..", ".."))
+            pos += 2
+            continue
+        if char in "=|+-()[]{}.":
+            tokens.append((char, char))
+            pos += 1
+            continue
+        match = re.match(_ATG_ID_RE, text[pos:])
+        if not match:
+            fail()
+        name = match.group(0)
+        pos += match.end()
+        if name == "IF":
+            probe = pos
+            while probe < n and text[probe].isspace():
+                probe += 1
+            if probe >= n or text[probe] != "(" or text.startswith("(.", probe):
+                fail()
+            pos = scan_if(probe)
+            tokens.append(("if", "IF ( 代码 )"))
+            continue
+        tokens.append(("id", name))
+    tokens.append(("eof", ""))
+
+    cursor = 0
+    units: list[str] = []
+    defined: dict[str, str] = {}
+    charset_refs: list[str] = []
+    prod_refs: list[tuple[str, bool]] = []
+
+    def peek() -> tuple[str, str]:
+        return tokens[cursor]
+
+    def advance() -> tuple[str, str]:
+        nonlocal cursor
+        token = tokens[cursor]
+        cursor += 1
+        return token
+
+    def at_keyword(word: str) -> bool:
+        return peek() == ("id", word)
+
+    def expect(kind: str) -> str:
+        token_kind, value = advance()
+        if token_kind != kind:
+            fail()
+        return value
+
+    def expect_keyword(word: str) -> None:
+        if advance() != ("id", word):
+            fail()
+
+    def parse_name(category: str) -> str:
+        kind, value = advance()
+        if kind != "id" or value in _ATG_KEYWORDS:
+            fail()
+        if value in defined:
+            fail()
+        defined[value] = category
+        return value
+
+    def parse_set(depth: int) -> str:
+        parts = [parse_simset(depth)]
+        while peek()[0] in ("+", "-"):
+            parts.append(advance()[1])
+            parts.append(parse_simset(depth))
+        return " ".join(parts)
+
+    def parse_simset(depth: int) -> str:
+        kind, value = advance()
+        if kind == "id" and value not in _ATG_KEYWORDS:
+            charset_refs.append(value)
+            return value
+        if kind in ("char", "string"):
+            if peek()[0] == "..":
+                advance()
+                end_kind, end_value = advance()
+                if end_kind != kind:
+                    fail()
+                return f"{value}..{end_value}"
+            return value
+        if kind == "(" and depth <= 20:
+            inner = parse_set(depth + 1)
+            expect(")")
+            return f"( {inner} )"
+        fail()
+        return ""
+
+    def parse_token_expr(depth: int) -> str:
+        alternatives = [parse_token_term(depth)]
+        while peek()[0] == "|":
+            advance()
+            alternatives.append(parse_token_term(depth))
+        return " | ".join(alternatives)
+
+    def parse_token_term(depth: int) -> str:
+        factors: list[str] = []
+        while True:
+            factor = parse_token_factor(depth)
+            if factor is None:
+                break
+            factors.append(factor)
+        if not factors:
+            fail()
+        return " ".join(factors)
+
+    def parse_token_factor(depth: int) -> str | None:
+        kind, value = peek()
+        if kind == "id" and value == "ANY":
+            advance()
+            factor = "ANY"
+        elif kind == "id" and value not in _ATG_KEYWORDS:
+            advance()
+            charset_refs.append(value)
+            factor = value
+        elif kind in ("string", "char"):
+            advance()
+            factor = value
+        elif kind in ("(", "[", "{") and depth <= 20:
+            advance()
+            inner = parse_token_expr(depth + 1)
+            closing = {"(": ")", "[": "]", "{": "}"}[kind]
+            expect(closing)
+            factor = f"{kind} {inner} {closing}"
+        else:
+            return None
+        if at_keyword("CONTEXT"):
+            advance()
+            expect("(")
+            inner = parse_token_expr(depth + 1)
+            expect(")")
+            factor += f" CONTEXT ( {inner} )"
+        return factor
+
+    def parse_expression(depth: int) -> str:
+        alternatives = [parse_term(depth)]
+        while peek()[0] == "|":
+            advance()
+            alternatives.append(parse_term(depth))
+        return " | ".join(alternatives)
+
+    def parse_term(depth: int) -> str:
+        factors: list[str] = []
+        while True:
+            factor = parse_factor(depth)
+            if factor is None:
+                break
+            factors.append(factor)
+        if not factors:
+            fail()
+        return " ".join(factors)
+
+    def parse_factor(depth: int) -> str | None:
+        kind, value = peek()
+        if kind == "action":
+            advance()
+            return value
+        if kind == "if":
+            advance()
+            return value
+        if kind == "id" and value in ("ANY", "SYNC"):
+            advance()
+            return value
+        if kind == "id" and value == "WEAK":
+            advance()
+            weak_kind, weak_value = advance()
+            if weak_kind == "id" and weak_value not in _ATG_KEYWORDS:
+                prod_refs.append((weak_value, True))
+                rendered = weak_value
+                if peek()[0] == "attrs":
+                    rendered += " " + advance()[1]
+                return f"WEAK {rendered}"
+            if weak_kind in ("string", "char"):
+                return f"WEAK {weak_value}"
+            fail()
+        if kind == "id" and value not in _ATG_KEYWORDS:
+            advance()
+            prod_refs.append((value, False))
+            if peek()[0] == "attrs":
+                value += " " + advance()[1]
+            return value
+        if kind in ("string", "char"):
+            advance()
+            return value
+        if kind in ("(", "[", "{") and depth <= 20:
+            advance()
+            inner = parse_expression(depth + 1)
+            closing = {"(": ")", "[": "]", "{": "}"}[kind]
+            expect(closing)
+            return f"{kind} {inner} {closing}"
+        return None
+
+    def at_decl_name() -> bool:
+        kind, value = peek()
+        return kind == "id" and value not in _ATG_KEYWORDS
+
+    # ---------- COMPILER 头 ----------
+    expect_keyword("COMPILER")
+    kind, compiler = advance()
+    if kind != "id" or compiler in _ATG_KEYWORDS:
+        fail()
+    head = f"编译器 {compiler}"
+    if peek()[0] == "action":
+        advance()
+        head += " (. 代码 .)"
+    units.append(head)
+
+    # ---------- 各节 ----------
+    seen_sections: set[str] = set()
+    while peek()[0] == "id" and peek()[1] in (
+        "CHARACTERS",
+        "TOKENS",
+        "PRAGMAS",
+        "COMMENTS",
+        "IGNORE",
+        "PRODUCTIONS",
+    ):
+        section = advance()[1]
+        if section != "COMMENTS":
+            if section in seen_sections:
+                fail()
+            seen_sections.add(section)
+        if section == "CHARACTERS":
+            count = 0
+            while at_decl_name():
+                name = parse_name("charset")
+                expect("=")
+                units.append(f"字符集 {name} = {parse_set(0)}")
+                expect(".")
+                count += 1
+            if count == 0:
+                fail()
+        elif section in ("TOKENS", "PRAGMAS"):
+            category = "token" if section == "TOKENS" else "pragma"
+            label = "记号" if section == "TOKENS" else "指示"
+            count = 0
+            while at_decl_name():
+                name = parse_name(category)
+                rendered = f"{label} {name}"
+                if peek()[0] == "=":
+                    advance()
+                    rendered += f" = {parse_token_expr(0)}"
+                if peek()[0] == "action":
+                    advance()
+                    rendered += " (. 代码 .)"
+                elif section == "PRAGMAS":
+                    fail()
+                expect(".")
+                units.append(rendered)
+                count += 1
+            if count == 0:
+                fail()
+        elif section == "COMMENTS":
+            expect_keyword("FROM")
+            from_expr = parse_token_expr(0)
+            expect_keyword("TO")
+            to_expr = parse_token_expr(0)
+            rendered = f"注释定界 FROM {from_expr} TO {to_expr}"
+            if at_keyword("NESTED"):
+                advance()
+                rendered += " NESTED"
+            if peek()[0] == ".":
+                advance()
+            units.append(rendered)
+        elif section == "IGNORE":
+            units.append(f"忽略字符 IGNORE {parse_set(0)}")
+            if peek()[0] == ".":
+                advance()
+        else:  # PRODUCTIONS
+            count = 0
+            while at_decl_name():
+                name = parse_name("production")
+                rendered = f"产生式 {name}"
+                if peek()[0] == "attrs":
+                    rendered += " " + advance()[1]
+                if peek()[0] == "action":
+                    advance()
+                    rendered += " (. 代码 .)"
+                expect("=")
+                rendered += f" = {parse_expression(0)}"
+                expect(".")
+                units.append(rendered)
+                count += 1
+            if count == 0:
+                fail()
+
+    if "PRODUCTIONS" not in seen_sections:
+        fail()
+    expect_keyword("END")
+    kind, end_name = advance()
+    if kind != "id" or end_name != compiler:
+        fail()
+    expect(".")
+    if peek()[0] != "eof":
+        fail()
+    for ref in charset_refs:
+        if defined.get(ref) != "charset":
+            fail()
+    for ref, weak in prod_refs:
+        category = defined.get(ref)
+        if weak:
+            if category != "token":
+                fail()
+        elif category not in ("token", "production"):
+            fail()
+    return units
+
+
+def _expand_atg(document: Path) -> list[tuple[str, str]]:
+    """展开 Coco/R 文法 → [(text, URL)]。
+
+    与 Jison 同缓存口径
+    （ADR-1104）：文法抽成单个
+    纯文本 .txt 进
+    typetype-import-atg 缓存；
+    坏文件/无产生式回 []，调用
+    方按空包承接。只读本地文
+    件，不调外部工具。行/字数
+    封顶同 Jison。
+    """
+    if not document.name.lower().endswith(ATG_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-atg")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "atg", _atg_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -92173,6 +92794,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_jison(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(ATG_SUFFIXES):
+            # ADR-1104：Coco/R 抽成单
+            # 个文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_atg(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
