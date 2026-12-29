@@ -2477,6 +2477,13 @@ PEST_SUFFIXES = (".pest",)
 # name.lower().endswith；单元
 # 形不符整份拒绝，不调外部工具。
 NEARLEY_SUFFIXES = (".ne",)
+# Peggy 后缀（ADR-1088）：
+# .pegjs/.peggy 是 Peggy
+# （PEG.js 后继）解析器文法
+# （与 Nearley 同族）。判定
+# 一律 name.lower().endswith；
+# 形不符整份拒绝，不调外部工具。
+PEGGY_SUFFIXES = (".pegjs", ".peggy")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3961,6 +3968,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1087：夹内 Nearley 同
                 # 顶层口径展开，正文占原位置。
                 for member_kind, member_url in _expand_nearley(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(PEGGY_SUFFIXES):
+                # ADR-1088：夹内 Peggy 同
+                # 顶层口径展开，正文占原位置。
+                for member_kind, member_url in _expand_peggy(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -78973,6 +78986,787 @@ def _expand_nearley(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Nearley", _nearley_lines(document))
 
 
+# ---- Peggy 展开（ADR-1088） ----
+_MAX_PEGGY_LINES = 100_000
+_MAX_PEGGY_TEXT_CHARS = 16_000_000
+_PEGGY_RESERVED = frozenset(
+    "break case catch class const continue debugger default delete do else "
+    "export extends false finally for function if import in instanceof new "
+    "null return super switch this throw true try typeof var void while "
+    "with yield let static enum await implements package protected "
+    "interface private public abstract boolean byte char double final "
+    "float goto int long native short synchronized transient volatile".split()
+)
+_PEGGY_ESCAPES = {
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "b": "\b",
+    "f": "\f",
+    "v": "\v",
+    "\\": "\\",
+    "'": "'",
+    '"': '"',
+    "/": "/",
+    "0": "\0",
+}
+
+
+def _peggy_lines(document: Path) -> list[str]:
+    """一份 Peggy 文法 → 单元行（坏回空）。
+
+    .pegjs/.peggy 是 Peggy（PEG.js
+    后继）解析器文法（与 PEG/Pest/
+    Nearley 同族）：顶层可有
+    import 外部规则、全局初始化
+    {{ }} 与每次解析初始化 { }，
+    规则 name "显示名"? = 备选，
+    备选以 / 分隔、序列空白并置；
+    元素含标签 label:、抽取 @、
+    文本 $、断言 &/! 与语义谓词
+    &{ }/!{ }、动作 { }（序列末），
+    主体含规则引用、字符串（可带
+    i）、字符类 [...]（可带 i/u、
+    \\p{...}）、任意字符 . 与分组
+    (...)，后缀 ?/*/+ 与重复
+    |count|、|min..max, 分隔|（界
+    可为整数/前置标签/代码块）至
+    多一个；// 与 /* */ 注释。逐
+    规则带中文类别标签渲染，备选
+    逐行，只渲染不验证引用是否已
+    定义、不执行初始化/谓词/动
+    作、不读外部文件。编码走
+    decode_local_text 单点；文件
+    封顶 64MiB，行/字数封顶同
+    Nearley。至少一条规则；规则
+    名不许重复、与导入名不许撞，
+    标签同序列不许重复且不许用
+    JS 保留字，标识符只认 BMP
+    字母类（官方口径）；空备选/
+    空分组、双重后缀、重复界倒
+    置、字符类区间倒置、坏转义、
+    未闭合字符串/字符类/分组/代
+    码块/注释整份拒绝；不调外部
+    工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_PEGGY_LINES:
+        return []
+    if len(text) > _MAX_PEGGY_TEXT_CHARS:
+        return []
+    size = len(text)
+    cursor = [0]
+
+    def fail() -> None:
+        raise ValueError("peggy")
+
+    def skip_space() -> None:
+        while cursor[0] < size:
+            char = text[cursor[0]]
+            if char in " \t\r\n\v\f\ufeff":
+                cursor[0] += 1
+            elif text.startswith("//", cursor[0]):
+                end = text.find("\n", cursor[0])
+                cursor[0] = size if end < 0 else end
+            elif text.startswith("/*", cursor[0]):
+                end = text.find("*/", cursor[0] + 2)
+                if end < 0:
+                    fail()
+                cursor[0] = end + 2
+            else:
+                return
+
+    def peek() -> str:
+        skip_space()
+        return text[cursor[0]] if cursor[0] < size else ""
+
+    def decode_escape(at: int) -> tuple[str, int]:
+        # text[at] 是反斜杠；坏转义整份拒绝。
+        if at + 1 >= size:
+            fail()
+        mark = text[at + 1]
+        if mark in _PEGGY_ESCAPES:
+            return _PEGGY_ESCAPES[mark], at + 2
+        if mark == "x":
+            digits = text[at + 2 : at + 4]
+            if len(digits) != 2 or any(
+                c not in "0123456789abcdefABCDEF" for c in digits
+            ):
+                fail()
+            return chr(int(digits, 16)), at + 4
+        if mark == "u":
+            if at + 2 < size and text[at + 2] == "{":
+                end = text.find("}", at + 3)
+                if end < 0:
+                    fail()
+                digits = text[at + 3 : end]
+                if (
+                    not digits
+                    or len(digits) > 6
+                    or any(c not in "0123456789abcdefABCDEF" for c in digits)
+                ):
+                    fail()
+                code = int(digits, 16)
+                if code > 0x10FFFF or 0xD800 <= code <= 0xDFFF:
+                    fail()
+                return chr(code), end + 1
+            digits = text[at + 2 : at + 6]
+            if len(digits) != 4 or any(
+                c not in "0123456789abcdefABCDEF" for c in digits
+            ):
+                fail()
+            return chr(int(digits, 16)), at + 6
+        fail()
+        return "", at
+
+    def parse_string() -> str:
+        # 返回原文（含引号）；校验转义。
+        skip_space()
+        if cursor[0] >= size or text[cursor[0]] not in "\"'":
+            fail()
+        start = cursor[0]
+        quote = text[cursor[0]]
+        cursor[0] += 1
+        while cursor[0] < size and text[cursor[0]] != quote:
+            char = text[cursor[0]]
+            if char == "\n":
+                fail()
+            if char == "\\":
+                _, cursor[0] = decode_escape(cursor[0])
+            else:
+                cursor[0] += 1
+        if cursor[0] >= size:
+            fail()
+        cursor[0] += 1
+        return text[start : cursor[0]]
+
+    def parse_name() -> str:
+        # Peggy 标识符：BMP 字母类起头，
+        # 后续可带 $/组合符/数字等；
+        # \\uXXXX 形解码后同口径校验。
+        skip_space()
+        chars: list[str] = []
+        while cursor[0] < size:
+            if text.startswith("\\u", cursor[0]):
+                char, end = decode_escape(cursor[0])
+                if len(char) != 1 or ord(char) > 0xFFFF:
+                    fail()
+                cursor[0] = end
+            else:
+                char = text[cursor[0]]
+                category = unicodedata.category(char)
+                if not chars:
+                    if char != "_" and category not in (
+                        "Lu",
+                        "Ll",
+                        "Lt",
+                        "Lm",
+                        "Lo",
+                        "Nl",
+                    ):
+                        break
+                elif char not in "$\u200c\u200d" and category not in (
+                    "Lu",
+                    "Ll",
+                    "Lt",
+                    "Lm",
+                    "Lo",
+                    "Nl",
+                    "Mn",
+                    "Mc",
+                    "Nd",
+                    "Pc",
+                ):
+                    break
+                cursor[0] += 1
+            if chars:
+                category = unicodedata.category(char)
+                if char not in "$\u200c\u200d" and category not in (
+                    "Lu",
+                    "Ll",
+                    "Lt",
+                    "Lm",
+                    "Lo",
+                    "Nl",
+                    "Mn",
+                    "Mc",
+                    "Nd",
+                    "Pc",
+                ):
+                    fail()
+            elif char != "_" and unicodedata.category(char) not in (
+                "Lu",
+                "Ll",
+                "Lt",
+                "Lm",
+                "Lo",
+                "Nl",
+            ):
+                fail()
+            chars.append(char)
+        if not chars:
+            fail()
+        return "".join(chars)
+
+    def try_name() -> str:
+        saved = cursor[0]
+        try:
+            return parse_name()
+        except ValueError:
+            cursor[0] = saved
+            return ""
+
+    def parse_code() -> str:
+        # { ... } 代码块原文折一行；
+        # 花括号配平，字符串/模板/
+        # 注释内的括号不计数。
+        skip_space()
+        if cursor[0] >= size or text[cursor[0]] != "{":
+            fail()
+        start = cursor[0]
+        depth = 0
+        pos = cursor[0]
+        while pos < size:
+            char = text[pos]
+            if text.startswith("//", pos):
+                end = text.find("\n", pos)
+                pos = size if end < 0 else end
+                continue
+            if text.startswith("/*", pos):
+                end = text.find("*/", pos + 2)
+                if end < 0:
+                    fail()
+                pos = end + 2
+                continue
+            if char in "\"'":
+                pos += 1
+                while pos < size and text[pos] != char and text[pos] != "\n":
+                    pos += 2 if text[pos] == "\\" else 1
+                if pos >= size or text[pos] != char:
+                    fail()
+                pos += 1
+                continue
+            if char == "`":
+                pos += 1
+                while pos < size:
+                    if text[pos] == "\\":
+                        pos += 2
+                    elif text[pos] == "`":
+                        pos += 1
+                        break
+                    elif text.startswith("${", pos):
+                        # 模板表达式：递归按
+                        # 代码扫到配平的 }。
+                        pos += 2
+                        inner = 1
+                        while pos < size and inner:
+                            inner_char = text[pos]
+                            if inner_char in "\"'`":
+                                quote = inner_char
+                                pos += 1
+                                while (
+                                    pos < size
+                                    and text[pos] != quote
+                                    and text[pos] != "\n"
+                                ):
+                                    pos += 2 if text[pos] == "\\" else 1
+                                if pos >= size or text[pos] != quote:
+                                    fail()
+                                pos += 1
+                                continue
+                            if text.startswith("//", pos):
+                                end = text.find("\n", pos)
+                                pos = size if end < 0 else end
+                                continue
+                            if text.startswith("/*", pos):
+                                end = text.find("*/", pos + 2)
+                                if end < 0:
+                                    fail()
+                                pos = end + 2
+                                continue
+                            if inner_char == "{":
+                                inner += 1
+                            elif inner_char == "}":
+                                inner -= 1
+                            pos += 1
+                        if inner:
+                            fail()
+                    else:
+                        pos += 1
+                else:
+                    fail()
+                continue
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    pos += 1
+                    cursor[0] = pos
+                    return " ".join(text[start:pos].split())
+            pos += 1
+        fail()
+        return ""
+
+    def parse_class() -> str:
+        skip_space()
+        start = cursor[0]
+        cursor[0] += 1  # [
+        negated = False
+        if cursor[0] < size and text[cursor[0]] == "^":
+            negated = True
+            cursor[0] += 1
+        atoms: list[str | None] = []
+
+        def class_atom() -> str | None:
+            # 单字符回该字符；\\p{..} 等
+            # 类转义回 None（不参与区间）。
+            if cursor[0] >= size:
+                fail()
+            char = text[cursor[0]]
+            if char == "\\":
+                if cursor[0] + 1 < size and text[cursor[0] + 1] in "pP":
+                    if cursor[0] + 2 >= size or text[cursor[0] + 2] != "{":
+                        fail()
+                    end = text.find("}", cursor[0] + 3)
+                    if end < 0 or end == cursor[0] + 3:
+                        fail()
+                    prop = text[cursor[0] + 3 : end]
+                    if any(
+                        not (c.isascii() and (c.isalnum() or c in "_= -")) for c in prop
+                    ):
+                        fail()
+                    cursor[0] = end + 1
+                    return None
+                if cursor[0] + 1 < size and text[cursor[0] + 1] in "dswDSW":
+                    cursor[0] += 2
+                    return None
+                if cursor[0] + 1 < size and text[cursor[0] + 1] in "]-^.":
+                    cursor[0] += 2
+                    return text[cursor[0] - 1]
+                decoded, cursor[0] = decode_escape(cursor[0])
+                return decoded
+            if char == "\n":
+                fail()
+            cursor[0] += 1
+            return char
+
+        if cursor[0] < size and text[cursor[0]] == "]":
+            if not negated:
+                fail()
+            cursor[0] += 1  # [^] 任意字符特例
+        else:
+            while True:
+                if cursor[0] >= size:
+                    fail()
+                if text[cursor[0]] == "]":
+                    cursor[0] += 1
+                    break
+                low = class_atom()
+                atoms.append(low)
+                if (
+                    cursor[0] + 1 < size
+                    and text[cursor[0]] == "-"
+                    and text[cursor[0] + 1] != "]"
+                ):
+                    cursor[0] += 1
+                    high = class_atom()
+                    if low is None or high is None or ord(low) > ord(high):
+                        fail()
+                    atoms.append(high)
+            if not atoms:
+                fail()
+        flags = ""
+        while cursor[0] < size and text[cursor[0]] in "iu":
+            if text[cursor[0]] in flags:
+                fail()
+            flags += text[cursor[0]]
+            cursor[0] += 1
+        return text[start : cursor[0]]
+
+    def at_rule_start() -> bool:
+        # 序列边界：name ("显示名")? =
+        # 是下一条规则，不是元素。
+        saved = cursor[0]
+        try:
+            name = try_name()
+            if not name:
+                return False
+            skip_space()
+            if cursor[0] < size and text[cursor[0]] in "\"'":
+                parse_string()
+                skip_space()
+            return cursor[0] < size and text[cursor[0]] == "="
+        except ValueError:
+            return False
+        finally:
+            cursor[0] = saved
+
+    def parse_primary(labels: set[str], depth: int) -> str:
+        if depth > 200:
+            fail()
+        char = peek()
+        if char in "\"'":
+            literal = parse_string()
+            if cursor[0] < size and text[cursor[0]] == "i":
+                cursor[0] += 1
+                literal += "i"
+            return literal
+        if char == "[":
+            return parse_class()
+        if char == ".":
+            cursor[0] += 1
+            return "."
+        if char == "(":
+            cursor[0] += 1
+            inner = parse_choice(depth + 1)
+            if peek() != ")":
+                fail()
+            cursor[0] += 1
+            return "( " + " / ".join(inner) + " )"
+        name = parse_name()
+        return name
+
+    def parse_bound(labels: set[str]) -> tuple[str, int | None]:
+        skip_space()
+        if cursor[0] < size and text[cursor[0]] == "{":
+            return parse_code(), None
+        if cursor[0] < size and text[cursor[0]].isdigit():
+            start = cursor[0]
+            while cursor[0] < size and text[cursor[0]].isdigit():
+                cursor[0] += 1
+            digits = text[start : cursor[0]]
+            if len(digits) > 9:
+                fail()
+            return digits, int(digits)
+        name = parse_name()
+        if name not in labels:
+            fail()
+        return name, None
+
+    def parse_repetition(labels: set[str], depth: int) -> str:
+        # cursor 在 | 上；回 |bounds, 分隔| 原文。
+        cursor[0] += 1
+        skip_space()
+        if text.startswith("..", cursor[0]):
+            _low_text, _low = "", None
+            cursor[0] += 2
+            skip_space()
+            if cursor[0] < size and text[cursor[0]] not in ",|":
+                high_text, high = parse_bound(labels)
+            else:
+                high_text, _high = "", None
+            bounds = ".." + high_text
+        else:
+            first_text, first = parse_bound(labels)
+            skip_space()
+            if text.startswith("..", cursor[0]):
+                cursor[0] += 2
+                skip_space()
+                if cursor[0] < size and text[cursor[0]] not in ",|":
+                    high_text, high = parse_bound(labels)
+                else:
+                    high_text, high = "", None
+                if first is not None and high is not None and first > high:
+                    fail()
+                bounds = first_text + ".." + high_text
+            else:
+                bounds = first_text
+        skip_space()
+        delimiter = ""
+        if cursor[0] < size and text[cursor[0]] == ",":
+            cursor[0] += 1
+            parts = parse_sequence(set(labels), depth + 1, in_repetition=True)
+            if not parts:
+                fail()
+            delimiter = ", " + " ".join(parts)
+        skip_space()
+        if cursor[0] >= size or text[cursor[0]] != "|":
+            fail()
+        cursor[0] += 1
+        return "|" + bounds + delimiter + "|"
+
+    def parse_element(labels: set[str], depth: int, in_repetition: bool = False) -> str:
+        pluck = ""
+        if peek() == "@":
+            cursor[0] += 1
+            pluck = "@"
+        label = ""
+        saved = cursor[0]
+        name = try_name()
+        if name:
+            skip_space()
+            if cursor[0] < size and text[cursor[0]] == ":":
+                cursor[0] += 1
+                if name in _PEGGY_RESERVED or name in labels:
+                    fail()
+                labels.add(name)
+                label = name + ":"
+            else:
+                cursor[0] = saved
+        prefix = ""
+        char = peek()
+        if char in "$&!":
+            prefix = char
+            cursor[0] += 1
+            if peek() == "{" and prefix in "&!":
+                if label or pluck:
+                    fail()
+                return prefix + parse_code()
+        body = parse_primary(labels, depth)
+        rendered = pluck + label + prefix + body
+        # 后缀至多一个：?/*/+ 或重复 |..|
+        # （与主体间可有空白/注释）。
+        skip_space()
+        char = text[cursor[0]] if cursor[0] < size else ""
+        if char in "?*+":
+            cursor[0] += 1
+            rendered += char
+        elif char == "|":
+            if in_repetition:
+                # 分隔符内 | 也可能是外层
+                # 闭合：试探重复形，成则收、
+                # 不成回退为外层闭合（同
+                # Peggy 元文法的回溯口径）。
+                saved = cursor[0]
+                snapshot = set(labels)
+                try:
+                    rendered += parse_repetition(labels, depth)
+                except ValueError:
+                    cursor[0] = saved
+                    labels.clear()
+                    labels.update(snapshot)
+                    return rendered
+            else:
+                rendered += parse_repetition(labels, depth)
+        else:
+            return rendered
+        char = text[cursor[0]] if cursor[0] < size else ""
+        if char in "?*+":
+            fail()
+        if char == "|" and not in_repetition:
+            fail()
+        return rendered
+
+    def parse_sequence(
+        labels: set[str], depth: int, in_repetition: bool = False
+    ) -> list[str]:
+        elements: list[str] = []
+        while True:
+            char = peek()
+            if not char or char in "/);":
+                return elements
+            if in_repetition and char == "|":
+                return elements
+            if not in_repetition and depth == 0 and at_rule_start():
+                return elements
+            if char == "{":
+                # 动作：序列末，之后只许
+                # /、)、;、下一规则或结束。
+                elements.append(parse_code())
+                char = peek()
+                if char and char not in "/);":
+                    if in_repetition and char == "|":
+                        return elements
+                    if depth == 0 and not in_repetition and at_rule_start():
+                        return elements
+                    fail()
+                return elements
+            elements.append(parse_element(labels, depth, in_repetition))
+
+    def parse_choice(depth: int) -> list[str]:
+        alternatives: list[str] = []
+        while True:
+            labels: set[str] = set()
+            sequence = parse_sequence(labels, depth)
+            if not sequence:
+                fail()
+            alternatives.append(" ".join(sequence))
+            if peek() == "/":
+                cursor[0] += 1
+                continue
+            return alternatives
+
+    units: list[str] = []
+    rules = 0
+    seen_rules: set[str] = set()
+    imported: set[str] = set()
+    try:
+        # import 外部规则（只渲染不读文件）
+        while True:
+            saved = cursor[0]
+            word = try_name()
+            if word != "import":
+                cursor[0] = saved
+                break
+            parts: list[str] = []
+            char = peek()
+            if char == "*":
+                cursor[0] += 1
+                if parse_name() != "as":
+                    fail()
+                local = parse_name()
+                parts.append("* as " + local)
+                imported.add(local)
+            elif char == "{":
+                cursor[0] += 1
+                if peek() == "}":
+                    cursor[0] += 1
+                    parts.append("{}")
+                else:
+                    names: list[str] = []
+                    while True:
+                        if peek() in "\"'":
+                            original = parse_string()
+                        else:
+                            original = parse_name()
+                        local = original.strip("\"'")
+                        saved2 = cursor[0]
+                        if try_name() == "as":
+                            local = parse_name()
+                            names.append(original + " as " + local)
+                        else:
+                            cursor[0] = saved2
+                            if original[:1] in "\"'":
+                                fail()
+                            names.append(original)
+                        if local in imported:
+                            fail()
+                        imported.add(local)
+                        if peek() == ",":
+                            cursor[0] += 1
+                            if peek() == "}":
+                                cursor[0] += 1
+                                break
+                            continue
+                        if peek() == "}":
+                            cursor[0] += 1
+                            break
+                        fail()
+                    parts.append("{ " + ", ".join(names) + " }")
+            elif char in "\"'":
+                pass  # import "文件" 副作用形
+            else:
+                local = parse_name()
+                parts.append(local)
+                imported.add(local)
+                if peek() == ",":
+                    cursor[0] += 1
+                    if peek() != "{":
+                        fail()
+                    # 复用上面的花括号形：
+                    cursor[0] += 1
+                    names = []
+                    while True:
+                        original = parse_string() if peek() in "\"'" else parse_name()
+                        local2 = original.strip("\"'")
+                        saved2 = cursor[0]
+                        if try_name() == "as":
+                            local2 = parse_name()
+                            names.append(original + " as " + local2)
+                        else:
+                            cursor[0] = saved2
+                            names.append(original)
+                        if local2 in imported:
+                            fail()
+                        imported.add(local2)
+                        if peek() == ",":
+                            cursor[0] += 1
+                            continue
+                        if peek() == "}":
+                            cursor[0] += 1
+                            break
+                        fail()
+                    parts.append("{ " + ", ".join(names) + " }")
+            saved = cursor[0]
+            if try_name() != "from":
+                cursor[0] = saved
+            source = parse_string()
+            if peek() == ";":
+                cursor[0] += 1
+            units.append(
+                "导入 import "
+                + (", ".join(parts) + " " if parts else "")
+                + "from "
+                + source
+            )
+        # 全局初始化 {{ }} 与每次解析 { }
+        if peek() == "{":
+            if text.startswith("{{", cursor[0]):
+                cursor[0] += 1
+                code = parse_code()
+                skip_space()
+                if cursor[0] >= size or text[cursor[0]] != "}":
+                    fail()
+                cursor[0] += 1
+                units.append("全局初始化 {" + code + "}")
+            if peek() == "{":
+                if text.startswith("{{", cursor[0]):
+                    fail()
+                units.append("初始化 " + parse_code())
+        while peek():
+            if peek() == ";":
+                cursor[0] += 1
+                continue
+            name = parse_name()
+            if name in seen_rules or name in imported:
+                fail()
+            seen_rules.add(name)
+            display = ""
+            if peek() in "\"'":
+                display = " " + parse_string()
+            if peek() != "=":
+                fail()
+            cursor[0] += 1
+            alternatives = parse_choice(0)
+            if peek() == ";":
+                cursor[0] += 1
+            rules += 1
+            units.append("规则 " + name + display + " =")
+            for alternative in alternatives:
+                units.append("  备选 " + alternative)
+            units.append("结束")
+    except ValueError:
+        return []
+    except RecursionError:
+        return []
+    if not rules:
+        return []
+    rendered = [f"Peggy 文法 {document.stem}", *units]
+    if len(rendered) > _MAX_PEGGY_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_PEGGY_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_peggy(document: Path) -> list[tuple[str, str]]:
+    """展开 Peggy 文法 → [(text, URL)]。
+
+    与 Nearley 同缓存口径
+    （ADR-1088）：文法抽成单个纯
+    文本 .txt 进
+    typetype-import-peggy 缓存；
+    坏文件/无单元回 []，调用方按
+    空包承接。只读本地文件，不调
+    外部工具。行/字数封顶同
+    Nearley。
+    """
+    if not document.name.lower().endswith(PEGGY_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-peggy")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Peggy", _peggy_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -81159,6 +81953,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_nearley(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(PEGGY_SUFFIXES):
+            # ADR-1088：Peggy 抽成单个
+            # 文本进文本组（占原文件在队列
+            # 中的位置）；不存在的无从展开、
+            # 不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_peggy(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
