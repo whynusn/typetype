@@ -2599,6 +2599,12 @@ SABLECC_SUFFIXES = (".sablecc",)
 # 符整份拒绝，不调外部工具。
 # 份拒绝，不调外部工具。
 LALRPOP_SUFFIXES = (".lalrpop",)
+# BNFC 后缀（ADR-1107）：.cf 是
+# BNFC 的 LBNF 文法规格（指令/
+# 记号正则/标签规则）。判定一律
+# name.lower().endswith；形不符
+# 整份拒绝，不调外部工具。
+BNFC_SUFFIXES = (".cf",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4207,6 +4213,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_lalrpop(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(BNFC_SUFFIXES):
+                # ADR-1107：夹内 BNFC
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_bnfc(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -91549,6 +91562,468 @@ def _expand_lalrpop(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "lalrpop", _lalrpop_lines(document))
 
 
+# ---- BNFC 展开（ADR-1107） ----
+_MAX_BNFC_LINES = 100_000
+_MAX_BNFC_TEXT_CHARS = 16_000_000
+_BNFC_KEYWORDS = frozenset(
+    {
+        "comment",
+        "entrypoints",
+        "separator",
+        "terminator",
+        "coercions",
+        "layout",
+        "token",
+        "position",
+        "define",
+        "internal",
+        "nonempty",
+        "toplevel",
+        "stop",
+    }
+)
+_BNFC_BUILTIN_CATS = frozenset({"Integer", "Double", "Char", "String", "Ident"})
+_BNFC_REGEX_CLASSES = frozenset({"letter", "digit", "upper", "lower", "char", "eps"})
+
+
+def _bnfc_lines(document: Path) -> list[str]:
+    """一份 BNFC 文法 → 单元行（坏回空）。
+
+    .cf 是 BNFC（BNF Converter）
+    的 LBNF 文法规格：comment
+    注释声明、entrypoints 入口、
+    separator/terminator 列表
+    分隔、coercions 强制层级、
+    layout 布局、token/position
+    token 记号正则、define 定
+    义、internal 内部规则与标
+    签规则 Label. Cat ::= …。
+    非 _ 标签不许重复，记号名
+    不许重复、不许与规则类别
+    撞名，引用类别须已定义
+    （规则左部、记号或内置
+    Integer/Double/Char/
+    String/Ident，尾随数字是
+    强制层级），入口/layout
+    toplevel 至多各一，未知形
+    态与未闭合整份拒绝。编码
+    走 decode_local_text 单点；
+    文件封顶 64MiB，行/字数封
+    顶同 LALRPOP。不调外部工
+    具、不执行 define 表达式。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    try:
+        units = _bnfc_parse(text)
+    except ValueError:
+        return []
+    if not units:
+        return []
+    lines = [f"BNFC 文法 {document.stem}", *units]
+    if len(lines) > _MAX_BNFC_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_BNFC_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _bnfc_tokenize(text: str) -> list[tuple[str, str]]:
+    tokens: list[tuple[str, str]] = []
+    index = 0
+    size = len(text)
+    while index < size:
+        char = text[index]
+        if char.isspace():
+            index += 1
+            continue
+        if text.startswith("--", index):
+            end = text.find("\n", index)
+            index = size if end < 0 else end + 1
+            continue
+        if char == '"':
+            start = index
+            index += 1
+            closed = False
+            while index < size:
+                if text[index] == "\\":
+                    index += 2
+                    continue
+                if text[index] == '"':
+                    index += 1
+                    closed = True
+                    break
+                if text[index] == "\n":
+                    break
+                index += 1
+            if not closed:
+                raise ValueError("bad bnfc shape")
+            tokens.append(("string", text[start:index]))
+            continue
+        if char == "'":
+            start = index
+            index += 1
+            if index < size and text[index] == "\\":
+                index += 2
+            elif index < size and text[index] not in "'\n":
+                index += 1
+            else:
+                raise ValueError("bad bnfc shape")
+            if index >= size or text[index] != "'":
+                raise ValueError("bad bnfc shape")
+            index += 1
+            tokens.append(("char", text[start:index]))
+            continue
+        if char.isalpha() or char == "_":
+            end = index
+            while end < size and (text[end].isalnum() or text[end] == "_"):
+                end += 1
+            tokens.append(("ident", text[index:end]))
+            index = end
+            continue
+        if char.isdigit():
+            end = index
+            while end < size and text[end].isdigit():
+                end += 1
+            tokens.append(("number", text[index:end]))
+            index = end
+            continue
+        matched = False
+        for punct in ("::=", "::", "->", "=>", "..", "==", "!=", "<=", ">="):
+            if text.startswith(punct, index):
+                tokens.append(("punct", punct))
+                index += len(punct)
+                matched = True
+                break
+        if matched:
+            continue
+        if char in ".;,[]()|+-*?=:{}<>$#@!&^~/\\":
+            tokens.append(("punct", char))
+            index += 1
+            continue
+        raise ValueError("bad bnfc shape")
+    return tokens
+
+
+def _bnfc_base_cat(name: str) -> str:
+    return name.rstrip("0123456789") or name
+
+
+class _BnfcParser:
+    def __init__(self, tokens: list[tuple[str, str]]) -> None:
+        self.tokens = tokens
+        self.pos = 0
+        self.refs: list[str] = []
+
+    def fail(self) -> None:
+        raise ValueError("bad bnfc shape")
+
+    def peek(self, offset: int = 0) -> tuple[str, str]:
+        if self.pos + offset < len(self.tokens):
+            return self.tokens[self.pos + offset]
+        return ("eof", "")
+
+    def take(self) -> tuple[str, str]:
+        token = self.peek()
+        if token[0] == "eof":
+            self.fail()
+        self.pos += 1
+        return token
+
+    def expect(self, value: str) -> None:
+        if self.take()[1] != value:
+            self.fail()
+
+    def accept(self, value: str) -> bool:
+        if self.peek()[1] == value and self.peek()[0] != "eof":
+            self.pos += 1
+            return True
+        return False
+
+    def name(self) -> str:
+        kind, value = self.take()
+        if kind != "ident" or value in _BNFC_KEYWORDS or value == "_":
+            self.fail()
+        return value
+
+    def category(self, ref: bool = True) -> str:
+        if self.accept("["):
+            inner = self.name()
+            self.expect("]")
+            if ref:
+                self.refs.append(_bnfc_base_cat(inner))
+            return f"[{inner}]"
+        value = self.name()
+        if ref:
+            self.refs.append(_bnfc_base_cat(value))
+        return value
+
+    def string(self) -> str:
+        kind, value = self.take()
+        if kind != "string":
+            self.fail()
+        return value
+
+    def comment_item(self) -> str:
+        self.expect("comment")
+        first = self.string()
+        second = ""
+        if self.peek()[0] == "string":
+            second = " " + self.string()
+        self.expect(";")
+        return f"注释 comment {first}{second};"
+
+    def entrypoints_item(self) -> str:
+        self.expect("entrypoints")
+        cats = [self.category()]
+        while self.accept(","):
+            cats.append(self.category())
+        self.expect(";")
+        return f"入口 entrypoints {', '.join(cats)};"
+
+    def list_item(self, keyword: str, label: str) -> tuple[str, str]:
+        self.expect(keyword)
+        nonempty = "nonempty " if self.accept("nonempty") else ""
+        cat = self.category()
+        sep = self.string()
+        self.expect(";")
+        return cat, f"{label} {keyword} {nonempty}{cat} {sep};"
+
+    def coercions_item(self) -> tuple[str, str]:
+        self.expect("coercions")
+        cat = self.category()
+        kind, value = self.take()
+        if kind != "number":
+            self.fail()
+        self.expect(";")
+        return cat, f"强制层级 coercions {cat} {value};"
+
+    def layout_item(self) -> tuple[bool, str]:
+        self.expect("layout")
+        if self.accept("toplevel"):
+            self.expect(";")
+            return True, "布局 layout toplevel;"
+        self.expect("stop")
+        words = [self.string()]
+        while self.accept(","):
+            words.append(self.string())
+        self.expect(";")
+        return False, f"布局 layout stop {', '.join(words)};"
+
+    def regex_atom(self) -> str:
+        kind, value = self.peek()
+        if value == "(":
+            self.take()
+            inner = self.regex()
+            self.expect(")")
+            rendered = f"({inner})"
+        elif value == "[":
+            self.take()
+            rendered = f"[{self.string()}]"
+            self.expect("]")
+        elif kind in ("string", "char"):
+            rendered = self.take()[1]
+        elif kind == "ident" and value in _BNFC_REGEX_CLASSES:
+            rendered = self.take()[1]
+        else:
+            self.fail()
+        if self.peek()[1] in ("*", "+", "?"):
+            rendered += self.take()[1]
+        return rendered
+
+    def regex_seq(self) -> str:
+        parts: list[str] = []
+        while True:
+            kind, value = self.peek()
+            if kind == "eof" or value in ("|", "-", ")", ";"):
+                break
+            parts.append(self.regex_atom())
+        if not parts:
+            self.fail()
+        return " ".join(parts)
+
+    def regex(self) -> str:
+        rendered = self.regex_seq()
+        while self.peek()[1] in ("|", "-"):
+            operator = self.take()[1]
+            rendered += f" {operator} " + self.regex_seq()
+        return rendered
+
+    def token_item(self, position: bool) -> tuple[str, str]:
+        if position:
+            self.expect("position")
+        self.expect("token")
+        name = self.name()
+        rendered = self.regex()
+        self.expect(";")
+        head = "position token" if position else "token"
+        label = "位置记号" if position else "记号"
+        return name, f"{label} {head} {name} {rendered};"
+
+    def define_item(self) -> tuple[str, str]:
+        self.expect("define")
+        name = self.name()
+        args: list[str] = []
+        depth = 0
+        while True:
+            kind, value = self.peek()
+            if kind == "eof":
+                self.fail()
+            if depth == 0 and value == "=":
+                break
+            if value in ("(", "[", "{"):
+                depth += 1
+            elif value in (")", "]", "}"):
+                depth -= 1
+                if depth < 0:
+                    self.fail()
+            args.append(self.take()[1])
+        self.expect("=")
+        body: list[str] = []
+        depth = 0
+        while True:
+            kind, value = self.peek()
+            if kind == "eof":
+                self.fail()
+            if depth == 0 and value == ";":
+                break
+            if value in ("(", "[", "{"):
+                depth += 1
+            elif value in (")", "]", "}"):
+                depth -= 1
+                if depth < 0:
+                    self.fail()
+            body.append(self.take()[1])
+        self.expect(";")
+        if not body:
+            self.fail()
+        head = " ".join([name, *args])
+        return name, f"定义 define {head} = {' '.join(body)};"
+
+    def rule_item(self, internal: bool) -> tuple[str, str, str]:
+        if internal:
+            self.expect("internal")
+        kind, label = self.take()
+        if kind != "ident" or label in _BNFC_KEYWORDS:
+            self.fail()
+        self.expect(".")
+        cat = self.category(ref=False)
+        self.expect("::=")
+        items: list[str] = []
+        while self.peek()[1] != ";":
+            if self.peek()[0] == "eof":
+                self.fail()
+            if self.peek()[0] == "string":
+                items.append(self.string())
+            else:
+                items.append(self.category())
+        self.expect(";")
+        head = "内部规则 internal" if internal else "规则"
+        rendered_items = " ".join(items)
+        suffix = f" {rendered_items}" if rendered_items else ""
+        return label, cat, f"{head} {label}. {cat} ::={suffix};"
+
+
+def _bnfc_parse(text: str) -> list[str]:
+    parser = _BnfcParser(_bnfc_tokenize(text))
+    units: list[str] = []
+    labels: set[str] = set()
+    token_names: set[str] = set()
+    rule_cats: set[str] = set()
+    define_names: set[str] = set()
+    seen_single: set[str] = set()
+    seen_lists: set[tuple[str, str]] = set()
+    rules = 0
+    while parser.peek()[0] != "eof":
+        kind, value = parser.peek()
+        if value == "comment":
+            units.append(parser.comment_item())
+        elif value == "entrypoints":
+            if value in seen_single:
+                parser.fail()
+            seen_single.add(value)
+            units.append(parser.entrypoints_item())
+        elif value in ("separator", "terminator"):
+            label = "分隔符" if value == "separator" else "终止符"
+            cat, line = parser.list_item(value, label)
+            if (value, cat) in seen_lists:
+                parser.fail()
+            seen_lists.add((value, cat))
+            units.append(line)
+        elif value == "coercions":
+            cat, line = parser.coercions_item()
+            if (value, cat) in seen_lists:
+                parser.fail()
+            seen_lists.add((value, cat))
+            units.append(line)
+        elif value == "layout":
+            toplevel, line = parser.layout_item()
+            if toplevel:
+                if value in seen_single:
+                    parser.fail()
+                seen_single.add(value)
+            units.append(line)
+        elif value == "token" or (value == "position" and parser.peek(1)[1] == "token"):
+            name, line = parser.token_item(value == "position")
+            if name in token_names:
+                parser.fail()
+            token_names.add(name)
+            units.append(line)
+        elif value == "define":
+            name, line = parser.define_item()
+            if name in define_names:
+                parser.fail()
+            define_names.add(name)
+            units.append(line)
+        else:
+            internal = value == "internal"
+            label, cat, line = parser.rule_item(internal)
+            if label != "_":
+                if label in labels:
+                    parser.fail()
+                labels.add(label)
+            rule_cats.add(_bnfc_base_cat(cat.strip("[]")))
+            rules += 1
+            units.append(line)
+    if not rules:
+        parser.fail()
+    if token_names & rule_cats:
+        parser.fail()
+    defined = rule_cats | token_names | _BNFC_BUILTIN_CATS
+    for reference in parser.refs:
+        if reference not in defined:
+            parser.fail()
+    return units
+
+
+def _expand_bnfc(document: Path) -> list[tuple[str, str]]:
+    """展开 BNFC 文法 → [(text, URL)]。
+
+    与 LALRPOP 同缓存口径
+    （ADR-1107）：文法抽成单个
+    纯文本 .txt 进
+    typetype-import-bnfc 缓
+    存；坏文件/无规则回 []，调
+    用方按空包承接。只读本地文
+    件，不调外部工具。行/字数
+    封顶同 LALRPOP。
+    """
+    if not document.name.lower().endswith(BNFC_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-bnfc")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "bnfc", _bnfc_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -93925,6 +94400,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_lalrpop(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(BNFC_SUFFIXES):
+            # ADR-1107：BNFC 抽成单个
+            # 文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_bnfc(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
