@@ -2465,6 +2465,12 @@ PEG_SUFFIXES = (".peg",)
 # name.lower().endswith；单元
 # 形不符整份拒绝，不调外部工具。
 LARK_SUFFIXES = (".lark",)
+# Pest 后缀（ADR-1086）：.pest
+# 是 Rust Pest 解析器文法（与
+# Lark 同族）。判定一律
+# name.lower().endswith；单元
+# 形不符整份拒绝，不调外部工具。
+PEST_SUFFIXES = (".pest",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3937,6 +3943,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1085：夹内 Lark 同
                 # 顶层口径展开，正文占原位置。
                 for member_kind, member_url in _expand_lark(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(PEST_SUFFIXES):
+                # ADR-1086：夹内 Pest 同
+                # 顶层口径展开，正文占原位置。
+                for member_kind, member_url in _expand_pest(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -78091,6 +78103,388 @@ def _expand_lark(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Lark", _lark_lines(document))
 
 
+# ---- Pest 展开（ADR-1086） ----
+_MAX_PEST_LINES = 100_000
+_MAX_PEST_TEXT_CHARS = 16_000_000
+_PEST_NAME = r"[A-Za-z_][A-Za-z0-9_]*"
+_PEST_MODIFIERS = "_@$!"
+_PEST_STACK = ("PUSH", "PEEK", "PEEK_ALL", "DROP")
+_PEST_ESCAPES = {
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "\\": "\\",
+    "'": "'",
+    '"': '"',
+    "0": "\0",
+}
+
+
+def _pest_lines(document: Path) -> list[str]:
+    """一份 Pest 文法 → 单元行（坏回空）。
+
+    .pest 是 Rust Pest 解析器文
+    法（与 Lark/PEG 同族的形式
+    化定义）：规则 name = 修饰
+    { 表达式 }，修饰 _（静默）/
+    @（原子）/$（复合原子）/!
+    （非原子）至多一个；备选以
+    | 分隔、序列以 ~ 连接（并
+    置不算连接），前缀 !/&（否
+    定/肯定预查），后缀 ?/*/+ 与
+    {n}/{n,}/{,m}/{n,m}；原子含
+    规则名与内建名、字符串
+    "..."、不分大小写字符串
+    ^"..."、字符区间 'a'..'z'、
+    分组 (...)、栈操作
+    PUSH(...)/PEEK[..]/PEEK_ALL/
+    DROP；// 行注释与 /* */ 块
+    注释（可嵌套）。逐规则带中
+    文类别标签渲染，备选逐行，
+    只渲染不验证引用是否已定
+    义。编码走 decode_local_text
+    单点；文件封顶 64MiB，行/字
+    数封顶同 Lark。规则名不许重
+    复、不许用栈操作保留名；至
+    少一条规则；字符区间与量词
+    区间不倒置；空备选、空分
+    组、双重量词、双重前缀、坏
+    转义、未闭合字符串/字符/分
+    组/注释、注释与字符串/字符
+    外非 ASCII 整份拒绝；不读外
+    部文件、不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_PEST_LINES:
+        return []
+    if len(text) > _MAX_PEST_TEXT_CHARS:
+        return []
+
+    # 去 // 行注释与 /* */ 块注释
+    # （块注释可嵌套）：字符串与
+    # 字符字面量原样保留，注释折
+    # 成一个空格（保留行尾换行）。
+    cleaned: list[str] = []
+    pos = 0
+    total = len(text)
+    while pos < total:
+        char = text[pos]
+        if char in "\"'":
+            end = pos + 1
+            while end < total and text[end] != char and text[end] != "\n":
+                end += 2 if text[end] == "\\" else 1
+            if end >= total or text[end] != char:
+                return []
+            cleaned.append(text[pos : end + 1])
+            pos = end + 1
+        elif text.startswith("//", pos):
+            end = text.find("\n", pos)
+            cleaned.append(" ")
+            pos = total if end < 0 else end
+        elif text.startswith("/*", pos):
+            depth = 1
+            end = pos + 2
+            while end < total and depth:
+                if text.startswith("/*", end):
+                    depth += 1
+                    end += 2
+                elif text.startswith("*/", end):
+                    depth -= 1
+                    end += 2
+                else:
+                    end += 1
+            if depth:
+                return []
+            cleaned.append(" ")
+            pos = end
+        else:
+            cleaned.append(char)
+            pos += 1
+    body = "".join(cleaned)
+    size = len(body)
+    cursor = [0]
+
+    def skip_space() -> None:
+        while cursor[0] < size and body[cursor[0]] in " \t\r\n":
+            cursor[0] += 1
+
+    def decode_escape(at: int) -> tuple[str, int]:
+        # body[at] 是反斜杠；坏转义抛
+        # ValueError，整份拒绝。
+        if at + 1 >= size:
+            raise ValueError("escape")
+        mark = body[at + 1]
+        if mark in _PEST_ESCAPES:
+            return _PEST_ESCAPES[mark], at + 2
+        if mark == "x":
+            digits = body[at + 2 : at + 4]
+            if len(digits) != 2 or any(
+                c not in "0123456789abcdefABCDEF" for c in digits
+            ):
+                raise ValueError("escape")
+            return chr(int(digits, 16)), at + 4
+        if mark == "u":
+            if at + 2 >= size or body[at + 2] != "{":
+                raise ValueError("escape")
+            end = body.find("}", at + 3)
+            if end < 0:
+                raise ValueError("escape")
+            digits = body[at + 3 : end]
+            if not 1 <= len(digits) <= 6 or any(
+                c not in "0123456789abcdefABCDEF" for c in digits
+            ):
+                raise ValueError("escape")
+            code = int(digits, 16)
+            if code > 0x10FFFF or 0xD800 <= code <= 0xDFFF:
+                raise ValueError("escape")
+            return chr(code), end + 1
+        raise ValueError("escape")
+
+    def parse_string() -> str:
+        start = cursor[0]
+        cursor[0] += 1
+        while cursor[0] < size and body[cursor[0]] != '"':
+            if body[cursor[0]] == "\n":
+                raise ValueError("string")
+            if body[cursor[0]] == "\\":
+                _decoded, cursor[0] = decode_escape(cursor[0])
+            else:
+                cursor[0] += 1
+        if cursor[0] >= size:
+            raise ValueError("string")
+        cursor[0] += 1
+        return body[start : cursor[0]]
+
+    def parse_char() -> tuple[str, str]:
+        # 返回 (解码后单字, 原文)。
+        start = cursor[0]
+        cursor[0] += 1
+        if cursor[0] >= size or body[cursor[0]] in "\n'":
+            raise ValueError("char")
+        if body[cursor[0]] == "\\":
+            decoded, cursor[0] = decode_escape(cursor[0])
+        else:
+            decoded = body[cursor[0]]
+            cursor[0] += 1
+        if cursor[0] >= size or body[cursor[0]] != "'":
+            raise ValueError("char")
+        cursor[0] += 1
+        return decoded, body[start : cursor[0]]
+
+    def parse_atom(depth: int) -> str:
+        skip_space()
+        if cursor[0] >= size:
+            raise ValueError("atom")
+        char = body[cursor[0]]
+        if char == "(":
+            if depth >= 100:
+                raise ValueError("depth")
+            cursor[0] += 1
+            alternatives = parse_alternatives(depth + 1)
+            skip_space()
+            if cursor[0] >= size or body[cursor[0]] != ")":
+                raise ValueError("group")
+            cursor[0] += 1
+            return "( " + " | ".join(alternatives) + " )"
+        if char == "^":
+            cursor[0] += 1
+            skip_space()
+            if cursor[0] >= size or body[cursor[0]] != '"':
+                raise ValueError("string")
+            return "^" + parse_string()
+        if char == '"':
+            return parse_string()
+        if char == "'":
+            low, low_text = parse_char()
+            skip_space()
+            if not body.startswith("..", cursor[0]):
+                raise ValueError("range")
+            cursor[0] += 2
+            skip_space()
+            if cursor[0] >= size or body[cursor[0]] != "'":
+                raise ValueError("range")
+            high, high_text = parse_char()
+            if low > high:
+                raise ValueError("range")
+            return low_text + ".." + high_text
+        match = re.match(_PEST_NAME, body[cursor[0] :])
+        if not match:
+            raise ValueError("atom")
+        name = match.group(0)
+        cursor[0] += match.end()
+        if name == "PUSH":
+            if depth >= 100:
+                raise ValueError("depth")
+            skip_space()
+            if cursor[0] >= size or body[cursor[0]] != "(":
+                raise ValueError("push")
+            cursor[0] += 1
+            alternatives = parse_alternatives(depth + 1)
+            skip_space()
+            if cursor[0] >= size or body[cursor[0]] != ")":
+                raise ValueError("push")
+            cursor[0] += 1
+            return "PUSH( " + " | ".join(alternatives) + " )"
+        if name == "PEEK":
+            skip_space()
+            if cursor[0] < size and body[cursor[0]] == "[":
+                cursor[0] += 1
+                skip_space()
+                low_match = re.match(r"-?[0-9]+", body[cursor[0] :])
+                low = low_match.group(0) if low_match else ""
+                cursor[0] += len(low)
+                skip_space()
+                if not body.startswith("..", cursor[0]):
+                    raise ValueError("peek")
+                cursor[0] += 2
+                skip_space()
+                high_match = re.match(r"-?[0-9]+", body[cursor[0] :])
+                high = high_match.group(0) if high_match else ""
+                cursor[0] += len(high)
+                skip_space()
+                if cursor[0] >= size or body[cursor[0]] != "]":
+                    raise ValueError("peek")
+                cursor[0] += 1
+                if low and high and int(low) > int(high):
+                    raise ValueError("peek")
+                return "PEEK[" + low + ".." + high + "]"
+            return name
+        return name
+
+    def parse_unary(depth: int) -> str:
+        skip_space()
+        prefix = ""
+        if cursor[0] < size and body[cursor[0]] in "!&":
+            prefix = body[cursor[0]]
+            cursor[0] += 1
+        rendered = prefix + parse_atom(depth)
+        skip_space()
+        if cursor[0] < size and body[cursor[0]] in "?*+":
+            rendered += body[cursor[0]]
+            cursor[0] += 1
+        elif cursor[0] < size and body[cursor[0]] == "{":
+            cursor[0] += 1
+            skip_space()
+            low_match = re.match(r"[0-9]+", body[cursor[0] :])
+            low = low_match.group(0) if low_match else ""
+            cursor[0] += len(low)
+            skip_space()
+            if cursor[0] < size and body[cursor[0]] == ",":
+                cursor[0] += 1
+                skip_space()
+                high_match = re.match(r"[0-9]+", body[cursor[0] :])
+                high = high_match.group(0) if high_match else ""
+                cursor[0] += len(high)
+                skip_space()
+                if not low and not high:
+                    raise ValueError("quantifier")
+                if low and high and int(low) > int(high):
+                    raise ValueError("quantifier")
+                rendered += "{" + low + "," + high + "}"
+            else:
+                if not low:
+                    raise ValueError("quantifier")
+                rendered += "{" + low + "}"
+            skip_space()
+            if cursor[0] >= size or body[cursor[0]] != "}":
+                raise ValueError("quantifier")
+            cursor[0] += 1
+        return rendered
+
+    def parse_sequence(depth: int) -> str:
+        items = [parse_unary(depth)]
+        while True:
+            skip_space()
+            if cursor[0] >= size or body[cursor[0]] != "~":
+                return " ~ ".join(items)
+            cursor[0] += 1
+            items.append(parse_unary(depth))
+
+    def parse_alternatives(depth: int) -> list[str]:
+        alternatives = [parse_sequence(depth)]
+        while True:
+            skip_space()
+            if cursor[0] >= size or body[cursor[0]] != "|":
+                return alternatives
+            cursor[0] += 1
+            alternatives.append(parse_sequence(depth))
+
+    units: list[str] = []
+    defined: set[str] = set()
+    try:
+        while True:
+            skip_space()
+            if cursor[0] >= size:
+                break
+            match = re.match(_PEST_NAME, body[cursor[0] :])
+            if not match:
+                return []
+            name = match.group(0)
+            if name in _PEST_STACK or name in defined:
+                return []
+            defined.add(name)
+            cursor[0] += match.end()
+            skip_space()
+            if cursor[0] >= size or body[cursor[0]] != "=":
+                return []
+            cursor[0] += 1
+            skip_space()
+            modifier = ""
+            if cursor[0] < size and body[cursor[0]] in _PEST_MODIFIERS:
+                modifier = body[cursor[0]]
+                cursor[0] += 1
+                skip_space()
+            if cursor[0] >= size or body[cursor[0]] != "{":
+                return []
+            cursor[0] += 1
+            alternatives = parse_alternatives(0)
+            skip_space()
+            if cursor[0] >= size or body[cursor[0]] != "}":
+                return []
+            cursor[0] += 1
+            units.append("规则 " + name + " =" + (" " + modifier if modifier else ""))
+            for alternative in alternatives:
+                units.append("  备选 " + alternative)
+            units.append("结束")
+    except ValueError:
+        return []
+    if not defined:
+        return []
+    rendered = [f"Pest 文法 {document.stem}", *units]
+    if len(rendered) > _MAX_PEST_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_PEST_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_pest(document: Path) -> list[tuple[str, str]]:
+    """展开 Pest 文法 → [(text, URL)]。
+
+    与 Lark 同缓存口径
+    （ADR-1086）：文法抽成单个纯
+    文本 .txt 进
+    typetype-import-pest 缓存；坏
+    文件/无单元回 []，调用方按空
+    包承接。只读本地文件，不调
+    外部工具。行/字数封顶
+    同 Lark。
+    """
+    if not document.name.lower().endswith(PEST_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-pest")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Pest", _pest_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -80257,6 +80651,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_lark(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(PEST_SUFFIXES):
+            # ADR-1086：Pest 抽成单个
+            # 文本进文本组（占原文件在队列
+            # 中的位置）；不存在的无从展开、
+            # 不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_pest(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
