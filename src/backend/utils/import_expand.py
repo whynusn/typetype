@@ -2565,6 +2565,13 @@ GPERF_SUFFIXES = (".gperf",)
 # name.lower().endswith；形不符
 # 整份拒绝，不调外部工具。
 MENHIR_SUFFIXES = (".mly",)
+# ocamllex 后缀（ADR-1102）：.mll
+# 是 ocamllex 词法规格（头代码/
+# let 命名/refill/rule 入口/尾
+# 部）。判定一律
+# name.lower().endswith；形不符
+# 整份拒绝，不调外部工具。
+OCAMLLEX_SUFFIXES = (".mll",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4138,6 +4145,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_menhir(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(OCAMLLEX_SUFFIXES):
+                # ADR-1102：夹内 ocamllex
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_ocamllex(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -88652,6 +88666,537 @@ def _expand_menhir(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "menhir", _menhir_lines(document))
 
 
+# ---- ocamllex 展开（ADR-1102） ----
+_MAX_OCAMLLEX_LINES = 100_000
+_MAX_OCAMLLEX_TEXT_CHARS = 16_000_000
+_OCAMLLEX_ID_RE = r"[a-z_][A-Za-z0-9_']*"
+
+
+def _ocamllex_lines(document: Path) -> list[str]:
+    """一份 ocamllex 词法 → 单元行（坏回空）。
+
+    .mll 是 ocamllex（OCaml 词法分析
+    器生成器，与 Menhir/ocamlyacc 配
+    对）词法规格：可选 { 头代码 }、
+    let 名 = 正则命名、可选 refill
+    { 代码 }、rule 入口 [参数…] =
+    parse/shortest 子句（| 正则
+    { 动作 }，and 连接多入口）、可
+    选 { 尾部代码 }。正则认字符/串/
+    字符集 [^…] 与范围、_、eof、命
+    名引用、连接、| 选择、*/+/? 重
+    复、# 字符集差、( ) 分组与
+    as 绑定（优先级 # > */+/? > 连
+    接 > | > as）。逐件带中文类别标
+    签渲染，头代码/refill/动作/尾
+    部只标存在不渲染正文、不执行。
+    命名/入口重复、引用未定义命名、
+    保留名 __ocaml_lex 前缀、字符集
+    空或范围倒置、未闭合整份拒绝。
+    编码走 decode_local_text 单点；
+    文件封顶 64MiB，行/字数封顶同
+    Menhir。不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if "\x00" in text:
+        return []
+    if text.count("\n") > _MAX_OCAMLLEX_LINES:
+        return []
+    if len(text) > _MAX_OCAMLLEX_TEXT_CHARS:
+        return []
+    try:
+        units = _ocamllex_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    rendered = [f"ocamllex 词法 {document.stem}", *units]
+    if len(rendered) > _MAX_OCAMLLEX_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_OCAMLLEX_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _ocamllex_parse(text: str) -> list[str]:
+    def fail() -> None:
+        raise ValueError("ocamllex")
+
+    # ---------- 词法 ----------
+    # token: (kind, value)；kind 为 id/uid/char/string/code/punct
+    tokens: list[tuple[str, str]] = []
+    i = 0
+    n = len(text)
+
+    def scan_escape(start: int) -> tuple[int, int | None]:
+        # text[start] 为反斜线，回 (后下标, 码点或 None)。
+        j = start + 1
+        if j >= n:
+            fail()
+        esc = text[j]
+        simple = {"n": 10, "r": 13, "t": 9, "b": 8, "s": 32}
+        if esc in simple:
+            return j + 1, simple[esc]
+        if esc in "\\'\"":
+            return j + 1, ord(esc)
+        if esc.isdigit():
+            digits = text[j : j + 3]
+            if len(digits) != 3 or not digits.isdigit() or int(digits) > 255:
+                fail()
+            return j + 3, int(digits)
+        if esc == "x":
+            digits = text[j + 1 : j + 3]
+            if len(digits) != 2 or any(
+                c not in "0123456789abcdefABCDEF" for c in digits
+            ):
+                fail()
+            return j + 3, int(digits, 16)
+        if esc == "o":
+            digits = text[j + 1 : j + 4]
+            if len(digits) != 3 or any(c not in "01234567" for c in digits):
+                fail()
+            return j + 4, int(digits, 8)
+        if esc == "u":
+            if j + 1 < n and text[j + 1] == "{":
+                end = text.find("}", j + 2)
+                if end < 0:
+                    fail()
+                digits = text[j + 2 : end]
+                if not digits or any(c not in "0123456789abcdefABCDEF" for c in digits):
+                    fail()
+                return end + 1, None
+            fail()
+        if esc == "\n":
+            j += 1
+            while j < n and text[j] in " \t":
+                j += 1
+            return j, None
+        fail()
+        return j, None
+
+    def scan_string(start: int) -> int:
+        j = start + 1
+        while j < n:
+            ch = text[j]
+            if ch == '"':
+                return j + 1
+            if ch == "\n":
+                fail()
+            if ch == "\\":
+                j, _ = scan_escape(j)
+            else:
+                j += 1
+        fail()
+        return j
+
+    def scan_char(start: int) -> tuple[int, int | None]:
+        # text[start] 为 '，回 (闭引号后下标, 码点或 None)。
+        j = start + 1
+        if j >= n:
+            fail()
+        if text[j] == "\\":
+            j, code = scan_escape(j)
+        elif text[j] in "'\n":
+            fail()
+            code = None
+        else:
+            code = ord(text[j])
+            j += 1
+        if j >= n or text[j] != "'":
+            fail()
+        return j + 1, code
+
+    def scan_comment(start: int) -> int:
+        # (* 嵌套 *)，串内的 *) 不算。
+        depth = 1
+        j = start + 2
+        while j < n and depth:
+            if text.startswith("(*", j):
+                depth += 1
+                j += 2
+            elif text.startswith("*)", j):
+                depth -= 1
+                j += 2
+            elif text[j] == '"':
+                j = scan_string(j)
+            else:
+                j += 1
+        if depth:
+            fail()
+        return j
+
+    def scan_quoted(start: int) -> int | None:
+        # OCaml 引用串 {id|...|id} / {|...|}，不是回 None。
+        j = start + 1
+        while j < n and (text[j].islower() or text[j] == "_"):
+            j += 1
+        if j < n and text[j] == "|":
+            tag = text[start + 1 : j]
+            closer = "|" + tag + "}"
+            end = text.find(closer, j + 1)
+            if end < 0:
+                fail()
+            return end + len(closer)
+        return None
+
+    def scan_braced(start: int) -> int:
+        # text[start] 为 {，回配平 } 后下标（串/注释/引用串对账）。
+        depth = 0
+        j = start
+        while j < n:
+            if text.startswith("(*", j):
+                j = scan_comment(j)
+            elif text[j] == '"':
+                j = scan_string(j)
+            elif text[j] == "{":
+                quoted = scan_quoted(j)
+                if quoted is not None:
+                    j = quoted
+                else:
+                    depth += 1
+                    j += 1
+            elif text[j] == "}":
+                depth -= 1
+                j += 1
+                if depth == 0:
+                    return j
+            elif text[j] == "'":
+                # 字符字面量 'x' / '\n'；类型变量 'a 不在此形。
+                match = re.match(r"'(\\.|[^'\\])'", text[j:], re.DOTALL)
+                j += len(match.group(0)) if match else 1
+            else:
+                j += 1
+        fail()
+        return j
+
+    while i < n:
+        ch = text[i]
+        if ch.isspace():
+            i += 1
+        elif text.startswith("(*", i):
+            i = scan_comment(i)
+        elif ch == "{":
+            end = scan_braced(i)
+            tokens.append(("code", text[i + 1 : end - 1].strip()))
+            i = end
+        elif ch == '"':
+            end = scan_string(i)
+            tokens.append(("string", text[i:end]))
+            i = end
+        elif ch == "'":
+            end, _ = scan_char(i)
+            tokens.append(("char", text[i:end]))
+            i = end
+        elif (ch.isascii() and ch.isalpha()) or ch == "_":
+            match = re.match(r"[A-Za-z_][A-Za-z0-9_']*", text[i:])
+            assert match is not None
+            word = match.group(0)
+            kind = "uid" if word[0].isupper() else "id"
+            tokens.append((kind, word))
+            i += len(word)
+        elif ch in "|*+?()[]^#-=":
+            tokens.append(("punct", ch))
+            i += 1
+        else:
+            fail()
+
+    # ---------- 语法 ----------
+    pos = [0]
+    keywords = {"let", "rule", "and", "parse", "shortest", "refill", "as"}
+
+    def peek(offset: int = 0) -> tuple[str, str]:
+        index = pos[0] + offset
+        return tokens[index] if index < len(tokens) else ("eof", "")
+
+    def advance() -> tuple[str, str]:
+        token = peek()
+        pos[0] += 1
+        return token
+
+    def at_punct(value: str) -> bool:
+        return peek() == ("punct", value)
+
+    def at_keyword(value: str) -> bool:
+        return peek() == ("id", value)
+
+    def expect_punct(value: str) -> None:
+        if not at_punct(value):
+            fail()
+        advance()
+
+    def check_name(name: str) -> None:
+        if name in keywords or name == "eof" or name.startswith("__ocaml_lex"):
+            fail()
+        if not re.fullmatch(_OCAMLLEX_ID_RE, name) or name == "_":
+            fail()
+
+    defined: set[str] = set()
+
+    def char_code(raw: str) -> int | None:
+        # 字符字面量原文 → 码点（转义 \u{…} 等回 None 不对账范围）。
+        inner = raw[1:-1]
+        if not inner.startswith("\\"):
+            return ord(inner) if len(inner) == 1 else None
+        esc = inner[1]
+        simple = {"n": 10, "r": 13, "t": 9, "b": 8, "s": 32}
+        if esc in simple:
+            return simple[esc]
+        if esc in "\\'\"":
+            return ord(esc)
+        if esc.isdigit():
+            return int(inner[1:4])
+        if esc == "x":
+            return int(inner[2:4], 16)
+        if esc == "o":
+            return int(inner[2:5], 8)
+        return None
+
+    def parse_set() -> str:
+        expect_punct("[")
+        negated = False
+        if at_punct("^"):
+            advance()
+            negated = True
+        items: list[str] = []
+        while not at_punct("]"):
+            kind, value = advance()
+            if kind != "char":
+                fail()
+            if at_punct("-") and peek(1)[0] == "char":
+                advance()
+                high = advance()[1]
+                low_code, high_code = char_code(value), char_code(high)
+                if (
+                    low_code is not None
+                    and high_code is not None
+                    and low_code > high_code
+                ):
+                    fail()
+                items.append(f"{value}-{high}")
+            else:
+                items.append(value)
+        advance()
+        if not items:
+            fail()
+        return "[" + ("^" if negated else "") + " ".join(items) + "]"
+
+    # 正则节点: (渲染串, 类别)；类别供 # 差集对账。
+    def parse_atom() -> tuple[str, str]:
+        kind, value = peek()
+        if kind == "char":
+            advance()
+            return value, "char"
+        if kind == "string":
+            advance()
+            if value == '""':
+                fail()
+            return value, "string"
+        if at_punct("["):
+            return parse_set(), "set"
+        if at_punct("("):
+            advance()
+            inner, _ = parse_regexp()
+            expect_punct(")")
+            return f"({inner})", "group"
+        if kind == "id":
+            if value == "_":
+                advance()
+                return "_", "any"
+            if value == "eof":
+                advance()
+                return "eof", "eof"
+            if value in keywords:
+                fail()
+            if value not in defined:
+                fail()
+            advance()
+            return value, "ref"
+        fail()
+        return "", ""
+
+    def parse_diff() -> tuple[str, str]:
+        rendered, kind = parse_atom()
+        while at_punct("#"):
+            if kind not in {"char", "any", "set", "ref"}:
+                fail()
+            advance()
+            rhs, rhs_kind = parse_atom()
+            if rhs_kind not in {"char", "any", "set", "ref"}:
+                fail()
+            rendered = f"{rendered} # {rhs}"
+            kind = "set"
+        return rendered, kind
+
+    def parse_postfix() -> tuple[str, str]:
+        rendered, kind = parse_diff()
+        if peek()[0] == "punct" and peek()[1] in "*+?":
+            if kind == "eof":
+                fail()
+            rendered += advance()[1]
+            if peek()[0] == "punct" and peek()[1] in "*+?":
+                fail()
+            kind = "repeat"
+        return rendered, kind
+
+    def starts_atom() -> bool:
+        kind, value = peek()
+        if kind in {"char", "string"}:
+            return True
+        if kind == "punct" and value in "[(":
+            return True
+        return kind == "id" and value not in keywords
+
+    def parse_concat() -> tuple[str, str]:
+        parts: list[str] = []
+        kinds: list[str] = []
+        while starts_atom():
+            rendered, kind = parse_postfix()
+            parts.append(rendered)
+            kinds.append(kind)
+        if not parts:
+            fail()
+        if "eof" in kinds and len(parts) > 1:
+            # eof 后再连接别的东西手册明说处理不了，整份拒绝。
+            fail()
+        return " ".join(parts), kinds[0] if len(parts) == 1 else "concat"
+
+    def parse_alt() -> tuple[str, str]:
+        parts = [parse_concat()[0]]
+        while at_punct("|"):
+            # 子句分隔与选择同形：动作 { } 截断子句，
+            # 此处 | 后必须仍是正则（动作前不许悬空）。
+            if peek(1)[0] == "code":
+                break
+            advance()
+            parts.append(parse_concat()[0])
+        if len(parts) == 1:
+            return parts[0], "single"
+        return " | ".join(parts), "alt"
+
+    def parse_regexp() -> tuple[str, str]:
+        rendered, kind = parse_alt()
+        if at_keyword("as"):
+            advance()
+            name_kind, name = advance()
+            if name_kind != "id":
+                fail()
+            check_name(name)
+            if name == "lexbuf":
+                fail()
+            rendered = f"{rendered} as {name}"
+            kind = "bound"
+        return rendered, kind
+
+    units: list[str] = []
+
+    # 头代码（可选，只在最前）。
+    if peek()[0] == "code":
+        if not advance()[1]:
+            fail()
+        units.append("头代码 { 代码 }")
+
+    # let 正则命名。
+    while at_keyword("let"):
+        advance()
+        kind, name = advance()
+        if kind != "id":
+            fail()
+        check_name(name)
+        if name in defined:
+            fail()
+        expect_punct("=")
+        rendered, _ = parse_regexp()
+        defined.add(name)
+        units.append(f"定义 {name} = {rendered}")
+
+    # refill 处理器（可选，至多一份）。
+    if at_keyword("refill"):
+        advance()
+        kind, payload = advance()
+        if kind != "code" or not payload:
+            fail()
+        units.append("refill { 代码 }")
+
+    # rule 入口（and 连接）。
+    if not at_keyword("rule"):
+        fail()
+    entries: set[str] = set()
+    first_entry = True
+    while first_entry or at_keyword("and"):
+        advance()  # rule / and
+        first_entry = False
+        kind, name = advance()
+        if kind != "id":
+            fail()
+        check_name(name)
+        if name in entries:
+            fail()
+        entries.add(name)
+        args: list[str] = []
+        while peek()[0] == "id":
+            arg = advance()[1]
+            check_name(arg)
+            if arg == "lexbuf" or arg in args:
+                fail()
+            args.append(arg)
+        expect_punct("=")
+        mode_kind, mode = advance()
+        if mode_kind != "id" or mode not in {"parse", "shortest"}:
+            fail()
+        clauses: list[str] = []
+        if at_punct("|"):
+            advance()
+        while True:
+            rendered, _ = parse_regexp()
+            action_kind, payload = advance()
+            if action_kind != "code" or not payload:
+                fail()
+            clauses.append(f"{rendered} {{ 代码 }}")
+            if at_punct("|"):
+                # 下一子句：| 后须是正则，不是 and/尾部。
+                advance()
+                continue
+            break
+        head = " ".join([name, *args])
+        units.append(f"规则 {head} = {mode}: " + " | ".join(clauses))
+
+    # 尾部代码（可选，只在最后）。
+    if peek()[0] == "code":
+        if not advance()[1]:
+            fail()
+        units.append("尾部代码 { 代码 }")
+    if peek()[0] != "eof":
+        fail()
+    if not entries:
+        fail()
+    return units
+
+
+def _expand_ocamllex(document: Path) -> list[tuple[str, str]]:
+    """展开 ocamllex 词法 → [(text, URL)]。
+
+    与 Menhir 同缓存口径
+    （ADR-1102）：词法抽成单个
+    纯文本 .txt 进
+    typetype-import-ocamllex 缓存；
+    坏文件/无入口回 []，调用方
+    按空包承接。只读本地文件，不
+    调外部工具。行/字数封顶同
+    Menhir。
+    """
+    if not document.name.lower().endswith(OCAMLLEX_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-ocamllex")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "ocamllex", _ocamllex_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -90978,6 +91523,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_menhir(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(OCAMLLEX_SUFFIXES):
+            # ADR-1102：ocamllex 抽成单
+            # 个文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_ocamllex(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
