@@ -2484,6 +2484,12 @@ NEARLEY_SUFFIXES = (".ne",)
 # 一律 name.lower().endswith；
 # 形不符整份拒绝，不调外部工具。
 PEGGY_SUFFIXES = (".pegjs", ".peggy")
+# Ohm 后缀（ADR-1089）：
+# .ohm 是 Ohm（PEG 变体）
+# 解析器文法（与 Peggy 同族）。
+# 判定一律 name.lower().endswith；
+# 形不符整份拒绝，不调外部工具。
+OHM_SUFFIXES = (".ohm",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3974,6 +3980,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1088：夹内 Peggy 同
                 # 顶层口径展开，正文占原位置。
                 for member_kind, member_url in _expand_peggy(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(OHM_SUFFIXES):
+                # ADR-1089：夹内 Ohm 同
+                # 顶层口径展开，正文占原位置。
+                for member_kind, member_url in _expand_ohm(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -79767,6 +79779,431 @@ def _expand_peggy(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Peggy", _peggy_lines(document))
 
 
+# ---- Ohm 展开（ADR-1089） ----
+_MAX_OHM_LINES = 100_000
+_MAX_OHM_TEXT_CHARS = 16_000_000
+_OHM_ESCAPES = {
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "b": "\b",
+    "f": "\f",
+    "\\": "\\",
+    "'": "'",
+    '"': '"',
+}
+
+
+def _ohm_lines(document: Path) -> list[str]:
+    """一份 Ohm 文法 → 单元行（坏回空）。
+
+    .ohm 是 Ohm（PEG 变体，与
+    Peggy/Nearley 同族）解析器文
+    法：一份文件一个或多个文法
+    Name (<: Super)? { 规则* }；
+    规则 name (<形参>)? (描述)?
+    (=|:=|+=) 备选，备选以 |
+    分隔（首个 | 可省）、序列空
+    白并置、备选末可带 -- 情形
+    名，:= 的备选可为超类拼接
+    ...；元素前缀 &（正向断
+    言）/ ~（负向断言）/ #（词
+    法化）至多一个，主体含规则
+    引用（可带 <实参>）、终结符
+    "..."、终结符区间
+    "a".."z"、分组 (...)，后缀
+    ?/*/+ 至多一个；// 与
+    /* */ 注释。规则名首字母大
+    写为句法规则、小写为词法规
+    则。逐文法/逐规则带中文类别
+    标签渲染，备选逐行，只渲染
+    不验证引用是否已定义、不验
+    证超类与被覆盖规则存在。编
+    码走 decode_local_text 单
+    点；文件封顶 64MiB，行/字数
+    封顶同 Peggy。至少一个文法
+    且至少一条规则；文法名不许
+    重复、同一文法内规则名不许
+    重复、形参不许重复、情形名
+    同规则不许重复；空备选/空
+    分组、双重前缀/后缀、区间
+    倒置、... 不在 := 的整条备
+    选、坏转义、未闭合字符串/
+    分组/注释整份拒绝；不调外
+    部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_OHM_LINES:
+        return []
+    if len(text) > _MAX_OHM_TEXT_CHARS:
+        return []
+    size = len(text)
+    cursor = [0]
+
+    def fail() -> None:
+        raise ValueError("ohm")
+
+    def skip_space() -> None:
+        while cursor[0] < size:
+            char = text[cursor[0]]
+            if char in " \t\r\n\v\f\ufeff":
+                cursor[0] += 1
+            elif text.startswith("//", cursor[0]):
+                end = text.find("\n", cursor[0])
+                cursor[0] = size if end < 0 else end
+            elif text.startswith("/*", cursor[0]):
+                end = text.find("*/", cursor[0] + 2)
+                if end < 0:
+                    fail()
+                cursor[0] = end + 2
+            else:
+                return
+
+    def peek() -> str:
+        skip_space()
+        return text[cursor[0]] if cursor[0] < size else ""
+
+    def ident_start(char: str) -> bool:
+        return char == "_" or unicodedata.category(char).startswith("L")
+
+    def ident_part(char: str) -> bool:
+        return char == "_" or unicodedata.category(char)[0] in "LMN"
+
+    def parse_name() -> str:
+        skip_space()
+        if cursor[0] >= size or not ident_start(text[cursor[0]]):
+            fail()
+        start = cursor[0]
+        cursor[0] += 1
+        while cursor[0] < size and ident_part(text[cursor[0]]):
+            cursor[0] += 1
+        return text[start : cursor[0]]
+
+    def decode_escape(at: int) -> tuple[str, int]:
+        # text[at] 是反斜杠；坏转义整份拒绝。
+        if at + 1 >= size:
+            fail()
+        mark = text[at + 1]
+        if mark in _OHM_ESCAPES:
+            return _OHM_ESCAPES[mark], at + 2
+        if mark == "x":
+            digits = text[at + 2 : at + 4]
+            if len(digits) != 2 or any(
+                c not in "0123456789abcdefABCDEF" for c in digits
+            ):
+                fail()
+            return chr(int(digits, 16)), at + 4
+        if mark == "u":
+            if at + 2 < size and text[at + 2] == "{":
+                end = text.find("}", at + 3)
+                if end < 0:
+                    fail()
+                digits = text[at + 3 : end]
+                if (
+                    not digits
+                    or len(digits) > 6
+                    or any(c not in "0123456789abcdefABCDEF" for c in digits)
+                ):
+                    fail()
+                code = int(digits, 16)
+                if code > 0x10FFFF or 0xD800 <= code <= 0xDFFF:
+                    fail()
+                return chr(code), end + 1
+            digits = text[at + 2 : at + 6]
+            if len(digits) != 4 or any(
+                c not in "0123456789abcdefABCDEF" for c in digits
+            ):
+                fail()
+            return chr(int(digits, 16)), at + 6
+        fail()
+        return "", at
+
+    def parse_terminal() -> tuple[str, str]:
+        # 返回 (原文含引号, 解码值)；校验转义。
+        skip_space()
+        if cursor[0] >= size or text[cursor[0]] != '"':
+            fail()
+        start = cursor[0]
+        cursor[0] += 1
+        chars: list[str] = []
+        while cursor[0] < size and text[cursor[0]] != '"':
+            char = text[cursor[0]]
+            if char == "\n":
+                fail()
+            if char == "\\":
+                decoded, cursor[0] = decode_escape(cursor[0])
+                chars.append(decoded)
+            else:
+                chars.append(char)
+                cursor[0] += 1
+        if cursor[0] >= size:
+            fail()
+        cursor[0] += 1
+        return text[start : cursor[0]], "".join(chars)
+
+    def parse_description() -> str:
+        # '(' 已确认；描述是自由文本，
+        # 到第一个 ')' 为止，不许空。
+        cursor[0] += 1
+        start = cursor[0]
+        end = text.find(")", cursor[0])
+        if end < 0:
+            fail()
+        inner = " ".join(text[start:end].split())
+        if not inner:
+            fail()
+        cursor[0] = end + 1
+        return f"({inner})"
+
+    def at_rule_header() -> bool:
+        # 序列中试探：当前位置是否
+        # 是下一条规则的头（名字后
+        # 跟形参/描述与 =|:=|+=）。
+        # 试探失败回退，不消费。
+        saved = cursor[0]
+        try:
+            parse_name()
+            if peek() == "<":
+                cursor[0] += 1
+                while True:
+                    parse_name()
+                    mark = peek()
+                    if mark == ",":
+                        cursor[0] += 1
+                        continue
+                    if mark == ">":
+                        cursor[0] += 1
+                        break
+                    fail()
+            if peek() == "(":
+                parse_description()
+            skip_space()
+            return text.startswith(("=", ":=", "+="), cursor[0])
+        except ValueError:
+            return False
+        finally:
+            cursor[0] = saved
+
+    def parse_alternation(top: bool, splice_ok: bool) -> list[tuple[str, str]]:
+        # 备选列表（渲染行, 情形名）；
+        # top 时认情形名与超类拼接。
+        alternatives = [parse_sequence(top, splice_ok)]
+        while peek() == "|":
+            cursor[0] += 1
+            alternatives.append(parse_sequence(top, splice_ok))
+        return alternatives
+
+    def parse_sequence(top: bool, splice_ok: bool) -> tuple[str, str]:
+        skip_space()
+        if top and text.startswith("...", cursor[0]):
+            if not splice_ok:
+                fail()
+            cursor[0] += 3
+            case = parse_case_name()
+            suffix = f" -- {case}" if case else ""
+            return "..." + suffix, case
+        elements: list[str] = []
+        while True:
+            mark = peek()
+            if not mark or mark in "|)>},":
+                break
+            if top and text.startswith("--", cursor[0]):
+                break
+            if top and elements and ident_start(mark) and at_rule_header():
+                break
+            elements.append(parse_element())
+        if not elements:
+            fail()
+        rendered = " ".join(elements)
+        case = parse_case_name() if top else ""
+        if case:
+            rendered += f" -- {case}"
+        return rendered, case
+
+    def parse_case_name() -> str:
+        skip_space()
+        if not text.startswith("--", cursor[0]):
+            return ""
+        cursor[0] += 2
+        return parse_name()
+
+    def parse_element() -> str:
+        prefix = ""
+        mark = peek()
+        if mark and mark in "&~#":
+            prefix = mark
+            cursor[0] += 1
+            if peek() and peek() in "&~#":
+                fail()
+        body = parse_primary()
+        suffix = ""
+        if peek() and peek() in "*+?":
+            suffix = text[cursor[0]]
+            cursor[0] += 1
+            if peek() and peek() in "*+?":
+                fail()
+        return prefix + body + suffix
+
+    def parse_primary() -> str:
+        mark = peek()
+        if mark == '"':
+            raw, value = parse_terminal()
+            skip_space()
+            if text.startswith("..", cursor[0]):
+                cursor[0] += 2
+                raw_end, value_end = parse_terminal()
+                if len(value) != 1 or len(value_end) != 1:
+                    fail()
+                if 0xD800 <= ord(value) <= 0xDFFF:
+                    fail()
+                if 0xD800 <= ord(value_end) <= 0xDFFF:
+                    fail()
+                if ord(value) > ord(value_end):
+                    fail()
+                return f"{raw}..{raw_end}"
+            return raw
+        if mark == "(":
+            cursor[0] += 1
+            inner = parse_alternation(False, False)
+            if peek() != ")":
+                fail()
+            cursor[0] += 1
+            joined = " | ".join(alt for alt, _case in inner)
+            return f"( {joined} )"
+        if mark and ident_start(mark):
+            name = parse_name()
+            if peek() == "<":
+                cursor[0] += 1
+                args = [parse_argument()]
+                while peek() == ",":
+                    cursor[0] += 1
+                    args.append(parse_argument())
+                if peek() != ">":
+                    fail()
+                cursor[0] += 1
+                return f"{name}<{', '.join(args)}>"
+            return name
+        fail()
+        return ""
+
+    def parse_argument() -> str:
+        # 实参是解析表达式（备选），
+        # 以 , 或 > 收尾。
+        parts = parse_alternation(False, False)
+        return " | ".join(alt for alt, _case in parts)
+
+    def parse_rule(seen: set[str]) -> list[str]:
+        name = parse_name()
+        if name in seen:
+            fail()
+        seen.add(name)
+        params: list[str] = []
+        if peek() == "<":
+            cursor[0] += 1
+            params.append(parse_name())
+            while peek() == ",":
+                cursor[0] += 1
+                params.append(parse_name())
+            if peek() != ">":
+                fail()
+            cursor[0] += 1
+            if len(set(params)) != len(params):
+                fail()
+        description = ""
+        if peek() == "(":
+            description = " " + parse_description()
+        skip_space()
+        operator = ""
+        for candidate in (":=", "+=", "="):
+            if text.startswith(candidate, cursor[0]):
+                operator = candidate
+                cursor[0] += len(candidate)
+                break
+        if not operator:
+            fail()
+        if peek() == "|":
+            cursor[0] += 1
+        alternatives = parse_alternation(True, operator == ":=")
+        cases = [case for _alt, case in alternatives if case]
+        if len(set(cases)) != len(cases):
+            fail()
+        if name[0].isupper():
+            label = "句法规则"
+        elif name[0].islower():
+            label = "词法规则"
+        else:
+            label = "规则"
+        head = f"{label} {name}"
+        if params:
+            head += f"<{', '.join(params)}>"
+        head += f"{description} {operator}"
+        lines = [f"  备选 {alt}" for alt, _case in alternatives]
+        return [head, *lines, "结束"]
+
+    try:
+        units: list[str] = []
+        grammar_names: set[str] = set()
+        total_rules = 0
+        while peek():
+            grammar = parse_name()
+            if grammar in grammar_names:
+                fail()
+            grammar_names.add(grammar)
+            header = f"文法 {grammar}"
+            skip_space()
+            if text.startswith("<:", cursor[0]):
+                cursor[0] += 2
+                header += f" <: {parse_name()}"
+            if peek() != "{":
+                fail()
+            cursor[0] += 1
+            units.append(header)
+            seen: set[str] = set()
+            while peek() != "}":
+                if not peek():
+                    fail()
+                units.extend(parse_rule(seen))
+                total_rules += 1
+            cursor[0] += 1
+        if not grammar_names or total_rules == 0:
+            fail()
+    except (ValueError, RecursionError):
+        return []
+    rendered = [f"Ohm 文法 {document.stem}", *units]
+    if len(rendered) > _MAX_OHM_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_OHM_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_ohm(document: Path) -> list[tuple[str, str]]:
+    """展开 Ohm 文法 → [(text, URL)]。
+
+    与 Peggy 同缓存口径
+    （ADR-1089）：文法抽成单个纯
+    文本 .txt 进
+    typetype-import-ohm 缓存；
+    坏文件/无单元回 []，调用方按
+    空包承接。只读本地文件，不调
+    外部工具。行/字数封顶同
+    Peggy。
+    """
+    if not document.name.lower().endswith(OHM_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-ohm")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Ohm", _ohm_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -81963,6 +82400,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_peggy(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(OHM_SUFFIXES):
+            # ADR-1089：Ohm 抽成单个
+            # 文本进文本组（占原文件在队列
+            # 中的位置）；不存在的无从展开、
+            # 不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_ohm(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

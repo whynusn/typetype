@@ -1105,6 +1105,7 @@
 | 1086 | [Pest .pest 导入](./1086-pest-import.md) | 2026-12-29 | accepted |
 | 1087 | [Nearley .ne 导入](./1087-nearley-import.md) | 2026-12-29 | accepted |
 | 1088 | [Peggy .pegjs/.peggy 导入](./1088-peggy-import.md) | 2026-12-29 | accepted |
+| 1089 | [Ohm .ohm 导入](./1089-ohm-import.md) | 2026-12-29 | accepted |
 
 ---
 
