@@ -2546,6 +2546,12 @@ FLEX_SUFFIXES = (".l", ".lex")
 # name.lower().endswith；形不
 # 符整份拒绝，不调外部工具。
 RE2C_SUFFIXES = (".re",)
+# Ragel 后缀（ADR-1099）：.rl/.rh
+# 是 Ragel 状态机规格（宿主代码
+# 与 %%{ }%% 块交错）。判定一律
+# name.lower().endswith；形不
+# 符整份拒绝，不调外部工具。
+RAGEL_SUFFIXES = (".rl", ".rh")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4098,6 +4104,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_re2c(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(RAGEL_SUFFIXES):
+                # ADR-1099：夹内 Ragel
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_ragel(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -85925,6 +85938,984 @@ def _expand_re2c(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "re2c", _re2c_lines(document))
 
 
+# ---- Ragel 展开（ADR-1099） ----
+_MAX_RAGEL_LINES = 100_000
+_MAX_RAGEL_TEXT_CHARS = 16_000_000
+_RAGEL_BUILTINS = frozenset(
+    {
+        "any",
+        "ascii",
+        "extend",
+        "alpha",
+        "digit",
+        "alnum",
+        "lower",
+        "upper",
+        "xdigit",
+        "cntrl",
+        "graph",
+        "print",
+        "punct",
+        "space",
+        "zlen",
+        "null",
+        "empty",
+    }
+)
+_RAGEL_KEYWORDS = frozenset(
+    {
+        "machine",
+        "action",
+        "include",
+        "import",
+        "write",
+        "alphtype",
+        "getkey",
+        "access",
+        "variable",
+        "when",
+        "inwhen",
+        "outwhen",
+    }
+)
+_RAGEL_WRITE_KINDS = frozenset(
+    {
+        "data",
+        "init",
+        "exec",
+        "start",
+        "final",
+        "first_final",
+        "error",
+        "exports",
+    }
+)
+_RAGEL_WRITE_OPTIONS = frozenset({"noprefix", "nofinal", "noerror", "nocs", "noend"})
+_RAGEL_VARIABLES = frozenset(
+    {"p", "pe", "eof", "cs", "top", "stack", "act", "ts", "te"}
+)
+_RAGEL_EMBED_WORDS = ("to", "from", "eof", "err", "lerr")
+
+
+def _ragel_lines(document: Path) -> list[str]:
+    """一份 Ragel 状态机 → 单元行（坏回空）。
+
+    .rl/.rh 是 Ragel（状态机编
+    译器）规格文件：宿主代码与
+    %%{ ... }%% 多行块、%% 单
+    行规格交错（%% 须在行首，
+    至多前导空白，避开宿主串里
+    的 %%）。块内语句：machine
+    名;（块内首句）、alphtype
+    类型;、getkey 表达式;、
+    access 前缀;、variable 名
+    表达式;、write 类别 [选
+    项];、include [机器]
+    ["文件"];、import "文
+    件";、action 名 { 代码 }、
+    定义 名 = 表达式;、实例
+    名 := 表达式;、扫描器
+    名 := |* 规则 => 动作; ...
+    *|;。表达式按 Ragel 运算
+    符优先级对账（, 并接、| & -
+    --、连接与守卫连接 <: :>
+    :>>、标签 名:、epsilon
+    -> 标签、动作嵌入 > @ $ %
+    与状态类 > < $ % @ <> 加
+    ~ * / ! ^ 或 to/from/eof/
+    err/lerr、优先级 > 整数或
+    > (名, 整数)、条件 when/
+    inwhen/outwhen 动作、重复
+    * ** ? + {n,m}、否定 ! ^、
+    基本机器：引号串（可带 i）、
+    字符类、/简单正则/（可带
+    i）、整数/十六进制、范围
+    lit..lit、内置机器、定义引
+    用）。逐语句带中文类别标签
+    渲染、扫描器规则逐行；宿主
+    代码与动作代码只标存在不渲
+    染正文、不执行，include/
+    import 只标路径不跟随读取。
+    定义与动作须先声明后引用、
+    同机器不许重定义，epsilon
+    目标须是本句标签/已定义名/
+    start/final；include/import
+    之后引用名不可核验、放宽未
+    定义检查。未知语句/未闭合
+    整份拒绝。编码走
+    decode_local_text 单点；文
+    件封顶 64MiB，行/字数封顶
+    同 re2c。不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_RAGEL_LINES:
+        return []
+    if len(text) > _MAX_RAGEL_TEXT_CHARS:
+        return []
+    size = len(text)
+    pos = [0]
+    limit = [size]
+    units: list[str] = []
+    machines: dict[str, dict[str, set[str]]] = {}
+    current = [""]
+    relaxed = [False]
+    stats = {"specs": 0, "machines": 0}
+    code_spans: list[tuple[int, int]] = []
+    keep_spans: list[tuple[int, int]] = []
+    drop_spans: list[tuple[int, int]] = []
+    stmt_labels: set[str] = set()
+    stmt_targets: list[str] = []
+
+    def fail() -> None:
+        raise ValueError("ragel")
+
+    def peek(offset: int = 0) -> str:
+        index = pos[0] + offset
+        return text[index] if index < limit[0] else ""
+
+    def starts(token: str) -> bool:
+        end = pos[0] + len(token)
+        return end <= limit[0] and text.startswith(token, pos[0])
+
+    def scope() -> dict[str, set[str]]:
+        return machines.setdefault(
+            current[0], {"defs": set(), "actions": set(), "insts": set()}
+        )
+
+    def skip_ws_comments() -> None:
+        while True:
+            while peek() and peek() in " \t\r\n":
+                pos[0] += 1
+            if peek() == "#":
+                start = pos[0]
+                end = text.find("\n", pos[0], limit[0])
+                pos[0] = limit[0] if end < 0 else end
+                drop_spans.append((start, pos[0]))
+                continue
+            return
+
+    def read_name() -> str:
+        start = pos[0]
+        if not (peek().isalpha() or peek() == "_"):
+            fail()
+        while peek().isalnum() or peek() == "_":
+            pos[0] += 1
+        return text[start : pos[0]]
+
+    def peek_word() -> str:
+        index = pos[0]
+        if index >= limit[0] or not (text[index].isalpha() or text[index] == "_"):
+            return ""
+        while index < limit[0] and (text[index].isalnum() or text[index] == "_"):
+            index += 1
+        return text[pos[0] : index]
+
+    def render(start: int, end: int) -> str:
+        # 折叠空白；代码段换标记，
+        # 引号串/类/正则原样，注释删。
+        out: list[str] = []
+        index = start
+        pending = False
+        code_at = {s: e for s, e in code_spans if start <= s < end}
+        keep_at = {s: e for s, e in keep_spans if start <= s < end}
+        drop_at = {s: e for s, e in drop_spans if start <= s < end}
+
+        def emit(chunk: str) -> None:
+            nonlocal pending
+            if pending and out:
+                out.append(" ")
+            pending = False
+            out.append(chunk)
+
+        while index < end:
+            hit = None
+            if index in code_at:
+                hit = ("{ 代码 }", code_at[index])
+            elif index in keep_at:
+                hit = (text[index : keep_at[index]], keep_at[index])
+            elif index in drop_at:
+                pending = True
+                hit = ("", drop_at[index])
+            if hit is not None:
+                if hit[0]:
+                    emit(hit[0])
+                index = hit[1]
+                continue
+            char = text[index]
+            if char in " \t\r\n":
+                pending = True
+                index += 1
+                continue
+            emit(char)
+            index += 1
+        return "".join(out).strip()
+
+    def parse_escape() -> str:
+        # 返回转义代表的字符（未知回空串）。
+        pos[0] += 1  # 反斜杠
+        char = peek()
+        if not char:
+            fail()
+        pos[0] += 1
+        simple = {
+            "a": "\a",
+            "b": "\b",
+            "f": "\f",
+            "n": "\n",
+            "r": "\r",
+            "t": "\t",
+            "v": "\v",
+            "\\": "\\",
+            '"': '"',
+            "'": "'",
+        }
+        if char in simple:
+            return simple[char]
+        if char in "01234567":
+            digits = char
+            while len(digits) < 3 and peek() in "01234567":
+                digits += peek()
+                pos[0] += 1
+            return chr(int(digits, 8) & 0xFF)
+        if char == "x":
+            digits = text[pos[0] : pos[0] + 2]
+            if len(digits) != 2 or not all(
+                c in "0123456789abcdefABCDEF" for c in digits
+            ):
+                fail()
+            pos[0] += 2
+            return chr(int(digits, 16))
+        if char.isalnum():
+            fail()
+        return char
+
+    def parse_literal() -> str:
+        # 引号串，返回解转义后的值。
+        start = pos[0]
+        quote = peek()
+        pos[0] += 1
+        value: list[str] = []
+        while True:
+            char = peek()
+            if not char or char == "\n":
+                fail()
+            if char == quote:
+                pos[0] += 1
+                break
+            if char == "\\":
+                value.append(parse_escape())
+            else:
+                value.append(char)
+                pos[0] += 1
+        if peek() == "i" and not (peek(1).isalnum() or peek(1) == "_"):
+            pos[0] += 1
+        keep_spans.append((start, pos[0]))
+        return "".join(value)
+
+    def parse_class() -> None:
+        start = pos[0]
+        pos[0] += 1  # [
+        if peek() == "^":
+            pos[0] += 1
+        if peek() == "]":
+            pos[0] += 1
+            keep_spans.append((start, pos[0]))
+            return
+        while True:
+            char = peek()
+            if not char or char == "\n":
+                fail()
+            if char == "]":
+                pos[0] += 1
+                break
+            low = parse_escape() if char == "\\" else char
+            if char != "\\":
+                pos[0] += 1
+            if peek() == "-" and peek(1) not in ("", "]", "\n"):
+                pos[0] += 1
+                high_char = peek()
+                high = parse_escape() if high_char == "\\" else high_char
+                if high_char != "\\":
+                    pos[0] += 1
+                if low and high and ord(high) < ord(low):
+                    fail()
+        keep_spans.append((start, pos[0]))
+
+    def parse_regex() -> None:
+        start = pos[0]
+        pos[0] += 1  # /
+        have_atom = False
+        while True:
+            char = peek()
+            if not char or char == "\n":
+                fail()
+            if char == "/":
+                pos[0] += 1
+                break
+            if char == "\\":
+                parse_escape()
+                have_atom = True
+            elif char == "[":
+                parse_class()
+                have_atom = True
+            elif char == "*":
+                if not have_atom:
+                    fail()
+                pos[0] += 1
+            else:
+                pos[0] += 1
+                have_atom = True
+        if peek() == "i" and not (peek(1).isalnum() or peek(1) == "_"):
+            pos[0] += 1
+        keep_spans.append((start, pos[0]))
+
+    def parse_number() -> int:
+        sign = 1
+        if peek() == "-":
+            sign = -1
+            pos[0] += 1
+        if starts("0x") or starts("0X"):
+            pos[0] += 2
+            start = pos[0]
+            while peek() and peek() in "0123456789abcdefABCDEF":
+                pos[0] += 1
+            if pos[0] == start:
+                fail()
+            return sign * int(text[start : pos[0]], 16)
+        start = pos[0]
+        while peek().isdigit():
+            pos[0] += 1
+        if pos[0] == start:
+            fail()
+        return sign * int(text[start : pos[0]])
+
+    def parse_code() -> None:
+        # { 代码 }：花括号配平，串/字符/
+        # 注释内的花括号不计数。
+        if peek() != "{":
+            fail()
+        start = pos[0]
+        depth = 0
+        while pos[0] < limit[0]:
+            if starts("//"):
+                end = text.find("\n", pos[0], limit[0])
+                pos[0] = limit[0] if end < 0 else end + 1
+                continue
+            if starts("/*"):
+                end = text.find("*/", pos[0] + 2, limit[0])
+                if end < 0:
+                    fail()
+                pos[0] = end + 2
+                continue
+            char = peek()
+            if char == '"':
+                pos[0] += 1
+                while peek() and peek() != '"':
+                    if peek() == "\\":
+                        pos[0] += 1
+                    pos[0] += 1
+                if not peek():
+                    fail()
+                pos[0] += 1
+                continue
+            if char == "'":
+                closing = text.find("'", pos[0] + 1, min(pos[0] + 6, limit[0]))
+                if closing > pos[0] + 1 and "\n" not in text[pos[0] : closing]:
+                    pos[0] = closing + 1
+                    continue
+                pos[0] += 1
+                continue
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                pos[0] += 1
+                if depth == 0:
+                    code_spans.append((start, pos[0]))
+                    return
+                continue
+            pos[0] += 1
+        fail()
+
+    def check_machine_name(name: str) -> None:
+        if name in _RAGEL_KEYWORDS:
+            fail()
+        known = scope()["defs"] | scope()["insts"]
+        if name not in known and not relaxed[0]:
+            fail()
+
+    def check_action_name(name: str) -> None:
+        if name not in scope()["actions"] and not relaxed[0]:
+            fail()
+
+    def parse_action_operand() -> None:
+        skip_ws_comments()
+        if peek() == "{":
+            parse_code()
+            return
+        check_action_name(read_name())
+
+    def parse_basic() -> None:
+        skip_ws_comments()
+        char = peek()
+        if char in "\"'":
+            value = parse_literal()
+            bound: int | None = ord(value) if len(value) == 1 else None
+        elif char == "[":
+            parse_class()
+            bound = None
+        elif char == "/":
+            parse_regex()
+            bound = None
+        elif char.isdigit() or (char == "-" and peek(1).isdigit()):
+            bound = parse_number()
+        elif char == "(":
+            pos[0] += 1
+            parse_join()
+            skip_ws_comments()
+            if peek() != ")":
+                fail()
+            pos[0] += 1
+            bound = None
+        elif char.isalpha() or char == "_":
+            name = read_name()
+            if name in _RAGEL_KEYWORDS:
+                fail()
+            if name not in _RAGEL_BUILTINS:
+                check_machine_name(name)
+            bound = None
+        else:
+            fail()
+            return
+        skip_ws_comments()
+        if starts(".."):
+            if bound is None:
+                fail()
+            pos[0] += 2
+            skip_ws_comments()
+            high_char = peek()
+            if high_char in "\"'":
+                high_value = parse_literal()
+                if len(high_value) != 1:
+                    fail()
+                high = ord(high_value)
+            elif high_char.isdigit() or (high_char == "-" and peek(1).isdigit()):
+                high = parse_number()
+            else:
+                fail()
+                return
+            if high < bound:
+                fail()
+
+    def parse_negation() -> None:
+        skip_ws_comments()
+        if peek() in "!^":
+            pos[0] += 1
+            parse_negation()
+            return
+        parse_basic()
+
+    def parse_repeat() -> None:
+        parse_negation()
+        skip_ws_comments()
+        if starts("**"):
+            pos[0] += 2
+            return
+        char = peek()
+        if char and char in "*+?":
+            pos[0] += 1
+            return
+        if char == "{" and (peek(1).isdigit() or peek(1) == ","):
+            end = text.find("}", pos[0], limit[0])
+            if end < 0:
+                fail()
+            bounds = [part.strip() for part in text[pos[0] + 1 : end].split(",")]
+            if len(bounds) > 2:
+                fail()
+            low, high = (
+                (bounds + [""])[:2]
+                if len(bounds) == 2
+                else (
+                    bounds[0],
+                    bounds[0],
+                )
+            )
+            if low and not low.isdigit():
+                fail()
+            if high and not high.isdigit():
+                fail()
+            if not low and not high:
+                fail()
+            if low and high and int(high) < int(low):
+                fail()
+            pos[0] = end + 1
+
+    def parse_embed() -> None:
+        parse_repeat()
+        while True:
+            skip_ws_comments()
+            word = peek_word()
+            if word in ("when", "inwhen", "outwhen"):
+                pos[0] += len(word)
+                skip_ws_comments()
+                check_action_name(read_name())
+                continue
+            char = peek()
+            if starts("<:"):
+                return
+            if starts("<>"):
+                pos[0] += 2
+                parse_state_suffix()
+                continue
+            if char in "><$%@":
+                pos[0] += 1
+                skip_ws_comments()
+                if peek() and peek() in "~*/!^":
+                    pos[0] += 1
+                    parse_action_operand()
+                    continue
+                if peek_word() in _RAGEL_EMBED_WORDS:
+                    pos[0] += len(peek_word())
+                    skip_ws_comments()
+                    if peek() == "(":
+                        pos[0] += 1
+                        skip_ws_comments()
+                        check_action_name(read_name())
+                        skip_ws_comments()
+                        if peek() != ")":
+                            fail()
+                        pos[0] += 1
+                    else:
+                        parse_action_operand()
+                    continue
+                if char == "<":
+                    fail()
+                # 转移动作或优先级。
+                skip_ws_comments()
+                if peek().isdigit() or (peek() == "-" and peek(1).isdigit()):
+                    parse_number()
+                    continue
+                if peek() == "(":
+                    pos[0] += 1
+                    skip_ws_comments()
+                    read_name()
+                    skip_ws_comments()
+                    if peek() != ",":
+                        fail()
+                    pos[0] += 1
+                    skip_ws_comments()
+                    parse_number()
+                    skip_ws_comments()
+                    if peek() != ")":
+                        fail()
+                    pos[0] += 1
+                    continue
+                parse_action_operand()
+                continue
+            return
+
+    def parse_state_suffix() -> None:
+        skip_ws_comments()
+        if peek() and peek() in "~*/!^":
+            pos[0] += 1
+            parse_action_operand()
+            return
+        if peek_word() in _RAGEL_EMBED_WORDS:
+            pos[0] += len(peek_word())
+            skip_ws_comments()
+            if peek() == "(":
+                pos[0] += 1
+                skip_ws_comments()
+                check_action_name(read_name())
+                skip_ws_comments()
+                if peek() != ")":
+                    fail()
+                pos[0] += 1
+            else:
+                parse_action_operand()
+            return
+        fail()
+
+    def parse_epsilon() -> None:
+        parse_embed()
+        skip_ws_comments()
+        if starts("->"):
+            pos[0] += 2
+            skip_ws_comments()
+            stmt_targets.append(read_name())
+
+    def parse_label() -> None:
+        skip_ws_comments()
+        save = pos[0]
+        if peek().isalpha() or peek() == "_":
+            name = read_name()
+            skip_ws_comments()
+            if peek() == ":" and not (starts(":=") or starts(":>") or starts(":>>")):
+                if name in stmt_labels:
+                    fail()
+                stmt_labels.add(name)
+                pos[0] += 1
+                parse_label()
+                return
+            pos[0] = save
+        parse_epsilon()
+
+    def parse_concat() -> None:
+        parse_label()
+        while True:
+            skip_ws_comments()
+            if starts(":>>") or starts(":>") or starts("<:"):
+                pos[0] += 3 if starts(":>>") else 2
+                parse_label()
+                continue
+            if peek() == "." and not starts(".."):
+                pos[0] += 1
+                parse_label()
+                continue
+            char = peek()
+            if char and (
+                char in "\"'[/(!^"
+                or char.isalpha()
+                or char == "_"
+                or char.isdigit()
+                or (char == "-" and peek(1).isdigit())
+            ):
+                if peek_word() in ("when", "inwhen", "outwhen"):
+                    return
+                parse_label()
+                continue
+            return
+
+    def parse_union() -> None:
+        parse_concat()
+        while True:
+            skip_ws_comments()
+            if starts("--"):
+                pos[0] += 2
+                parse_concat()
+                continue
+            if peek() and peek() in "|&-":
+                pos[0] += 1
+                parse_concat()
+                continue
+            return
+
+    def parse_join() -> None:
+        parse_union()
+        while True:
+            skip_ws_comments()
+            if peek() != ",":
+                return
+            pos[0] += 1
+            parse_union()
+
+    def finish_statement() -> None:
+        known = stmt_labels | scope()["defs"] | scope()["insts"] | {"start", "final"}
+        if not relaxed[0]:
+            for target in stmt_targets:
+                if target not in known:
+                    fail()
+        stmt_labels.clear()
+        stmt_targets.clear()
+
+    def expect_semicolon() -> None:
+        skip_ws_comments()
+        if peek() != ";":
+            fail()
+        pos[0] += 1
+
+    def capture_until_semicolon() -> str:
+        # getkey/access/variable 的宿主
+        # 表达式：到分号为止，串内分号
+        # 不算；花括号不许出现。
+        start = pos[0]
+        while pos[0] < limit[0]:
+            char = peek()
+            if char == ";":
+                chunk = render(start, pos[0])
+                pos[0] += 1
+                if not chunk:
+                    fail()
+                return chunk
+            if char in "{}":
+                fail()
+            if char in "\"'":
+                quote = char
+                pos[0] += 1
+                while peek() and peek() != quote and peek() != "\n":
+                    if peek() == "\\":
+                        pos[0] += 1
+                    pos[0] += 1
+                if peek() != quote:
+                    fail()
+                pos[0] += 1
+                continue
+            if char == "#":
+                skip_ws_comments()
+                continue
+            pos[0] += 1
+        fail()
+        return ""
+
+    def parse_statement(first: bool) -> None:
+        skip_ws_comments()
+        word = peek_word()
+        if word == "machine":
+            if not first:
+                fail()
+            pos[0] += len(word)
+            skip_ws_comments()
+            name = read_name()
+            expect_semicolon()
+            current[0] = name
+            scope()
+            units.append(f"机器 machine {name}")
+            return
+        if word == "alphtype":
+            pos[0] += len(word)
+            chunk = capture_until_semicolon()
+            tokens = chunk.replace("*", " * ").split()
+            if not tokens or not all(
+                token == "*"
+                or token.replace("_", "").replace(":", "").isalnum()
+                and not token[0].isdigit()
+                for token in tokens
+            ):
+                fail()
+            units.append(f"字母表 alphtype {chunk}")
+            return
+        if word == "getkey":
+            pos[0] += len(word)
+            units.append(f"取键 getkey {capture_until_semicolon()}")
+            return
+        if word == "access":
+            pos[0] += len(word)
+            units.append(f"访问 access {capture_until_semicolon()}")
+            return
+        if word == "variable":
+            pos[0] += len(word)
+            skip_ws_comments()
+            name = read_name()
+            if name not in _RAGEL_VARIABLES:
+                fail()
+            chunk = capture_until_semicolon()
+            units.append(f"变量 variable {name} {chunk}")
+            return
+        if word == "write":
+            pos[0] += len(word)
+            skip_ws_comments()
+            kind = read_name()
+            if kind not in _RAGEL_WRITE_KINDS:
+                fail()
+            options: list[str] = []
+            while True:
+                skip_ws_comments()
+                if peek() == ";":
+                    pos[0] += 1
+                    break
+                option = read_name()
+                if option not in _RAGEL_WRITE_OPTIONS:
+                    fail()
+                if option in options:
+                    fail()
+                options.append(option)
+            suffix = (" " + " ".join(options)) if options else ""
+            units.append(f"写出 write {kind}{suffix}")
+            return
+        if word == "include":
+            pos[0] += len(word)
+            skip_ws_comments()
+            name = ""
+            path = ""
+            if peek() in "\"'":
+                path = parse_literal()
+            else:
+                name = read_name()
+                skip_ws_comments()
+                if peek() in "\"'":
+                    path = parse_literal()
+            expect_semicolon()
+            relaxed[0] = True
+            shown = " ".join(
+                part for part in (name, f'"{path}"' if path else "") if part
+            )
+            units.append(f"包含 include {shown}")
+            return
+        if word == "import":
+            pos[0] += len(word)
+            skip_ws_comments()
+            if peek() not in "\"'":
+                fail()
+            path = parse_literal()
+            expect_semicolon()
+            relaxed[0] = True
+            units.append(f'导入 import "{path}"')
+            return
+        if word == "action":
+            pos[0] += len(word)
+            skip_ws_comments()
+            name = read_name()
+            if name in _RAGEL_KEYWORDS:
+                fail()
+            if name in scope()["actions"]:
+                fail()
+            skip_ws_comments()
+            parse_code()
+            scope()["actions"].add(name)
+            units.append(f"动作 action {name} {{ 代码 }}")
+            return
+        # 定义 / 实例 / 扫描器。
+        name = read_name()
+        if name in _RAGEL_KEYWORDS:
+            fail()
+        if name in scope()["defs"] or name in scope()["insts"]:
+            fail()
+        skip_ws_comments()
+        if starts(":="):
+            pos[0] += 2
+            skip_ws_comments()
+            if starts("|*"):
+                pos[0] += 2
+                units.append(f"扫描器 {name} := |*")
+                rules = 0
+                while True:
+                    skip_ws_comments()
+                    if starts("*|"):
+                        pos[0] += 2
+                        break
+                    if pos[0] >= limit[0]:
+                        fail()
+                    rule_start = pos[0]
+                    parse_join()
+                    rule_end = pos[0]
+                    finish_statement()
+                    skip_ws_comments()
+                    if not starts("=>"):
+                        fail()
+                    pos[0] += 2
+                    skip_ws_comments()
+                    if peek() == "{":
+                        parse_code()
+                        action_shown = "{ 代码 }"
+                    else:
+                        action_name = read_name()
+                        check_action_name(action_name)
+                        action_shown = action_name
+                    expect_semicolon()
+                    pattern = render(rule_start, rule_end)
+                    units.append(f"规则 {pattern} => {action_shown}")
+                    rules += 1
+                if not rules:
+                    fail()
+                expect_semicolon()
+                units.append("*|")
+                scope()["insts"].add(name)
+                stats["machines"] += 1
+                return
+            start = pos[0]
+            parse_join()
+            end = pos[0]
+            finish_statement()
+            expect_semicolon()
+            units.append(f"实例 {name} := {render(start, end)}")
+            scope()["insts"].add(name)
+            stats["machines"] += 1
+            return
+        if peek() == "=" and not starts("=>"):
+            pos[0] += 1
+            start = pos[0]
+            parse_join()
+            end = pos[0]
+            finish_statement()
+            expect_semicolon()
+            units.append(f"定义 {name} = {render(start, end)}")
+            scope()["defs"].add(name)
+            stats["machines"] += 1
+            return
+        fail()
+
+    def parse_block(single_line: bool) -> None:
+        stats["specs"] += 1
+        first = True
+        count = 0
+        while True:
+            skip_ws_comments()
+            if single_line:
+                if pos[0] >= limit[0]:
+                    break
+            else:
+                if starts("}%%"):
+                    pos[0] += 3
+                    break
+                if pos[0] >= limit[0]:
+                    fail()
+            parse_statement(first)
+            first = False
+            count += 1
+        if not count:
+            fail()
+
+    try:
+        spec_at = re.compile(r"(?m)^[ \t]*%%")
+        while pos[0] < size:
+            found = spec_at.search(text, pos[0])
+            if found is None:
+                if text[pos[0] :].strip():
+                    units.append("宿主代码 { 代码 }")
+                pos[0] = size
+                break
+            if text[pos[0] : found.start()].strip():
+                units.append("宿主代码 { 代码 }")
+            pos[0] = found.end()
+            if peek() == "{":
+                pos[0] += 1
+                limit[0] = size
+                parse_block(single_line=False)
+            else:
+                line_end = text.find("\n", pos[0])
+                limit[0] = size if line_end < 0 else line_end
+                parse_block(single_line=True)
+                pos[0] = limit[0]
+                limit[0] = size
+        if not stats["specs"] or not stats["machines"]:
+            fail()
+    except (ValueError, IndexError, RecursionError):
+        return []
+    rendered = [f"Ragel 状态机 {document.stem}", *units]
+    if len(rendered) > _MAX_RAGEL_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_RAGEL_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_ragel(document: Path) -> list[tuple[str, str]]:
+    """展开 Ragel 状态机 → [(text, URL)]。
+
+    与 re2c 同缓存口径
+    （ADR-1099）：状态机抽成单
+    个纯文本 .txt 进
+    typetype-import-ragel 缓
+    存；坏文件/无单元回 []，调
+    用方按空包承接。只读本地文
+    件，不调外部工具。行/字数
+    封顶同 re2c。
+    """
+    if not document.name.lower().endswith(RAGEL_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-ragel")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "ragel", _ragel_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -88221,6 +89212,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_re2c(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(RAGEL_SUFFIXES):
+            # ADR-1099：Ragel 抽成单
+            # 个文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_ragel(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
