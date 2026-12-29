@@ -2527,6 +2527,13 @@ CUP_SUFFIXES = (".cup",)
 # name.lower().endswith；形不
 # 符整份拒绝，不调外部工具。
 JFLEX_SUFFIXES = (".flex", ".jflex")
+# Bison 后缀（ADR-1096）：
+# .y/.ypp 是 GNU Bison 文法
+# （Yacc 系解析器生成器）。
+# 判定一律
+# name.lower().endswith；形不
+# 符整份拒绝，不调外部工具。
+BISON_SUFFIXES = (".y", ".ypp")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4059,6 +4066,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1095：夹内 JFlex
                 # 同顶层口径展开，正文占原位置。
                 for member_kind, member_url in _expand_jflex(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(BISON_SUFFIXES):
+                # ADR-1096：夹内 Bison
+                # 同顶层口径展开，正文占原位置。
+                for member_kind, member_url in _expand_bison(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -83770,6 +83783,618 @@ def _expand_jflex(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "JFlex", _jflex_lines(document))
 
 
+# ---- Bison 展开（ADR-1096） ----
+_MAX_BISON_LINES = 100_000
+_MAX_BISON_TEXT_CHARS = 16_000_000
+_BISON_FLAGS = frozenset(
+    {
+        "debug",
+        "error-verbose",
+        "fixed-output-files",
+        "glr-parser",
+        "header",
+        "locations",
+        "no-lines",
+        "pure-parser",
+        "token-table",
+        "verbose",
+        "yacc",
+    }
+)
+_BISON_STRING_OPTS = frozenset(
+    {
+        "file-prefix",
+        "language",
+        "name-prefix",
+        "output",
+        "require",
+        "skeleton",
+    }
+)
+
+
+def _bison_lines(document: Path) -> list[str]:
+    """一份 Bison 文法 → 单元行（坏回空）。
+
+    .y/.ypp 是 GNU Bison（Yacc
+    系解析器生成器）文法文件：
+    声明段（%token/%nterm/%type/
+    %left/%right/%nonassoc/
+    %precedence/%start/%union/
+    %code/%define/%require 等
+    与 %{ %} 序言代码）、%%、
+    规则段（左部 : 备选 | … ;
+    含 { C 动作 }、%prec、%empty、
+    %dprec、命名引用 [名]、字符
+    与字符串字面量）、可选第二
+    条 %% 与尾声代码。/* */ 与
+    // 注释。逐声明带中文类别标
+    签渲染、规则逐行；代码只标
+    存在不渲染正文、不执行。记
+    号不许重复声明、记号不许作
+    规则左部，规则右部标识符须
+    为已声明记号或某规则左部，
+    字符串字面量须为已声明别名，
+    %start 须为非终结符，%prec
+    须为记号，未知指令、未闭合
+    代码/字符串/注释、尾随垃圾
+    整份拒绝。编码走
+    decode_local_text 单点；文
+    件封顶 64MiB，行/字数封顶
+    同 JFlex。不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_BISON_LINES:
+        return []
+    if len(text) > _MAX_BISON_TEXT_CHARS:
+        return []
+    lines = text.split("\n")
+    separators = [index for index, line in enumerate(lines) if line.strip() == "%%"]
+    if len(separators) not in (1, 2):
+        return []
+    first = separators[0]
+    second = separators[1] if len(separators) == 2 else len(lines)
+
+    def fail() -> None:
+        raise ValueError("bison")
+
+    # 词法扫描：(种类, 值)；种类 id/string/char/number/
+    # directive/code/prologue 或单个标点字符。
+    def scan(segment: str) -> list[tuple[str, str]]:
+        tokens: list[tuple[str, str]] = []
+        pos, size = 0, len(segment)
+        while pos < size:
+            char = segment[pos]
+            if char in " \t\r\n\v\f\ufeff":
+                pos += 1
+                continue
+            if segment.startswith("//", pos):
+                end = segment.find("\n", pos)
+                pos = size if end < 0 else end
+                continue
+            if segment.startswith("/*", pos):
+                end = segment.find("*/", pos + 2)
+                if end < 0:
+                    fail()
+                pos = end + 2
+                continue
+            if segment.startswith("%{", pos):
+                end = segment.find("%}", pos + 2)
+                if end < 0:
+                    fail()
+                tokens.append(("prologue", ""))
+                pos = end + 2
+                continue
+            if char == "%":
+                start = pos + 1
+                pos = start
+                while pos < size and (segment[pos].isalnum() or segment[pos] in "_-"):
+                    pos += 1
+                if pos == start or not segment[start].isalpha():
+                    fail()
+                tokens.append(("directive", segment[start:pos]))
+                continue
+            if char == "{":
+                depth = 0
+                while pos < size:
+                    inner = segment[pos]
+                    if segment.startswith("//", pos):
+                        end = segment.find("\n", pos)
+                        pos = size if end < 0 else end
+                        continue
+                    if segment.startswith("/*", pos):
+                        end = segment.find("*/", pos + 2)
+                        if end < 0:
+                            fail()
+                        pos = end + 2
+                        continue
+                    if inner in "\"'":
+                        quote = inner
+                        pos += 1
+                        while pos < size and segment[pos] != quote:
+                            if segment[pos] == "\\":
+                                pos += 1
+                            elif segment[pos] == "\n":
+                                fail()
+                            pos += 1
+                        if pos >= size:
+                            fail()
+                    elif inner == "{":
+                        depth += 1
+                    elif inner == "}":
+                        depth -= 1
+                        if depth == 0:
+                            pos += 1
+                            break
+                    pos += 1
+                else:
+                    fail()
+                if depth:
+                    fail()
+                tokens.append(("code", ""))
+                continue
+            if char in "\"'":
+                quote = char
+                start = pos
+                pos += 1
+                while pos < size and segment[pos] != quote:
+                    if segment[pos] == "\\":
+                        pos += 2
+                        continue
+                    if segment[pos] == "\n":
+                        fail()
+                    pos += 1
+                if pos >= size:
+                    fail()
+                pos += 1
+                value = segment[start:pos]
+                if quote == "'":
+                    body = value[1:-1]
+                    if not body or (len(body) > 1 and not body.startswith("\\")):
+                        fail()
+                    tokens.append(("char", value))
+                else:
+                    tokens.append(("string", value))
+                continue
+            if char.isalpha() or char in "_.":
+                start = pos
+                while pos < size and (segment[pos].isalnum() or segment[pos] in "_."):
+                    pos += 1
+                value = segment[start:pos]
+                if value.startswith(".") or value.endswith("."):
+                    fail()
+                tokens.append(("id", value))
+                continue
+            if char.isdigit():
+                start = pos
+                while pos < size and segment[pos].isdigit():
+                    pos += 1
+                tokens.append(("number", segment[start:pos]))
+                continue
+            if char in ":;|,<>()[]":
+                tokens.append((char, char))
+                pos += 1
+                continue
+            fail()
+        return tokens
+
+    try:
+        decl = scan("\n".join(lines[:first]))
+        rule_tokens = scan("\n".join(lines[first + 1 : second]))
+        units: list[str] = []
+        tokens_decl: set[str] = set()
+        nterms_decl: set[str] = set()
+        aliases: set[str] = set()
+        typed: list[str] = []
+        precedence_seen: set[str] = set()
+        start_symbol = ""
+        seen_singletons: set[str] = set()
+        pending_refs: list[str] = []
+
+        pos = 0
+
+        def peek(offset: int = 0) -> tuple[str, str]:
+            index = pos + offset
+            return decl[index] if index < len(decl) else ("", "")
+
+        def take() -> tuple[str, str]:
+            nonlocal pos
+            if pos >= len(decl):
+                fail()
+            token = decl[pos]
+            pos += 1
+            return token
+
+        def take_tag() -> str:
+            nonlocal pos
+            if peek()[0] != "<":
+                return ""
+            take()
+            parts: list[str] = []
+            depth = 1
+            while True:
+                kind, value = take()
+                if kind == "<":
+                    depth += 1
+                    parts.append("<")
+                elif kind == ">":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                    parts.append(">")
+                elif kind in ("id", "number"):
+                    parts.append(value)
+                elif kind in (",", "(", ")", "["):
+                    parts.append(kind)
+                elif kind == "]":
+                    parts.append("]")
+                else:
+                    fail()
+            if not parts:
+                fail()
+            return "<" + " ".join(parts) + ">"
+
+        def symbol_list(allow_char_string: bool) -> list[str]:
+            items: list[str] = []
+            while True:
+                kind, value = peek()
+                if kind == ",":
+                    take()
+                    continue
+                if kind == "id":
+                    items.append(value)
+                    take()
+                elif allow_char_string and kind in ("char", "string"):
+                    items.append(value)
+                    if kind == "string":
+                        aliases.add(value)
+                    take()
+                else:
+                    break
+            return items
+
+        while pos < len(decl):
+            kind, value = take()
+            if kind == "prologue":
+                units.append("序言代码 { C 代码 }")
+                continue
+            if kind != "directive":
+                fail()
+            name = value
+            if name in ("token", "nterm"):
+                tag = take_tag()
+                items: list[str] = []
+                while True:
+                    item_kind, item = peek()
+                    if item_kind == ",":
+                        take()
+                        continue
+                    if item_kind != "id":
+                        break
+                    take()
+                    rendered = item
+                    target = tokens_decl if name == "token" else nterms_decl
+                    if (
+                        item in target
+                        or (item in tokens_decl and name == "nterm")
+                        or (item in nterms_decl and name == "token")
+                    ):
+                        fail()
+                    target.add(item)
+                    if peek()[0] == "number":
+                        rendered += " " + take()[1]
+                    if peek()[0] == "string":
+                        alias = take()[1]
+                        if alias in aliases:
+                            fail()
+                        aliases.add(alias)
+                        rendered += " " + alias
+                    items.append(rendered)
+                if not items:
+                    fail()
+                label = "记号" if name == "token" else "非终结符"
+                units.append(
+                    f"{label} %{name}"
+                    + (f" {tag}" if tag else "")
+                    + " "
+                    + " ".join(items)
+                )
+            elif name == "type":
+                tag = take_tag()
+                items = symbol_list(allow_char_string=False)
+                if not items:
+                    fail()
+                typed.extend(items)
+                units.append(
+                    "类型 %type" + (f" {tag}" if tag else "") + " " + " ".join(items)
+                )
+            elif name in ("left", "right", "nonassoc", "precedence"):
+                tag = take_tag()
+                items = symbol_list(allow_char_string=True)
+                if not items:
+                    fail()
+                for item in items:
+                    if item in precedence_seen:
+                        fail()
+                    precedence_seen.add(item)
+                    if item[0].isalpha() or item[0] == "_":
+                        # Bison 优先级声明同时
+                        # 声明该记号（如 UMINUS）。
+                        if item in nterms_decl:
+                            fail()
+                        tokens_decl.add(item)
+                units.append(
+                    f"优先级 %{name}"
+                    + (f" {tag}" if tag else "")
+                    + " "
+                    + " ".join(items)
+                )
+            elif name == "start":
+                if start_symbol or peek()[0] != "id":
+                    fail()
+                start_symbol = take()[1]
+                units.append(f"起始符号 %start {start_symbol}")
+            elif name == "union":
+                if name in seen_singletons:
+                    fail()
+                seen_singletons.add(name)
+                take_tag()
+                if take()[0] != "code":
+                    fail()
+                units.append("联合体 %union { C 代码 }")
+            elif name == "code":
+                qualifier = ""
+                if peek()[0] in ("id", "string"):
+                    qualifier = take()[1]
+                if take()[0] != "code":
+                    fail()
+                units.append(
+                    "代码 %code"
+                    + (f" {qualifier}" if qualifier else "")
+                    + " { C 代码 }"
+                )
+            elif name in ("initial-action", "parse-param", "lex-param"):
+                if take()[0] != "code":
+                    fail()
+                label = {
+                    "initial-action": "初始动作",
+                    "parse-param": "解析参数",
+                    "lex-param": "词法参数",
+                }[name]
+                units.append(f"{label} %{name} {{ C 代码 }}")
+            elif name in ("destructor", "printer"):
+                if take()[0] != "code":
+                    fail()
+                items: list[str] = []
+                while True:
+                    if peek()[0] == "<":
+                        items.append(take_tag())
+                        continue
+                    if peek()[0] == ",":
+                        take()
+                        continue
+                    if peek()[0] == "id":
+                        item = take()[1]
+                        items.append(item)
+                        pending_refs.append(item)
+                        continue
+                    break
+                if not items:
+                    fail()
+                label = "析构器" if name == "destructor" else "打印器"
+                units.append(f"{label} %{name} {{ C 代码 }} " + " ".join(items))
+            elif name == "define":
+                if peek()[0] != "id":
+                    fail()
+                variable = take()[1]
+                rendered = variable
+                value_kind, value_text = peek()
+                if value_kind in ("id", "string", "number"):
+                    rendered += " " + take()[1]
+                elif value_kind == "code":
+                    take()
+                    rendered += " { C 代码 }"
+                units.append(f"定义 %define {rendered}")
+            elif name in _BISON_STRING_OPTS:
+                if name in seen_singletons:
+                    fail()
+                seen_singletons.add(name)
+                value_kind, value_text = take()
+                if value_kind not in ("string", "id"):
+                    fail()
+                units.append(f"选项 %{name} {value_text}")
+            elif name == "defines":
+                if name in seen_singletons:
+                    fail()
+                seen_singletons.add(name)
+                rendered = "%defines"
+                if peek()[0] == "string":
+                    rendered += " " + take()[1]
+                units.append(f"选项 {rendered}")
+            elif name in ("expect", "expect-rr"):
+                if name in seen_singletons or peek()[0] != "number":
+                    fail()
+                seen_singletons.add(name)
+                units.append(f"选项 %{name} {take()[1]}")
+            elif name in _BISON_FLAGS:
+                if name in seen_singletons:
+                    fail()
+                seen_singletons.add(name)
+                units.append(f"选项 %{name}")
+            else:
+                fail()
+
+        # 规则段
+        rules: list[tuple[str, list[list[str]]]] = []
+        rhs_ids: list[str] = []
+        prec_ids: list[str] = []
+        rpos = 0
+
+        def rpeek(offset: int = 0) -> tuple[str, str]:
+            index = rpos + offset
+            return rule_tokens[index] if index < len(rule_tokens) else ("", "")
+
+        def rtake() -> tuple[str, str]:
+            nonlocal rpos
+            if rpos >= len(rule_tokens):
+                fail()
+            token = rule_tokens[rpos]
+            rpos += 1
+            return token
+
+        while rpos < len(rule_tokens):
+            kind, lhs = rtake()
+            if kind != "id" or lhs in tokens_decl:
+                fail()
+            if rtake()[0] != ":":
+                fail()
+            alternatives: list[list[str]] = []
+            current: list[str] = []
+            symbols = 0
+            has_empty = False
+            has_prec = False
+            ref_names: set[str] = set()
+            while True:
+                kind, value = rpeek()
+                if kind in ("|", ";"):
+                    rtake()
+                    if has_empty and symbols:
+                        fail()
+                    alternatives.append(current or ["%empty"])
+                    current = []
+                    symbols = 0
+                    has_empty = False
+                    has_prec = False
+                    ref_names = set()
+                    if kind == ";":
+                        break
+                    continue
+                if not kind:
+                    fail()
+                rtake()
+                if kind == "id":
+                    rendered = value
+                    rhs_ids.append(value)
+                    if rpeek()[0] == "[":
+                        rtake()
+                        ref_kind, ref = rtake()
+                        if ref_kind != "id" or ref in ref_names:
+                            fail()
+                        ref_names.add(ref)
+                        if rtake()[0] != "]":
+                            fail()
+                        rendered += f"[{ref}]"
+                    current.append(rendered)
+                    symbols += 1
+                elif kind == "char":
+                    current.append(value)
+                    symbols += 1
+                elif kind == "string":
+                    if value not in aliases:
+                        fail()
+                    current.append(value)
+                    symbols += 1
+                elif kind == "code":
+                    current.append("{ C 代码 }")
+                elif kind == "directive" and value == "prec":
+                    if has_prec:
+                        fail()
+                    has_prec = True
+                    prec_kind, prec = rtake()
+                    if prec_kind == "id":
+                        prec_ids.append(prec)
+                    elif prec_kind == "string":
+                        if prec not in aliases:
+                            fail()
+                    elif prec_kind != "char":
+                        fail()
+                    current.append(f"%prec {prec}")
+                elif kind == "directive" and value == "empty":
+                    if has_empty:
+                        fail()
+                    has_empty = True
+                    current.append("%empty")
+                elif kind == "directive" and value == "dprec":
+                    if rtake()[0] != "number":
+                        fail()
+                    current.append("%dprec")
+                elif kind == "directive" and value == "merge":
+                    if rpeek()[0] == "<":
+                        depth = 0
+                        while True:
+                            inner_kind, _inner = rtake()
+                            if inner_kind == "<":
+                                depth += 1
+                            elif inner_kind == ">":
+                                depth -= 1
+                                if depth == 0:
+                                    break
+                            elif inner_kind not in ("id", "number", ","):
+                                fail()
+                    current.append("%merge")
+                else:
+                    fail()
+            rules.append((lhs, alternatives))
+        if not rules:
+            fail()
+        lhs_set = {lhs for lhs, _alts in rules}
+        if start_symbol and start_symbol not in lhs_set | nterms_decl:
+            fail()
+        for symbol in rhs_ids:
+            if symbol not in tokens_decl and symbol not in lhs_set:
+                fail()
+        for symbol in prec_ids:
+            if symbol not in tokens_decl:
+                fail()
+        for symbol in typed + pending_refs:
+            if (
+                symbol not in tokens_decl
+                and symbol not in lhs_set
+                and symbol not in nterms_decl
+            ):
+                fail()
+        for lhs, alternatives in rules:
+            rendered_alts = [" ".join(alternative) for alternative in alternatives]
+            units.append(f"规则 {lhs}: " + " | ".join(rendered_alts))
+        if len(separators) == 2 and any(line.strip() for line in lines[second + 1 :]):
+            units.append("尾声代码 { C 代码 }")
+    except (ValueError, IndexError, RecursionError):
+        return []
+    rendered = [f"Bison 文法 {document.stem}", *units]
+    if len(rendered) > _MAX_BISON_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_BISON_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_bison(document: Path) -> list[tuple[str, str]]:
+    """展开 Bison 文法 → [(text, URL)]。
+
+    与 JFlex 同缓存口径
+    （ADR-1096）：文法抽成单个纯
+    文本 .txt 进
+    typetype-import-bison 缓
+    存；坏文件/无单元回 []，调用
+    方按空包承接。只读本地文件，
+    不调外部工具。行/字数封顶同
+    JFlex。
+    """
+    if not document.name.lower().endswith(BISON_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-bison")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Bison", _bison_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -86036,6 +86661,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_jflex(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(BISON_SUFFIXES):
+            # ADR-1096：Bison 抽成单
+            # 个文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_bison(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
