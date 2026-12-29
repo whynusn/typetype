@@ -2503,6 +2503,13 @@ LANGIUM_SUFFIXES = (".langium",)
 # name.lower().endswith；形不符
 # 整份拒绝，不调外部工具。
 XTEXT_SUFFIXES = (".xtext",)
+# textX 后缀（ADR-1092）：
+# .tx 是 textX 解析器文法
+# （Xtext 的 Python 继承者，
+# 与 Xtext 同族）。判定一律
+# name.lower().endswith；形不符
+# 整份拒绝，不调外部工具。
+TEXTX_SUFFIXES = (".tx",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4011,6 +4018,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1091：夹内 Xtext
                 # 同顶层口径展开，正文占原位置。
                 for member_kind, member_url in _expand_xtext(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(TEXTX_SUFFIXES):
+                # ADR-1092：夹内 textX
+                # 同顶层口径展开，正文占原位置。
+                for member_kind, member_url in _expand_textx(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -81399,6 +81412,505 @@ def _expand_xtext(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Xtext", _xtext_lines(document))
 
 
+# ---- textX 展开（ADR-1092） ----
+_MAX_TEXTX_LINES = 100_000
+_MAX_TEXTX_TEXT_CHARS = 16_000_000
+_TEXTX_BASE_TYPES = frozenset(
+    {
+        "ID",
+        "BOOL",
+        "INT",
+        "FLOAT",
+        "STRICTFLOAT",
+        "STRING",
+        "NUMBER",
+        "BASETYPE",
+        "OBJECT",
+    }
+)
+_TEXTX_RESERVED = frozenset({"import", "reference", "as", "eolterm"})
+
+
+def _textx_lines(document: Path) -> list[str]:
+    """一份 textX 文法 → 单元行（坏回空）。
+
+    .tx 是 textX（Xtext 的 Python
+    继承者）文法文件：开头可有
+    import 点分文法名（不读外部文
+    件）与 reference 语言名（可
+    as 别名）引用外部语言；其后
+    至少一条规则「名[参数]: 体;」
+    （参数如 noskipws、split='/'）。
+    规则体为有序选择（| 分隔、序
+    列空白并置），元素含赋值
+    =/*=/+=/?=、字符串/正则匹
+    配、规则引用、链接引用
+    [类(:|匹配规则(|RREL)?)?]、
+    分组、谓词 !/& 前缀，后缀重复
+    ?/*/+/#（# 只许分组）可带重
+    复修饰符 [...]（分隔匹配或
+    eolterm），尾随 - 为匹配抑制。
+    // 与 /* */ 注释。逐声明带中
+    文类别标签渲染、备选逐行，只
+    渲染不验证引用/导入目标存在。
+    编码走 decode_local_text 单
+    点；文件封顶 64MiB，行/字数封
+    顶同 Xtext。规则名不许重复、
+    用保留字或重定义基础类型；导
+    入/引用别名/规则参数不许重
+    复；空备选/空分组、双重重复、
+    空字符串/正则、坏转义、坏正
+    则、未闭合字符串/正则/分组/
+    注释整份拒绝；不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_TEXTX_LINES:
+        return []
+    if len(text) > _MAX_TEXTX_TEXT_CHARS:
+        return []
+    size = len(text)
+    cursor = [0]
+
+    def fail() -> None:
+        raise ValueError("textx")
+
+    def skip_space() -> None:
+        while cursor[0] < size:
+            char = text[cursor[0]]
+            if char in " \t\r\n\v\f\ufeff":
+                cursor[0] += 1
+            elif text.startswith("//", cursor[0]):
+                end = text.find("\n", cursor[0])
+                cursor[0] = size if end < 0 else end
+            elif text.startswith("/*", cursor[0]):
+                end = text.find("*/", cursor[0] + 2)
+                if end < 0:
+                    fail()
+                cursor[0] = end + 2
+            else:
+                return
+
+    def peek() -> str:
+        skip_space()
+        return text[cursor[0]] if cursor[0] < size else ""
+
+    def parse_id() -> str:
+        skip_space()
+        start = cursor[0]
+        if start >= size or not (text[start] == "_" or text[start].isalpha()):
+            fail()
+        cursor[0] += 1
+        while cursor[0] < size and (
+            text[cursor[0]] == "_" or text[cursor[0]].isalnum()
+        ):
+            cursor[0] += 1
+        return text[start : cursor[0]]
+
+    def try_id() -> str:
+        skip_space()
+        start = cursor[0]
+        if start >= size or not (text[start] == "_" or text[start].isalpha()):
+            return ""
+        return parse_id()
+
+    def expect(char: str) -> None:
+        if peek() != char:
+            fail()
+        cursor[0] += 1
+
+    def parse_string() -> str:
+        skip_space()
+        if cursor[0] >= size or text[cursor[0]] not in "'\"":
+            fail()
+        quote = text[cursor[0]]
+        start = cursor[0]
+        cursor[0] += 1
+        chars = 0
+        while cursor[0] < size:
+            char = text[cursor[0]]
+            if char == quote:
+                cursor[0] += 1
+                if chars == 0:
+                    fail()
+                return text[start : cursor[0]]
+            if char == "\n":
+                fail()
+            if char == "\\":
+                rest = text[cursor[0] + 1 : cursor[0] + 2]
+                if rest in ("\\", "'", '"', "a", "b", "f", "n", "r", "t", "v"):
+                    cursor[0] += 2
+                elif rest == "x":
+                    digits = text[cursor[0] + 2 : cursor[0] + 4]
+                    if len(digits) != 2 or any(
+                        c not in "0123456789abcdefABCDEF" for c in digits
+                    ):
+                        fail()
+                    cursor[0] += 4
+                elif rest == "u":
+                    digits = text[cursor[0] + 2 : cursor[0] + 6]
+                    if len(digits) != 4 or any(
+                        c not in "0123456789abcdefABCDEF" for c in digits
+                    ):
+                        fail()
+                    cursor[0] += 6
+                elif rest == "U":
+                    digits = text[cursor[0] + 2 : cursor[0] + 10]
+                    if len(digits) != 8 or any(
+                        c not in "0123456789abcdefABCDEF" for c in digits
+                    ):
+                        fail()
+                    cursor[0] += 10
+                elif rest == "N":
+                    if text[cursor[0] + 2 : cursor[0] + 3] != "{":
+                        fail()
+                    end = text.find("}", cursor[0] + 3)
+                    if end < 0 or end == cursor[0] + 3:
+                        fail()
+                    cursor[0] = end + 1
+                elif rest and rest in "01234567":
+                    step = 1
+                    while (
+                        step < 3
+                        and cursor[0] + 1 + step < size
+                        and text[cursor[0] + 1 + step] in "01234567"
+                    ):
+                        step += 1
+                    cursor[0] += 1 + step
+                else:
+                    fail()
+                chars += 1
+                continue
+            cursor[0] += 1
+            chars += 1
+        fail()
+        return ""
+
+    def parse_regex() -> str:
+        skip_space()
+        if cursor[0] >= size or text[cursor[0]] != "/":
+            fail()
+        start = cursor[0]
+        cursor[0] += 1
+        pattern_start = cursor[0]
+        while cursor[0] < size:
+            char = text[cursor[0]]
+            if char == "\n":
+                fail()
+            if char == "\\":
+                cursor[0] += 2
+                continue
+            if char == "/":
+                pattern = text[pattern_start : cursor[0]]
+                cursor[0] += 1
+                if not pattern:
+                    fail()
+                try:
+                    re.compile(pattern.replace("\\/", "/"))
+                except re.error:
+                    fail()
+                return text[start : cursor[0]]
+            cursor[0] += 1
+        fail()
+        return ""
+
+    def parse_simple_match() -> str:
+        char = peek()
+        if char in "'\"":
+            return parse_string()
+        if char == "/":
+            return parse_regex()
+        fail()
+        return ""
+
+    def parse_modifiers() -> str:
+        # 调用前已确认 peek() == "[" 且语境是重复修饰符。
+        expect("[")
+        items: list[str] = []
+        while True:
+            char = peek()
+            if char == "]":
+                if not items:
+                    fail()
+                cursor[0] += 1
+                break
+            if char in "'\"/":
+                item = parse_simple_match()
+            else:
+                item = parse_id()
+                if item != "eolterm":
+                    fail()
+            if item in items:
+                fail()
+            items.append(item)
+        return "[" + " ".join(items) + "]"
+
+    def parse_obj_ref() -> str:
+        expect("[")
+        class_name = parse_id()
+        if peek() == ".":
+            cursor[0] += 1
+            class_name += "." + parse_id()
+        rendered = "[" + class_name
+        char = peek()
+        if char in ":|":
+            cursor[0] += 1
+            rule = parse_id()
+            rendered += char + rule
+            if peek() == "|":
+                cursor[0] += 1
+                skip_space()
+                start = cursor[0]
+                depth = 0
+                while cursor[0] < size:
+                    current = text[cursor[0]]
+                    if current in "'\"":
+                        parse_string()
+                        continue
+                    if current == "(":
+                        depth += 1
+                    elif current == ")":
+                        depth -= 1
+                        if depth < 0:
+                            fail()
+                    elif current == "]" and depth == 0:
+                        break
+                    elif current in ";|":
+                        fail()
+                    cursor[0] += 1
+                rrel = " ".join(text[start : cursor[0]].split())
+                if not rrel or depth != 0:
+                    fail()
+                if any(not (c.isalnum() or c in "_.*~^+-:'\"() ") for c in rrel):
+                    fail()
+                rendered += "|" + rrel
+        expect("]")
+        return rendered + "]"
+
+    def parse_reference() -> str:
+        if peek() == "[":
+            return parse_obj_ref()
+        return parse_id()
+
+    def parse_expression() -> tuple[str, bool]:
+        # 返回（渲染，是否分组）。
+        char = peek()
+        if char in "!&":
+            cursor[0] += 1
+            inner_char = peek()
+            if inner_char in "'\"/":
+                return char + parse_simple_match(), False
+            if inner_char == "(":
+                return char + parse_group(), True
+            name = parse_id()
+            if peek() in "=*+?":
+                fail()
+            return char + name, False
+        if char in "'\"/":
+            return parse_simple_match(), False
+        if char == "(":
+            return parse_group(), True
+        if char == "[":
+            fail()
+        name = parse_id()
+        skip_space()
+        op = ""
+        for candidate in ("*=", "+=", "?=", "="):
+            if text.startswith(candidate, cursor[0]):
+                op = candidate
+                break
+        if not op:
+            return name, False
+        cursor[0] += len(op)
+        rhs_char = peek()
+        if rhs_char in "'\"/":
+            rhs = parse_simple_match()
+            if op == "?=" and rhs.startswith("/"):
+                fail()
+        elif rhs_char == "[":
+            if op == "?=":
+                fail()
+            rhs = parse_obj_ref()
+        else:
+            if op == "?=":
+                fail()
+            rhs = parse_id()
+        rendered = name + op + rhs
+        if peek() == "[":
+            if op in ("=", "?="):
+                fail()
+            rendered += parse_modifiers()
+        return rendered, False
+
+    def parse_group() -> str:
+        expect("(")
+        alternatives = parse_choice()
+        expect(")")
+        return "( " + " | ".join(alternatives) + " )"
+
+    def parse_repeatable() -> str:
+        rendered, is_group = parse_expression()
+        char = peek()
+        if char in "*?+#":
+            cursor[0] += 1
+            if char == "#" and not is_group:
+                fail()
+            rendered += char
+            if peek() == "[":
+                if char == "?":
+                    fail()
+                rendered += parse_modifiers()
+            char = peek()
+            if char in "*?+#":
+                fail()
+        if peek() == "-":
+            cursor[0] += 1
+            rendered += "-"
+        return rendered
+
+    def parse_sequence() -> str:
+        items: list[str] = []
+        while True:
+            char = peek()
+            if char in "|);":
+                break
+            if not char:
+                fail()
+            items.append(parse_repeatable())
+        if not items:
+            fail()
+        return " ".join(items)
+
+    def parse_choice() -> list[str]:
+        alternatives = [parse_sequence()]
+        while peek() == "|":
+            cursor[0] += 1
+            alternatives.append(parse_sequence())
+        return alternatives
+
+    try:
+        units: list[str] = []
+        imports: set[str] = set()
+        references: set[str] = set()
+        while True:
+            save = cursor[0]
+            word = try_id()
+            if word == "import":
+                parts = [parse_id()]
+                while peek() == ".":
+                    cursor[0] += 1
+                    parts.append(parse_id())
+                dotted = ".".join(parts)
+                if dotted in imports:
+                    fail()
+                imports.add(dotted)
+                units.append(f"导入文法 {dotted}")
+            elif word == "reference":
+                skip_space()
+                start = cursor[0]
+                while cursor[0] < size and (
+                    text[cursor[0]] == "-"
+                    or text[cursor[0]] == "_"
+                    or text[cursor[0]].isalnum()
+                ):
+                    cursor[0] += 1
+                language = text[start : cursor[0]]
+                if not language or language[0] == "-":
+                    fail()
+                alias = ""
+                save_alias = cursor[0]
+                if try_id() == "as":
+                    alias = parse_id()
+                else:
+                    cursor[0] = save_alias
+                key = alias or language
+                if key in references:
+                    fail()
+                references.add(key)
+                units.append(f"引用语言 {language}" + (f" as {alias}" if alias else ""))
+            else:
+                cursor[0] = save
+                break
+        rule_names: set[str] = set()
+        while peek():
+            name = parse_id()
+            if (
+                name in rule_names
+                or name in _TEXTX_RESERVED
+                or name in _TEXTX_BASE_TYPES
+            ):
+                fail()
+            rule_names.add(name)
+            params: list[str] = []
+            if peek() == "[":
+                cursor[0] += 1
+                seen_params: set[str] = set()
+                while True:
+                    param = parse_id()
+                    if param in seen_params:
+                        fail()
+                    seen_params.add(param)
+                    if peek() == "=":
+                        cursor[0] += 1
+                        value = parse_string()
+                        params.append(f"{param}={value}")
+                    else:
+                        params.append(param)
+                    char = peek()
+                    if char == ",":
+                        cursor[0] += 1
+                        continue
+                    if char == "]":
+                        cursor[0] += 1
+                        break
+                    fail()
+            expect(":")
+            alternatives = parse_choice()
+            expect(";")
+            header = f"规则 {name}"
+            if params:
+                header += "[" + ", ".join(params) + "]"
+            units.append(header + ":")
+            units.extend(f"  备选 {alt}" for alt in alternatives)
+            units.append("结束")
+        if not rule_names:
+            fail()
+    except (ValueError, IndexError, RecursionError):
+        return []
+    rendered = [f"textX 文法 {document.stem}", *units]
+    if len(rendered) > _MAX_TEXTX_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_TEXTX_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_textx(document: Path) -> list[tuple[str, str]]:
+    """展开 textX 文法 → [(text, URL)]。
+
+    与 Xtext 同缓存口径
+    （ADR-1092）：文法抽成单个纯
+    文本 .txt 进
+    typetype-import-textx 缓
+    存；坏文件/无单元回 []，调用
+    方按空包承接。只读本地文件，
+    不调外部工具。行/字数封顶同
+    Xtext。
+    """
+    if not document.name.lower().endswith(TEXTX_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-textx")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "textX", _textx_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -83625,6 +84137,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_xtext(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(TEXTX_SUFFIXES):
+            # ADR-1092：textX 抽成单
+            # 个文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_textx(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

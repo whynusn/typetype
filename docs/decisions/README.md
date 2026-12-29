@@ -1108,6 +1108,7 @@
 | 1089 | [Ohm .ohm 导入](./1089-ohm-import.md) | 2026-12-29 | accepted |
 | 1090 | [Langium .langium 导入](./1090-langium-import.md) | 2026-12-29 | accepted |
 | 1091 | [Xtext .xtext 导入](./1091-xtext-import.md) | 2026-12-29 | accepted |
+| 1092 | [textX .tx 导入](./1092-textx-import.md) | 2026-12-29 | accepted |
 
 ---
 
