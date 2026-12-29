@@ -2559,6 +2559,12 @@ RAGEL_SUFFIXES = (".rl", ".rh")
 # name.lower().endswith；形不
 # 符整份拒绝，不调外部工具。
 GPERF_SUFFIXES = (".gperf",)
+# Menhir 后缀（ADR-1101）：.mly 是
+# Menhir/ocamlyacc 文法规格（声明/
+# %%/规则/可选尾部）。判定一律
+# name.lower().endswith；形不符
+# 整份拒绝，不调外部工具。
+MENHIR_SUFFIXES = (".mly",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4125,6 +4131,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_gperf(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(MENHIR_SUFFIXES):
+                # ADR-1101：夹内 Menhir
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_menhir(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -87771,6 +87784,874 @@ def _expand_gperf(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "gperf", _gperf_lines(document))
 
 
+# ---- Menhir 展开（ADR-1101） ----
+_MAX_MENHIR_LINES = 100_000
+_MAX_MENHIR_TEXT_CHARS = 16_000_000
+_MENHIR_ID_RE = r"[A-Za-z_][A-Za-z0-9_']*"
+
+
+def _menhir_lines(document: Path) -> list[str]:
+    """一份 Menhir 文法 → 单元行（坏回空）。
+
+    .mly 是 Menhir（OCaml 解析器生成器，
+    兼容 ocamlyacc）文法规格：声明段、
+    %%、规则段、可选 %% 与尾部 OCaml
+    代码。声明含 %{ %} 头代码、%parameter
+    、%token（可带 <类型> 与引号别名）、
+    %left/%right/%nonassoc 优先级、
+    %type、%start、%attribute、
+    %on_error_reduce、%merge；规则认旧式
+    （[%public] [%inline] 名 [(参数)] :
+    产生式组，生产者可带 lid = 绑定、
+    参数化应用与 ?/+/* 修饰，组带
+    { 动作 } 与 %prec）与新式
+    （[%public] let 名 :=/== 表达式）。
+    逐件带中文类别标签渲染，头代码、
+    动作与尾部只标存在不渲染正文、
+    不执行。未知声明、重复 token/别名/
+    起始符/类型/优先级、起始符无类型
+    或无规则、未声明的 token 引用、
+    %prec 未声明优先级、绑定重复、
+    同组多产生式绑定集不一致、未闭合
+    整份拒绝。编码走 decode_local_text
+    单点；文件封顶 64MiB，行/字数封顶
+    同 gperf。不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if "\x00" in text:
+        return []
+    if text.count("\n") > _MAX_MENHIR_LINES:
+        return []
+    if len(text) > _MAX_MENHIR_TEXT_CHARS:
+        return []
+    try:
+        units = _menhir_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    rendered = [f"Menhir 文法 {document.stem}", *units]
+    if len(rendered) > _MAX_MENHIR_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_MENHIR_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _menhir_parse(text: str) -> list[str]:
+    def fail() -> None:
+        raise ValueError("menhir")
+
+    # ---------- 词法 ----------
+    # token: (kind, value)；kind 为 id/uid/qid/directive/header/
+    # action/attr/typevar/number/punct/percentpercent
+    tokens: list[tuple[str, str]] = []
+    i = 0
+    n = len(text)
+
+    def scan_string(start: int) -> int:
+        # text[start] 为开引号，回闭引号后下标；OCaml 转义对账。
+        j = start + 1
+        while j < n:
+            ch = text[j]
+            if ch == '"':
+                return j + 1
+            if ch == "\n":
+                fail()
+            if ch != "\\":
+                j += 1
+                continue
+            j += 1
+            if j >= n:
+                fail()
+            esc = text[j]
+            if esc in '\\"nrtb s':
+                j += 1
+            elif esc.isdigit():
+                digits = text[j : j + 3]
+                if len(digits) != 3 or not digits.isdigit():
+                    fail()
+                if int(digits) > 255:
+                    fail()
+                j += 3
+            elif esc == "x":
+                digits = text[j + 1 : j + 3]
+                if len(digits) != 2 or any(
+                    c not in "0123456789abcdefABCDEF" for c in digits
+                ):
+                    fail()
+                j += 3
+            elif esc == "o":
+                digits = text[j + 1 : j + 4]
+                if len(digits) != 3 or any(c not in "01234567" for c in digits):
+                    fail()
+                j += 4
+            elif esc == "u":
+                if j + 1 < n and text[j + 1] == "{":
+                    end = text.find("}", j + 2)
+                    if end < 0:
+                        fail()
+                    digits = text[j + 2 : end]
+                    if not digits or any(
+                        c not in "0123456789abcdefABCDEF" for c in digits
+                    ):
+                        fail()
+                    j = end + 1
+                else:
+                    fail()
+            elif esc == "\n":
+                j += 1
+                while j < n and text[j] in " \t":
+                    j += 1
+            else:
+                fail()
+        fail()
+        return j
+
+    def scan_comment(start: int) -> int:
+        # (* 嵌套 *) 或 /* */，回注释后下标。
+        if text.startswith("(*", start):
+            depth = 1
+            j = start + 2
+            while j < n and depth:
+                if text.startswith("(*", j):
+                    depth += 1
+                    j += 2
+                elif text.startswith("*)", j):
+                    depth -= 1
+                    j += 2
+                elif text[j] == '"':
+                    j = scan_string(j)
+                else:
+                    j += 1
+            if depth:
+                fail()
+            return j
+        end = text.find("*/", start + 2)
+        if end < 0:
+            fail()
+        return end + 2
+
+    def scan_quoted(start: int) -> int | None:
+        # OCaml 引用串 {id|...|id} / {|...|}，不是回 None。
+        j = start + 1
+        while j < n and (text[j].islower() or text[j] == "_"):
+            j += 1
+        if j < n and text[j] == "|":
+            tag = text[start + 1 : j]
+            closer = "|" + tag + "}"
+            end = text.find(closer, j + 1)
+            if end < 0:
+                fail()
+            return end + len(closer)
+        return None
+
+    def scan_braced(start: int) -> int:
+        # text[start] 为 {，回配平 } 后下标（串/注释/引用串对账）。
+        depth = 0
+        j = start
+        while j < n:
+            if text.startswith("(*", j) or text.startswith("/*", j):
+                j = scan_comment(j)
+            elif text[j] == '"':
+                j = scan_string(j)
+            elif text[j] == "{":
+                quoted = scan_quoted(j)
+                if quoted is not None:
+                    j = quoted
+                else:
+                    depth += 1
+                    j += 1
+            elif text[j] == "}":
+                depth -= 1
+                j += 1
+                if depth == 0:
+                    return j
+            elif text[j] == "'":
+                # 字符字面量 'x' / '\n'；类型变量 'a 不在此形。
+                match = re.match(r"'(\\.|[^'\\])'", text[j:], re.DOTALL)
+                j += len(match.group(0)) if match else 1
+            else:
+                j += 1
+        fail()
+        return j
+
+    def scan_bracket(start: int) -> int:
+        # text[start] 为 [，回配平 ] 后下标。
+        depth = 0
+        j = start
+        while j < n:
+            if text.startswith("(*", j) or text.startswith("/*", j):
+                j = scan_comment(j)
+            elif text[j] == '"':
+                j = scan_string(j)
+            elif text[j] == "{":
+                j = scan_braced(j)
+            elif text[j] == "[":
+                depth += 1
+                j += 1
+            elif text[j] == "]":
+                depth -= 1
+                j += 1
+                if depth == 0:
+                    return j
+            else:
+                j += 1
+        fail()
+        return j
+
+    while i < n:
+        ch = text[i]
+        if ch.isspace():
+            i += 1
+        elif text.startswith("(*", i) or text.startswith("/*", i):
+            i = scan_comment(i)
+        elif text.startswith("%{", i):
+            # 头代码至 %}（串/注释内的 %} 不算）。
+            j = i + 2
+            while j < n:
+                if text.startswith("%}", j):
+                    break
+                if text.startswith("(*", j) or text.startswith("/*", j):
+                    j = scan_comment(j)
+                elif text[j] == '"':
+                    j = scan_string(j)
+                elif text[j] == "{":
+                    quoted = scan_quoted(j)
+                    j = quoted if quoted is not None else j + 1
+                else:
+                    j += 1
+            else:
+                fail()
+            tokens.append(("header", text[i + 2 : j].strip()))
+            i = j + 2
+        elif text.startswith("%%", i):
+            tokens.append(("percentpercent", "%%"))
+            i += 2
+        elif ch == "%":
+            match = re.match(r"%[a-z_]+", text[i:])
+            if match:
+                tokens.append(("directive", match.group(0)))
+                i += len(match.group(0))
+            elif i + 1 < n and text[i + 1] == "[":
+                end = scan_bracket(i + 1)
+                payload = " ".join(text[i + 1 : end].split())
+                tokens.append(("attr", "%" + payload))
+                i = end
+            else:
+                fail()
+        elif text.startswith("[@", i):
+            end = scan_bracket(i)
+            payload = " ".join(text[i:end].split())
+            tokens.append(("attr", payload))
+            i = end
+        elif ch == '"':
+            end = scan_string(i)
+            tokens.append(("qid", text[i:end]))
+            i = end
+        elif ch == "{":
+            end = scan_braced(i)
+            tokens.append(("action", text[i + 1 : end - 1].strip()))
+            i = end
+        elif ch == "'":
+            match = re.match(r"'[A-Za-z_][A-Za-z0-9_']*", text[i:])
+            if not match:
+                fail()
+            tokens.append(("typevar", match.group(0)))
+            i += len(match.group(0))
+        elif (ch.isascii() and ch.isalpha()) or ch == "_":
+            match = re.match(_MENHIR_ID_RE, text[i:])
+            assert match is not None
+            word = match.group(0)
+            kind = "uid" if word[0].isupper() else "id"
+            tokens.append((kind, word))
+            i += len(word)
+        elif ch.isascii() and ch.isdigit():
+            match = re.match(r"[0-9]+", text[i:])
+            assert match is not None
+            tokens.append(("number", match.group(0)))
+            i += len(match.group(0))
+        elif text.startswith(":=", i) or text.startswith("==", i):
+            tokens.append(("punct", text[i : i + 2]))
+            i += 2
+        elif text.startswith("->", i):
+            tokens.append(("punct", "->"))
+            i += 2
+        elif ch in ":|;,()=?+*<>.[]-":
+            tokens.append(("punct", ch))
+            i += 1
+        else:
+            fail()
+
+    # ---------- 语法 ----------
+    pos = [0]
+
+    def peek(offset: int = 0) -> tuple[str, str]:
+        index = pos[0] + offset
+        return tokens[index] if index < len(tokens) else ("eof", "")
+
+    def advance() -> tuple[str, str]:
+        token = peek()
+        pos[0] += 1
+        return token
+
+    def expect(kind: str, value: str | None = None) -> str:
+        token = advance()
+        if token[0] != kind or (value is not None and token[1] != value):
+            fail()
+        return token[1]
+
+    def render(parts: list[str]) -> str:
+        out = ""
+        for part in parts:
+            if not out:
+                out = part
+            elif part in {",", ")", ";", ":", "?", "+", "*", ".", "]"}:
+                out += part
+            elif out.endswith(("(", "[", ".")):
+                out += part
+            elif part.startswith("(") and (out[-1].isalnum() or out[-1] in "_'"):
+                out += part
+            else:
+                out += " " + part
+        return out
+
+    def parse_type() -> str:
+        # < OCaml 类型 >：尖括号配平，内部 token 归一渲染。
+        expect("punct", "<")
+        depth = 1
+        parts: list[str] = []
+        while True:
+            kind, value = advance()
+            if kind == "eof":
+                fail()
+            if kind == "punct" and value == "<":
+                depth += 1
+            elif kind == "punct" and value == ">":
+                depth -= 1
+                if depth == 0:
+                    break
+            if kind in {"directive", "percentpercent", "header", "action"}:
+                fail()
+            parts.append(value)
+        if not parts:
+            fail()
+        return "<" + render(parts) + ">"
+
+    def parse_attrs() -> list[str]:
+        attrs = []
+        while peek()[0] == "attr" and not peek()[1].startswith("%"):
+            attrs.append(advance()[1])
+        return attrs
+
+    # actual: (渲染, 基名, 基种类, 是否应用)；引用登记供事后对账。
+    references: list[tuple[str, str, bool, frozenset]] = []
+
+    def parse_actual(params: frozenset, strict: bool = False) -> tuple:
+        kind, value = advance()
+        if kind not in {"id", "uid", "qid"}:
+            fail()
+        parts = [value]
+        applied = False
+        if peek() == ("punct", "("):
+            applied = True
+            advance()
+            args = []
+            while True:
+                if peek() == ("punct", ")"):
+                    fail()
+                args.append(parse_actual_arg(params))
+                if peek() == ("punct", ","):
+                    advance()
+                    continue
+                break
+            expect("punct", ")")
+            parts.append("(" + ", ".join(args) + ")")
+        if not strict and peek()[0] == "punct" and peek()[1] in "?+*":
+            parts.append(advance()[1])
+        references.append((value, kind, applied, params))
+        return render(parts), value, kind, applied
+
+    def parse_actual_arg(params: frozenset) -> str:
+        # 应用实参：普通 actual，或匿名规则（绑定/;/{ 动作 } 交错，
+        # 至顶层逗号或右括号为止）。
+        kind, value = peek()
+        simple = kind in {"id", "uid", "qid"} and not (
+            kind == "id" and peek(1) == ("punct", "=")
+        )
+        if simple:
+            # 试探：actual 后须是逗号/右括号，否则是匿名规则。
+            save = pos[0]
+            saved_refs = len(references)
+            rendered = parse_actual(params)[0]
+            if peek() in {("punct", ","), ("punct", ")")}:
+                return rendered
+            pos[0] = save
+            del references[saved_refs:]
+        parts: list[str] = []
+        depth = 0
+        while True:
+            kind, value = peek()
+            if kind == "eof":
+                fail()
+            if depth == 0 and (kind, value) in {("punct", ","), ("punct", ")")}:
+                break
+            advance()
+            if (kind, value) == ("punct", "("):
+                depth += 1
+            elif (kind, value) == ("punct", ")"):
+                depth -= 1
+            if kind == "action":
+                if not value:
+                    fail()
+                parts.append("{ 代码 }")
+            elif kind in {"directive", "percentpercent", "header"}:
+                fail()
+            else:
+                if kind in {"id", "uid", "qid"}:
+                    references.append((value, kind, False, params))
+                parts.append(value)
+        if not parts:
+            fail()
+        return render(parts)
+
+    units: list[str] = []
+    token_names: set[str] = set()
+    aliases: set[str] = set()
+    starts: dict[str, bool] = {}  # 名 -> 是否已带类型
+    typed: set[str] = set()
+    precedence: set[str] = set()
+    parameters: set[str] = set()
+    on_error: list[str] = []
+
+    # ----- 声明段 -----
+    while peek()[0] != "percentpercent":
+        kind, value = peek()
+        if kind == "eof":
+            fail()
+        if kind == "header":
+            advance()
+            if not value:
+                fail()
+            units.append("声明代码 { 代码 }")
+            continue
+        if kind == "attr":
+            advance()
+            units.append(f"声明 {value}")
+            continue
+        if kind != "directive":
+            fail()
+        directive = advance()[1]
+        if directive == "%parameter":
+            type_text = parse_type()
+            match = re.match(r"<\s*([A-Z][A-Za-z0-9_']*)\s*:", type_text)
+            if not match or match.group(1) in parameters:
+                fail()
+            parameters.add(match.group(1))
+            units.append(f"声明 %parameter {type_text}")
+        elif directive == "%token":
+            type_text = parse_type() if peek() == ("punct", "<") else None
+            items: list[str] = []
+            while True:
+                if peek() == ("punct", ","):
+                    advance()
+                    continue
+                if peek()[0] != "uid":
+                    break
+                name = advance()[1]
+                if name in token_names:
+                    fail()
+                token_names.add(name)
+                item = name
+                if peek()[0] == "qid":
+                    alias = advance()[1]
+                    if alias in aliases:
+                        fail()
+                    aliases.add(alias)
+                    item += " " + alias
+                item += "".join(" " + attr for attr in parse_attrs())
+                items.append(item)
+            if not items:
+                fail()
+            prefix = f"%token {type_text} " if type_text else "%token "
+            units.append("声明 " + prefix + ", ".join(items))
+        elif directive in {"%left", "%right", "%nonassoc"}:
+            items = []
+            while True:
+                if peek() == ("punct", ","):
+                    advance()
+                    continue
+                if peek()[0] not in {"id", "uid", "qid"}:
+                    break
+                name = advance()[1]
+                if name in precedence:
+                    fail()
+                precedence.add(name)
+                items.append(name)
+            if not items:
+                fail()
+            units.append(f"声明 {directive} " + " ".join(items))
+        elif directive == "%type":
+            type_text = parse_type()
+            items = []
+            while True:
+                if peek() == ("punct", ","):
+                    advance()
+                    continue
+                if peek()[0] != "id":
+                    break
+                rendered, base, _k, _a = parse_actual(frozenset(), strict=True)
+                if rendered in typed:
+                    fail()
+                typed.add(rendered)
+                items.append(rendered)
+            if not items:
+                fail()
+            units.append(f"声明 %type {type_text} " + ", ".join(items))
+        elif directive == "%start":
+            type_text = parse_type() if peek() == ("punct", "<") else None
+            items = []
+            while True:
+                if peek() == ("punct", ","):
+                    advance()
+                    continue
+                if peek()[0] != "id":
+                    break
+                name = advance()[1]
+                if name in starts:
+                    fail()
+                starts[name] = type_text is not None
+                items.append(name)
+            if not items:
+                fail()
+            prefix = f"%start {type_text} " if type_text else "%start "
+            units.append("声明 " + prefix + ", ".join(items))
+        elif directive == "%on_error_reduce":
+            items = []
+            while True:
+                if peek() == ("punct", ","):
+                    advance()
+                    continue
+                if peek()[0] != "id":
+                    break
+                rendered, base, _k, _a = parse_actual(frozenset(), strict=True)
+                if rendered in on_error:
+                    fail()
+                on_error.append(rendered)
+                items.append(rendered)
+            if not items:
+                fail()
+            units.append("声明 %on_error_reduce " + ", ".join(items))
+        elif directive == "%attribute":
+            items = []
+            while peek()[0] == "id" or peek()[0] == "uid":
+                rendered, _b, _k, _a = parse_actual(frozenset(), strict=True)
+                items.append(rendered)
+                if peek() == ("punct", ","):
+                    advance()
+            attrs = parse_attrs()
+            if not items or not attrs:
+                fail()
+            units.append("声明 %attribute " + ", ".join(items) + " " + " ".join(attrs))
+        elif directive == "%merge":
+            action = expect("action")
+            if not action:
+                fail()
+            units.append("声明 %merge { 代码 }")
+        else:
+            fail()
+    advance()  # %%
+
+    # ----- 规则段 -----
+    rules: dict[str, bool] = {}  # 名 -> 是否 public/起始（可拆分定义）
+
+    def at_rule_start() -> bool:
+        kind, value = peek()
+        if kind == "directive" and value in {"%public", "%inline"}:
+            return True
+        if (kind, value) == ("id", "let"):
+            return True
+        if kind != "id":
+            return False
+        # lid : / lid (参数) : / lid [@..] : 才是新规则；
+        # lid = 绑定、lid 应用都不是。
+        offset = 1
+        if peek(offset) == ("punct", "("):
+            depth = 0
+            while True:
+                token = peek(offset)
+                if token[0] == "eof":
+                    return False
+                if token == ("punct", "("):
+                    depth += 1
+                elif token == ("punct", ")"):
+                    depth -= 1
+                    if depth == 0:
+                        offset += 1
+                        break
+                offset += 1
+        while peek(offset)[0] == "attr":
+            offset += 1
+        return peek(offset) == ("punct", ":")
+
+    def parse_params() -> list[str]:
+        params: list[str] = []
+        if peek() != ("punct", "("):
+            return params
+        advance()
+        while True:
+            kind, value = advance()
+            if kind not in {"id", "uid"} or value in params:
+                fail()
+            params.append(value)
+            if peek() == ("punct", ","):
+                advance()
+                continue
+            break
+        expect("punct", ")")
+        return params
+
+    while peek()[0] not in {"percentpercent", "eof"}:
+        public = False
+        inline = False
+        while peek()[0] == "directive":
+            flag = advance()[1]
+            if flag == "%public" and not public:
+                public = True
+            elif flag == "%inline" and not inline:
+                inline = True
+            else:
+                fail()
+        if peek() == ("id", "let"):
+            # 新式规则：let 名 [(参数)] :=/== 表达式
+            advance()
+            name = expect("id")
+            if name == "let":
+                fail()
+            params = parse_params()
+            operator = advance()
+            if operator not in {("punct", ":="), ("punct", "==")}:
+                fail()
+            if operator[1] == "==":
+                inline = True
+            parts: list[str] = []
+            depth = 0
+            while True:
+                kind, value = peek()
+                if kind == "eof" or kind == "percentpercent":
+                    break
+                if depth == 0 and parts and at_rule_start():
+                    break
+                advance()
+                if (kind, value) == ("punct", "("):
+                    depth += 1
+                elif (kind, value) == ("punct", ")"):
+                    depth -= 1
+                    if depth < 0:
+                        fail()
+                if kind == "action":
+                    if not value:
+                        fail()
+                    parts.append("{ 代码 }")
+                elif kind == "directive" and value == "%prec":
+                    advance()
+                    prec_kind, prec_name = advance()
+                    if prec_kind not in {"id", "uid", "qid"}:
+                        fail()
+                    if prec_name not in precedence:
+                        fail()
+                    parts.append(f"%prec {prec_name}")
+                elif kind in {"directive", "header"}:
+                    fail()
+                else:
+                    if kind in {"id", "uid", "qid"} and value != "let":
+                        references.append((value, kind, True, frozenset(params)))
+                    parts.append(value)
+            if depth != 0 or not parts:
+                fail()
+            flags = "%public " if public else ""
+            head = f"{flags}let {name}"
+            if params:
+                head += "(" + ", ".join(params) + ")"
+            units.append(f"规则 {head} {operator[1]} " + render(parts))
+        else:
+            name = expect("id")
+            if name == "let":
+                fail()
+            params = parse_params()
+            attrs = parse_attrs()
+            expect("punct", ":")
+            param_set = frozenset(params)
+            groups: list[str] = []
+            if peek() == ("punct", "|"):
+                advance()
+            while True:
+                productions: list[tuple[str, frozenset]] = []
+                while True:
+                    producers: list[str] = []
+                    bindings: set[str] = set()
+                    prod_prec = None
+                    while True:
+                        kind, value = peek()
+                        if kind in {"eof", "percentpercent"} or (
+                            kind == "punct" and value in {"|", ";"}
+                        ):
+                            break
+                        if kind == "action":
+                            break
+                        if kind == "directive":
+                            if value == "%prec":
+                                advance()
+                                prec_kind, prec_name = advance()
+                                if prec_kind not in {"id", "uid", "qid"}:
+                                    fail()
+                                if prec_name not in precedence:
+                                    fail()
+                                if prod_prec is not None:
+                                    fail()
+                                prod_prec = prec_name
+                                break
+                            fail()
+                        if producers and at_rule_start():
+                            break
+                        if kind == "id" and peek(1) == ("punct", "="):
+                            binding = advance()[1]
+                            advance()  # =
+                            if binding in bindings:
+                                fail()
+                            bindings.add(binding)
+                            rendered = parse_actual(param_set)[0]
+                            producer = f"{binding} = {rendered}"
+                        else:
+                            producer = parse_actual(param_set)[0]
+                        producer += "".join(" " + attr for attr in parse_attrs())
+                        producers.append(producer)
+                        if peek() == ("punct", ";"):
+                            advance()
+                            # 分号后是动作/竖线/新规则即收尾。
+                            kind2, value2 = peek()
+                            if (
+                                kind2 in {"action", "eof", "percentpercent"}
+                                or (kind2, value2) == ("punct", "|")
+                                or at_rule_start()
+                            ):
+                                break
+                            continue
+                    rendered_prod = "; ".join(producers)
+                    if prod_prec is not None:
+                        rendered_prod = (rendered_prod + f" %prec {prod_prec}").strip()
+                    productions.append((rendered_prod, frozenset(bindings)))
+                    if peek() == ("punct", "|"):
+                        # 竖线后若已是动作收尾的组在下方处理；
+                        # 这里先看动作：无动作则下一产生式同组。
+                        if peek(1)[0] == "action":
+                            break
+                        advance()
+                        continue
+                    break
+                if len(productions) > 1:
+                    first = productions[0][1]
+                    if any(bindings != first for _p, bindings in productions):
+                        fail()
+                group = " | ".join(p for p, _b in productions)
+                if peek()[0] == "action":
+                    action = advance()[1]
+                    if not action:
+                        fail()
+                    group = (group + " { 代码 }").strip()
+                    if peek() == ("directive", "%prec"):
+                        advance()
+                        prec_kind, prec_name = advance()
+                        if prec_kind not in {"id", "uid", "qid"}:
+                            fail()
+                        if prec_name not in precedence:
+                            fail()
+                        group += f" %prec {prec_name}"
+                if not group:
+                    fail()
+                groups.append(group)
+                if peek() == ("punct", "|"):
+                    advance()
+                    if peek()[0] in {"eof", "percentpercent"} or at_rule_start():
+                        fail()
+                    continue
+                break
+            merge = ""
+            if peek() == ("directive", "%merge"):
+                advance()
+                if not expect("action"):
+                    fail()
+                merge = " %merge { 代码 }"
+            flag_text = ""
+            if public:
+                flag_text += "%public "
+            if inline:
+                flag_text += "%inline "
+            head = flag_text + name
+            if params:
+                head += "(" + ", ".join(params) + ")"
+            if attrs:
+                head += " " + " ".join(attrs)
+            units.append(f"规则 {head}: " + " | ".join(groups) + merge)
+        if name in rules and not (rules[name] or public or name in starts):
+            fail()
+        rules[name] = rules.get(name, False) or public or name in starts
+
+    if peek()[0] == "percentpercent":
+        advance()
+        # 尾部是原始 OCaml 代码：词法已切分，只验非空与无 %% 再现。
+        rest = tokens[pos[0] :]
+        if not rest or any(kind == "percentpercent" for kind, _v in rest):
+            fail()
+        units.append("尾部代码 { 代码 }")
+
+    # ----- 对账 -----
+    if not token_names or not rules or not starts:
+        fail()
+    for start_name, has_type in starts.items():
+        if start_name not in rules:
+            fail()
+        if not has_type and start_name not in typed:
+            fail()
+    for base, kind, applied, params in references:
+        if base in params:
+            continue
+        if kind == "uid" and base not in token_names:
+            fail()
+        if kind == "qid" and base not in aliases:
+            fail()
+        if kind == "id" and base not in rules and not applied:
+            # 裸非终结符须有规则；应用形可为标准库/外部参数化符号。
+            if base not in starts:
+                fail()
+    return units
+
+
+def _expand_menhir(document: Path) -> list[tuple[str, str]]:
+    """展开 Menhir 文法 → [(text, URL)]。
+
+    与 gperf 同缓存口径
+    （ADR-1101）：文法抽成单个
+    纯文本 .txt 进
+    typetype-import-menhir 缓存；
+    坏文件/无规则回 []，调用方
+    按空包承接。只读本地文件，不
+    调外部工具。行/字数封顶同
+    gperf。
+    """
+    if not document.name.lower().endswith(MENHIR_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-menhir")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "menhir", _menhir_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -90087,6 +90968,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_gperf(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(MENHIR_SUFFIXES):
+            # ADR-1101：Menhir 抽成单
+            # 个文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_menhir(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
