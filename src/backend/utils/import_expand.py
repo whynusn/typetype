@@ -2592,6 +2592,13 @@ ATG_SUFFIXES = (".atg",)
 # name.lower().endswith；形不符整
 # 份拒绝，不调外部工具。
 SABLECC_SUFFIXES = (".sablecc",)
+# LALRPOP 后缀（ADR-1106）：.lalrpop
+# 是 LALRPOP 文法规格（use/grammar/
+# match/extern/非终结符规则）。判定
+# 一律 name.lower().endswith；形不
+# 符整份拒绝，不调外部工具。
+# 份拒绝，不调外部工具。
+LALRPOP_SUFFIXES = (".lalrpop",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4193,6 +4200,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_sablecc(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(LALRPOP_SUFFIXES):
+                # ADR-1106：夹内 LALRPOP
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_lalrpop(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -90978,6 +90992,563 @@ def _expand_sablecc(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "sablecc", _sablecc_lines(document))
 
 
+# ---- LALRPOP 展开（ADR-1106） ----
+_MAX_LALRPOP_LINES = 100_000
+_MAX_LALRPOP_TEXT_CHARS = 16_000_000
+_LALRPOP_KEYWORDS = frozenset(
+    {"use", "grammar", "extern", "match", "pub", "type", "enum"}
+)
+
+
+def _lalrpop_lines(document: Path) -> list[str]:
+    """一份 LALRPOP 文法 → 单元行（坏回空）。
+
+    .lalrpop 是 LALRPOP 解析器
+    生成器（Rust 生态）的文法
+    规格：use 引用、grammar 文
+    法声明（可带生命周期与参
+    数）、extern 外部类型/枚举
+    记号、match 词法匹配、非终
+    结符规则（可 pub、可带类型
+    参数与结果类型）。规则备选
+    认字符串/正则记号、非终结
+    符引用、宏调用 Name<…>、
+    <名:符号> 命名绑定、<> 拼
+    接、@L/@R 位置、(…) 分组与
+    ?/*/+ 后缀；=> / =>? 后的
+    Rust 动作只标存在不渲染正
+    文、不执行。规则名不许重
+    复，引用与宏调用须指向已定
+    义规则（或本规则类型参
+    数），同一备选内绑定名不许
+    重复，grammar/extern/match
+    至多各一，未知形态与未闭合
+    整份拒绝。编码走
+    decode_local_text 单点；文
+    件封顶 64MiB，行/字数封顶
+    同 SableCC。不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    try:
+        units = _lalrpop_parse(text)
+    except ValueError:
+        return []
+    if not units:
+        return []
+    lines = [f"LALRPOP 文法 {document.stem}", *units]
+    if len(lines) > _MAX_LALRPOP_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_LALRPOP_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _lalrpop_tokenize(text: str) -> list[tuple[str, str]]:
+    tokens: list[tuple[str, str]] = []
+    index = 0
+    size = len(text)
+    while index < size:
+        char = text[index]
+        if char.isspace():
+            index += 1
+            continue
+        if text.startswith("//", index):
+            end = text.find("\n", index)
+            index = size if end < 0 else end + 1
+            continue
+        if text.startswith("/*", index):
+            depth = 1
+            index += 2
+            while index < size and depth:
+                if text.startswith("/*", index):
+                    depth += 1
+                    index += 2
+                elif text.startswith("*/", index):
+                    depth -= 1
+                    index += 2
+                else:
+                    index += 1
+            if depth:
+                raise ValueError("bad lalrpop shape")
+            continue
+        if char == '"' or (
+            char == "r"
+            and index + 1 < size
+            and (text[index + 1] == '"' or text[index + 1] == "#")
+        ):
+            start = index
+            if char == "r":
+                index += 1
+                hashes = 0
+                while index < size and text[index] == "#":
+                    hashes += 1
+                    index += 1
+                if index >= size or text[index] != '"':
+                    raise ValueError("bad lalrpop shape")
+                closing = '"' + "#" * hashes
+                end = text.find(closing, index + 1)
+                if end < 0:
+                    raise ValueError("bad lalrpop shape")
+                index = end + len(closing)
+                tokens.append(("rawstring", text[start:index]))
+                continue
+            index += 1
+            closed = False
+            while index < size:
+                if text[index] == "\\":
+                    index += 2
+                    continue
+                if text[index] == '"':
+                    index += 1
+                    closed = True
+                    break
+                if text[index] == "\n":
+                    break
+                index += 1
+            if not closed:
+                raise ValueError("bad lalrpop shape")
+            tokens.append(("string", text[start:index]))
+            continue
+        if char == "'":
+            rest = text[index + 1 :]
+            if rest.startswith("\\"):
+                end = rest.find("'", 2)
+                if end < 0:
+                    raise ValueError("bad lalrpop shape")
+                tokens.append(("char", text[index : index + 2 + end]))
+                index += 2 + end
+                continue
+            if len(rest) >= 2 and rest[1] == "'":
+                tokens.append(("char", text[index : index + 3]))
+                index += 3
+                continue
+            match_end = index + 1
+            while match_end < size and (
+                text[match_end].isalnum() or text[match_end] == "_"
+            ):
+                match_end += 1
+            if match_end == index + 1:
+                raise ValueError("bad lalrpop shape")
+            tokens.append(("lifetime", text[index:match_end]))
+            index = match_end
+            continue
+        if char.isalpha() or char == "_":
+            end = index
+            while end < size and (text[end].isalnum() or text[end] == "_"):
+                end += 1
+            tokens.append(("ident", text[index:end]))
+            index = end
+            continue
+        if char.isdigit():
+            end = index
+            while end < size and (text[end].isalnum() or text[end] in "_."):
+                end += 1
+            tokens.append(("number", text[index:end]))
+            index = end
+            continue
+        matched = False
+        for punct in ("=>?", "=>", "::", "->", "..=", "..", "&&", "||", "==", "!="):
+            if text.startswith(punct, index):
+                tokens.append(("punct", punct))
+                index += len(punct)
+                matched = True
+                break
+        if matched:
+            continue
+        if char in "<>=:;,?*+()[]{}#@!&|.^%$~/":
+            tokens.append(("punct", char))
+            index += 1
+            continue
+        raise ValueError("bad lalrpop shape")
+    return tokens
+
+
+def _lalrpop_join(values: list[str]) -> str:
+    out = ""
+    for value in values:
+        if not out:
+            out = value
+            continue
+        if value in ("::", ":", ",", ";", "<", ">", "(", ")", "[", "]", "?", "."):
+            out += value
+        elif out.endswith(("::", "<", "(", "[", "&", "*", ".", "#")):
+            out += value
+        else:
+            out += " " + value
+    return out
+
+
+class _LalrpopParser:
+    def __init__(self, tokens: list[tuple[str, str]]) -> None:
+        self.tokens = tokens
+        self.pos = 0
+        self.refs: list[tuple[str, frozenset]] = []
+
+    def fail(self) -> None:
+        raise ValueError("bad lalrpop shape")
+
+    def peek(self, offset: int = 0) -> tuple[str, str]:
+        if self.pos + offset < len(self.tokens):
+            return self.tokens[self.pos + offset]
+        return ("eof", "")
+
+    def take(self) -> tuple[str, str]:
+        token = self.peek()
+        if token[0] == "eof":
+            self.fail()
+        self.pos += 1
+        return token
+
+    def expect(self, value: str) -> None:
+        if self.take()[1] != value:
+            self.fail()
+
+    def accept(self, value: str) -> bool:
+        if self.peek()[1] == value and self.peek()[0] != "eof":
+            self.pos += 1
+            return True
+        return False
+
+    def ident(self) -> str:
+        kind, value = self.take()
+        if kind != "ident":
+            self.fail()
+        return value
+
+    def collect_until(self, stops: frozenset, angle: bool = True) -> list[str]:
+        values: list[str] = []
+        depth = 0
+        while True:
+            kind, value = self.peek()
+            if kind == "eof":
+                self.fail()
+            if depth == 0 and value in stops:
+                return values
+            if value in ("(", "[", "{") or (angle and value == "<"):
+                depth += 1
+            elif value in (")", "]", "}") or (angle and value == ">"):
+                depth -= 1
+                if depth < 0:
+                    self.fail()
+            values.append(self.take()[1])
+
+    def attributes(self) -> None:
+        while self.peek()[1] == "#" and self.peek(1)[1] == "[":
+            self.take()
+            self.take()
+            depth = 1
+            while depth:
+                kind, value = self.take()
+                if value == "[":
+                    depth += 1
+                elif value == "]":
+                    depth -= 1
+
+    def params(self) -> tuple[str, frozenset]:
+        # 当前位于 '<'，吃到配平 '>'，返回渲染与参数名集。
+        self.expect("<")
+        values: list[str] = []
+        names: set[str] = set()
+        depth = 1
+        segment_start = True
+        while depth:
+            kind, value = self.take()
+            if value == "<":
+                depth += 1
+            elif value == ">":
+                depth -= 1
+                if depth == 0:
+                    break
+            if depth == 1 and value == ",":
+                segment_start = True
+                values.append(value)
+                continue
+            if depth == 1 and segment_start and kind in ("ident", "lifetime"):
+                names.add(value.lstrip("'"))
+                segment_start = False
+            values.append(value)
+        if not values:
+            self.fail()
+        return "<" + _lalrpop_join(values) + ">", frozenset(names)
+
+    def symbol(self, params: frozenset) -> str:
+        kind, value = self.peek()
+        if value == "<":
+            self.take()
+            if self.accept(">"):
+                rendered = "<>"
+            elif self.peek()[0] == "ident" and self.peek(1)[1] == ":":
+                name = self.ident()
+                if name in _LALRPOP_KEYWORDS:
+                    self.fail()
+                self.expect(":")
+                inner = self.symbol(params)
+                self.expect(">")
+                rendered = f"<{name}:{inner}>"
+            else:
+                inner = self.symbol(params)
+                self.expect(">")
+                rendered = f"<{inner}>"
+        elif kind in ("string", "rawstring"):
+            rendered = self.take()[1]
+        elif value == "(":
+            self.take()
+            groups = [self.symbol_seq(params, frozenset({"|", ")"}))]
+            while self.accept("|"):
+                groups.append(self.symbol_seq(params, frozenset({"|", ")"})))
+            self.expect(")")
+            if any(not group for group in groups):
+                self.fail()
+            rendered = "(" + " | ".join(groups) + ")"
+        elif value == "@":
+            self.take()
+            side = self.ident()
+            if side not in ("L", "R"):
+                self.fail()
+            rendered = "@" + side
+        elif kind == "ident":
+            name = self.take()[1]
+            if name in _LALRPOP_KEYWORDS:
+                self.fail()
+            if self.peek()[1] == "<":
+                self.take()
+                args = [self.symbol(params)]
+                while self.accept(","):
+                    args.append(self.symbol(params))
+                self.expect(">")
+                self.refs.append((name, params))
+                rendered = f"{name}<{', '.join(args)}>"
+            else:
+                self.refs.append((name, params))
+                rendered = name
+        else:
+            self.fail()
+        if self.peek()[1] in ("?", "*", "+"):
+            rendered += self.take()[1]
+        return rendered
+
+    def symbol_seq(self, params: frozenset, stops: frozenset) -> str:
+        parts: list[str] = []
+        bindings: set[str] = set()
+        while True:
+            kind, value = self.peek()
+            if kind == "eof" or value in stops:
+                break
+            rendered = self.symbol(params)
+            if rendered.startswith("<") and ":" in rendered:
+                binding = rendered[1 : rendered.index(":")]
+                if binding in bindings:
+                    self.fail()
+                bindings.add(binding)
+            parts.append(rendered)
+        return " ".join(parts)
+
+    def action(self) -> None:
+        values = self.collect_until(frozenset({",", "}"}), angle=False)
+        if not values:
+            self.fail()
+
+    def alternative(self, params: frozenset) -> str:
+        symbols = self.symbol_seq(params, frozenset({"=>", "=>?", ",", "}", ";"}))
+        kind, value = self.peek()
+        if value in ("=>", "=>?"):
+            self.take()
+            self.action()
+            return (symbols + " " if symbols else "") + value + " 动作"
+        if not symbols:
+            self.fail()
+        return symbols
+
+    def rule(self, public: bool) -> tuple[str, str]:
+        name = self.ident()
+        if name in _LALRPOP_KEYWORDS:
+            self.fail()
+        params: frozenset = frozenset()
+        rendered_params = ""
+        if self.peek()[1] == "<":
+            rendered_params, params = self.params()
+        result_type = ""
+        if self.accept(":"):
+            values = self.collect_until(frozenset({"="}))
+            if not values:
+                self.fail()
+            result_type = ": " + _lalrpop_join(values)
+        self.expect("=")
+        alternatives: list[str] = []
+        if self.accept("{"):
+            while True:
+                if self.accept("}"):
+                    break
+                alternatives.append(self.alternative(params))
+                if self.accept(","):
+                    continue
+                self.expect("}")
+                break
+            self.accept(";")
+        else:
+            alternatives.append(self.alternative(params))
+            self.expect(";")
+        if not alternatives:
+            self.fail()
+        head = ("pub " if public else "") + name + rendered_params + result_type
+        return name, f"规则 {head} = {' | '.join(alternatives)}"
+
+    def use_item(self) -> str:
+        self.expect("use")
+        values = self.collect_until(frozenset({";"}))
+        self.expect(";")
+        if not values:
+            self.fail()
+        return "引用 use " + _lalrpop_join(values) + ";"
+
+    def grammar_item(self) -> str:
+        self.expect("grammar")
+        parts: list[str] = []
+        if self.peek()[1] == "<":
+            rendered, _names = self.params()
+            parts.append(rendered)
+        if self.accept("("):
+            values = self.collect_until(frozenset({")"}))
+            self.expect(")")
+            parts.append("(" + _lalrpop_join(values) + ")")
+        self.expect(";")
+        return "文法声明 grammar" + "".join(parts) + ";"
+
+    def extern_item(self) -> list[str]:
+        self.expect("extern")
+        self.expect("{")
+        lines: list[str] = []
+        while not self.accept("}"):
+            self.attributes()
+            kind, value = self.peek()
+            if value == "type":
+                self.take()
+                name = self.ident()
+                self.expect("=")
+                values = self.collect_until(frozenset({";"}))
+                self.expect(";")
+                if not values:
+                    self.fail()
+                lines.append(f"外部类型 {name} = {_lalrpop_join(values)}")
+            elif value == "enum":
+                self.take()
+                name = self.ident()
+                self.expect("{")
+                variants: list[str] = []
+                while not self.accept("}"):
+                    vkind, vvalue = self.peek()
+                    if vkind not in ("string", "rawstring"):
+                        self.fail()
+                    self.take()
+                    self.expect("=>")
+                    path = self.collect_until(frozenset({",", "}"}))
+                    if not path:
+                        self.fail()
+                    variants.append(f"{vvalue} => {_lalrpop_join(path)}")
+                    if not self.accept(","):
+                        self.expect("}")
+                        break
+                if not variants:
+                    self.fail()
+                lines.append(f"外部枚举 {name} {{ {'; '.join(variants)} }}")
+            else:
+                self.fail()
+        if not lines:
+            self.fail()
+        return lines
+
+    def match_item(self) -> list[str]:
+        self.expect("match")
+        self.expect("{")
+        lines: list[str] = []
+        while not self.accept("}"):
+            kind, value = self.peek()
+            if kind == "ident" and value == "_":
+                self.take()
+                lines.append("词法匹配 _")
+            elif kind in ("string", "rawstring"):
+                self.take()
+                self.expect("=>")
+                tkind, tvalue = self.take()
+                if tkind != "string":
+                    self.fail()
+                lines.append(f"词法匹配 {value} => {tvalue}")
+            else:
+                self.fail()
+            if not self.accept(","):
+                self.expect("}")
+                break
+        if not lines:
+            self.fail()
+        return lines
+
+
+def _lalrpop_parse(text: str) -> list[str]:
+    parser = _LalrpopParser(_lalrpop_tokenize(text))
+    units: list[str] = []
+    defined: set[str] = set()
+    seen_single: set[str] = set()
+    while parser.peek()[0] != "eof":
+        parser.attributes()
+        if parser.peek()[0] == "eof":
+            break
+        kind, value = parser.peek()
+        if value == "use":
+            units.append(parser.use_item())
+        elif value in ("grammar", "extern", "match"):
+            if value in seen_single:
+                parser.fail()
+            seen_single.add(value)
+            if value == "grammar":
+                units.append(parser.grammar_item())
+            elif value == "extern":
+                units.extend(parser.extern_item())
+            else:
+                units.extend(parser.match_item())
+        else:
+            public = parser.accept("pub")
+            name, line = parser.rule(public)
+            if name in defined:
+                parser.fail()
+            defined.add(name)
+            units.append(line)
+    if not defined:
+        parser.fail()
+    for reference, params in parser.refs:
+        if reference not in defined and reference not in params:
+            parser.fail()
+    return units
+
+
+def _expand_lalrpop(document: Path) -> list[tuple[str, str]]:
+    """展开 LALRPOP 文法 → [(text, URL)]。
+
+    与 SableCC 同缓存口径
+    （ADR-1106）：文法抽成单个
+    纯文本 .txt 进
+    typetype-import-lalrpop 缓
+    存；坏文件/无规则回 []，调
+    用方按空包承接。只读本地文
+    件，不调外部工具。行/字数
+    封顶同 SableCC。
+    """
+    if not document.name.lower().endswith(LALRPOP_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-lalrpop")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "lalrpop", _lalrpop_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -93344,6 +93915,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_sablecc(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(LALRPOP_SUFFIXES):
+            # ADR-1106：LALRPOP 抽成单
+            # 个文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_lalrpop(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

@@ -1,0 +1,297 @@
+"""LALRPOP .lalrpop 导入（ADR-1106）。
+
+盘点：解析器生成器族已认
+ANTLR/JavaCC/CUP/Bison/
+Menhir/Jison/Coco/R/SableCC
+等，唯 LALRPOP 文法
+.lalrpop 全路不认。严格对账
+单元：use 引用、grammar 文
+法声明、extern 外部类型/枚
+举记号、match 词法匹配、非
+终结符规则；形不符整份拒
+绝，文法抽成单个纯文本
+.txt 进同一缓存与文本预览
+队列，=> 动作只标存在不执
+行；顶层拖放/粘贴/命令行/
+转发、文本对话框、文件夹内
+成员都认；压缩包内成员不递
+归。测试数据手写同形结构
+（含注释/GBK）。
+"""
+
+import zipfile
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+from PySide6.QtCore import QObject
+
+from src.backend.presentation.bridge import Bridge
+from src.backend.utils.cli_args import evaluate_cli_args, usage_text
+from src.backend.utils.import_expand import classify_import_urls, file_url_to_path
+
+
+def _names(groups):
+    return [
+        (kind, [Path(file_url_to_path(url)).name for url in urls])
+        for kind, urls in groups
+    ]
+
+
+def _lines(path):
+    groups = classify_import_urls([path.as_uri()])
+    assert len(groups) == 1 and groups[0][0] == "text"
+    return (
+        Path(file_url_to_path(groups[0][1][0])).read_text(encoding="utf-8").splitlines()
+    )
+
+
+_DOCUMENT = """// 表达式
+use std::str::FromStr;
+
+grammar;
+
+pub Expr: i32 = {
+    <l:Expr> "+" <r:Term> => l + r,
+    Term,
+};
+
+Term: i32 = {
+    <t:Factor> "*" <f:Factor> => t * f,
+    Factor,
+};
+
+Factor: i32 = {
+    r"[0-9]+" => i32::from_str(<>).unwrap(),
+    "(" <Expr> ")",
+};
+"""
+_EXPECTED = [
+    "LALRPOP 文法 Expr",
+    "引用 use std::str::FromStr;",
+    "文法声明 grammar;",
+    '规则 pub Expr: i32 = <l:Expr> "+" <r:Term> => 动作 | Term',
+    '规则 Term: i32 = <t:Factor> "*" <f:Factor> => 动作 | Factor',
+    '规则 Factor: i32 = r"[0-9]+" => 动作 | "(" <Expr> ")"',
+]
+
+
+def _write_doc(path, document=_DOCUMENT):
+    path.write_text(document, encoding="utf-8")
+    return path
+
+
+def test_demo_expression(tmp_path):
+    path = _write_doc(tmp_path / "Expr.lalrpop")
+    assert _lines(path) == _EXPECTED
+
+
+def test_full_shape(tmp_path):
+    document = (
+        "grammar<'input>(input: &'input str);\n"
+        "match {\n"
+        '    r"[0-9]+" => "num",\n'
+        "    _\n"
+        "}\n"
+        "extern {\n"
+        "    type Location = usize;\n"
+        "    type Error = ParseError;\n"
+        "    enum Token {\n"
+        '        "num" => Token::Num(i32),\n'
+        '        "+" => Token::Plus,\n'
+        "    }\n"
+        "}\n"
+        "pub Comma<T>: Vec<T> = {\n"
+        '    <v:(<T> ",")*> <e:T?> => match e {\n'
+        "        None => v,\n"
+        "        Some(e) => { let mut v = v; v.push(e); v }\n"
+        "    },\n"
+        "};\n"
+        "#[inline]\n"
+        "pub List: Vec<i32> = Comma<Num>;\n"
+        'Num: i32 = { "num" =>? parse(<>), @L "num" @R => 0 };\n'
+    )
+    path = _write_doc(tmp_path / "full.lalrpop", document)
+    lines = _lines(path)
+    assert lines[0] == "LALRPOP 文法 full"
+    assert "文法声明 grammar<'input>(input: &'input str);" in lines
+    assert '词法匹配 r"[0-9]+" => "num"' in lines
+    assert "词法匹配 _" in lines
+    assert "外部类型 Location = usize" in lines
+    assert '外部枚举 Token { "num" => Token::Num(i32); "+" => Token::Plus }' in lines
+    assert any(line.startswith("规则 pub Comma<T>: Vec<T> =") for line in lines)
+    assert "规则 pub List: Vec<i32> = Comma<Num>" in lines
+    assert lines[-1] == '规则 Num: i32 = "num" =>? 动作 | @L "num" @R => 动作'
+
+
+def test_minimal_rule(tmp_path):
+    document = 'S = { "x" };\n'
+    path = _write_doc(tmp_path / "bare.lalrpop", document)
+    assert _lines(path) == ["LALRPOP 文法 bare", '规则 S = "x"']
+    document = 'S: () = { => (), "x" };\n'
+    path = _write_doc(tmp_path / "eps.lalrpop", document)
+    assert _lines(path)[-1] == '规则 S: () = => 动作 | "x"'
+
+
+def test_gbk_lalrpop(tmp_path):
+    document = _DOCUMENT.replace("// 表达式", "// 表达式文法")
+    path = tmp_path / "Expr.lalrpop"
+    path.write_bytes(document.encode("gbk"))
+    lines = _lines(path)
+    assert lines[0] == "LALRPOP 文法 Expr"
+    assert lines[-1] == _EXPECTED[-1]
+
+
+_GOOD = 'S = { "x" };\n'
+
+
+def test_bad_shape_rejected(tmp_path):
+    cases = {
+        "empty.lalrpop": "",
+        "comments-only.lalrpop": "// 只有注释\n",
+        "prose.lalrpop": "这不是 文法\nhello world\n",
+        "no-rule.lalrpop": "grammar;\nuse std::str::FromStr;\n",
+        "trailing.lalrpop": _GOOD + "extra\n",
+        "dup-rule.lalrpop": _GOOD + 'S = { "y" };\n',
+        "dup-grammar.lalrpop": "grammar;\ngrammar;\n" + _GOOD,
+        "dup-match.lalrpop": "match { _ }\nmatch { _ }\n" + _GOOD,
+        "dup-extern.lalrpop": (
+            "extern { type Location = usize; }\nextern { type Error = E; }\n" + _GOOD
+        ),
+        "ref-undefined.lalrpop": "S = { Missing };\n",
+        "macro-undefined.lalrpop": 'S = { Comma<Num> };\nNum = { "n" };\n',
+        "dup-binding.lalrpop": 'S = { <a:"x"> <a:"y"> };\n',
+        "keyword-name.lalrpop": 'match = { "x" };\n',
+        "rule-no-eq.lalrpop": 'S { "x" };\n',
+        "rule-no-semi.lalrpop": 'S = "x"\n',
+        "empty-body.lalrpop": "S = { };\n",
+        "empty-alternative.lalrpop": 'S = { "x", , "y" };\n',
+        "empty-action.lalrpop": 'S = { "x" => };\n',
+        "unclosed-string.lalrpop": 'S = { "x };\n',
+        "unclosed-rawstring.lalrpop": 'S = { r#"x" };\n',
+        "unclosed-comment.lalrpop": "/* 未闭合\n" + _GOOD,
+        "double-postfix.lalrpop": 'S = { "x"?? };\n',
+        "bad-position.lalrpop": 'S = { @M "x" };\n',
+        "use-no-semi.lalrpop": "use std::str::FromStr\n" + _GOOD,
+        "grammar-no-semi.lalrpop": "grammar\n" + _GOOD,
+        "extern-unknown.lalrpop": "extern { fn f(); }\n" + _GOOD,
+        "extern-empty.lalrpop": "extern { }\n" + _GOOD,
+        "match-bad-target.lalrpop": 'match { r"x" => num }\n' + _GOOD,
+        "sablecc-style.lalrpop": "Tokens\n  t = 'x';\nProductions\n  s = t;\n",
+        "jison-style.lalrpop": "%%\ns: A ;\n",
+    }
+    for name, document in cases.items():
+        path = _write_doc(tmp_path / name, document)
+        assert classify_import_urls([path.as_uri()]) == [], name
+
+
+def test_folder_position_bad_skipped_and_dedupe(tmp_path):
+    folder = tmp_path / "data"
+    folder.mkdir()
+    (folder / "1.txt").write_text("第一章", encoding="utf-8")
+    doc_path = _write_doc(folder / "2.lalrpop")
+    (folder / "3.lalrpop").write_text("坏 行\n", encoding="utf-8")
+    groups = classify_import_urls([folder.as_uri()])
+    assert _names(groups) == [("text", ["1.txt", "2.txt"])]
+    groups = classify_import_urls([folder.as_uri(), doc_path.as_uri()])
+    assert _names(groups) == [("text", ["1.txt", "2.txt"])]
+
+
+def test_lalrpop_inside_archive_not_recursive(tmp_path):
+    inner = _write_doc(tmp_path / "Expr.lalrpop")
+    archive = tmp_path / "pack.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.write(inner, "Expr.lalrpop")
+        bundle.writestr("b.txt", "正文")
+    groups = classify_import_urls([archive.as_uri()])
+    assert _names(groups) == [("text", ["b.txt"])]
+
+
+def test_cli_lalrpop_accepted_bad_and_cap(tmp_path):
+    path = _write_doc(tmp_path / "Expr.lalrpop")
+    decision = evaluate_cli_args([str(path)], "0.0.0")
+    assert decision.exit_code is None
+    assert decision.open_files == (str(path),)
+    assert "LALRPOP .lalrpop" in usage_text("0.0.0")
+
+    bad = tmp_path / "bad.lalrpop"
+    bad.write_text("坏 行\n", encoding="utf-8")
+    decision = evaluate_cli_args([str(bad)], "0.0.0")
+    assert decision.exit_code == 2
+    assert "LALRPOP里没有可导入的文本" in decision.stderr
+
+    decision = evaluate_cli_args([str(path)] * 21, "0.0.0")
+    assert decision.exit_code == 2
+    assert "一次至多打开 20 个LALRPOP" in decision.stderr
+
+
+class _FakeFileDialog:
+    exec_value = True
+    files_value: list[str] = []
+    filters: list[str] = []
+
+    class FileMode:
+        ExistingFile = 0
+        ExistingFiles = 1
+
+    def setFileMode(self, mode):
+        pass
+
+    def setNameFilter(self, name_filter):
+        _FakeFileDialog.filters.append(name_filter)
+
+    def setWindowTitle(self, title):
+        pass
+
+    def exec(self):
+        return _FakeFileDialog.exec_value
+
+    def selectedFiles(self):
+        return list(_FakeFileDialog.files_value)
+
+
+@pytest.fixture(autouse=True)
+def _fake_dialog(monkeypatch):
+    _FakeFileDialog.exec_value = True
+    _FakeFileDialog.files_value = []
+    _FakeFileDialog.filters = []
+    monkeypatch.setattr("PySide6.QtWidgets.QFileDialog", _FakeFileDialog)
+    yield
+
+
+def _build_bridge():
+    bridge = Bridge.__new__(Bridge)
+    QObject.__init__(bridge)
+    bridge._char_stats_adapter = MagicMock()
+    bridge._font_adapter = MagicMock()
+    return bridge
+
+
+def test_text_dialog_lalrpop_expands_and_filter_lists_it(tmp_path):
+    path = _write_doc(tmp_path / "Expr.lalrpop")
+    _FakeFileDialog.files_value = [str(path)]
+    bridge = _build_bridge()
+    previews = []
+    bridge.textFilePathLoaded.connect(previews.append)
+
+    bridge.openTextFileDialog()
+
+    assert (
+        "*.lean *.v *.thy *.agda *.idr *.dfy *.fst *.dats *.pvs *.bpl *.vpr "
+        "*.mlw *.maude *.k *.mch *.vdmsl *.lus *.xta *.pnml *.bum *.buc "
+        "*.spthy *.pv *.ec *.spdl *.hlpsl *.vp *.anb *.cv *.p *.dve *.ttcn3 "
+        "*.strl *.sdl *.msc *.vdmpp *.lotos *.cafe *.casl *.rsl *.aadl "
+        "*.sysml *.g4 *.abnf *.ebnf *.bnf *.peg *.lark *.pest *.ne "
+        "*.pegjs *.peggy *.ohm *.langium *.xtext *.tx *.jj *.cup *.flex "
+        "*.jflex *.y *.ypp *.l *.lex *.re *.rl *.rh *.gperf *.mly *.mll "
+        "*.jison *.atg *.sablecc *.lalrpop *.txt.gz" in (_FakeFileDialog.filters[0])
+    )
+    assert [Path(file_url_to_path(u) or u).name for u in previews] == ["Expr.txt"]
+    assert Bridge._dialog_import_paths([str(path)], "font") == []
+
+
+def test_bridge_open_import_url_and_uppercase(tmp_path):
+    path = _write_doc(tmp_path / "Expr.LALRPOP")
+    bridge = _build_bridge()
+    assert bridge._open_import_url(str(path)) == path.resolve().as_uri()
+    assert _lines(path) == _EXPECTED
