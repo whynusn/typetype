@@ -253,6 +253,7 @@ from .import_expand import (
     LANGIUM_SUFFIXES,
     XTEXT_SUFFIXES,
     TEXTX_SUFFIXES,
+    JAVACC_SUFFIXES,
     PEST_SUFFIXES,
     MCRL2_SUFFIXES,
     PRISM_SUFFIXES,
@@ -617,7 +618,8 @@ def usage_text(version: str) -> str:
         "  Ohm .ohm 抽文法规则为文本（至多 20 个）、\n"
         "  Langium .langium 抽文法规则为文本（至多 20 个）、\n"
         "  Xtext .xtext 抽文法规则为文本（至多 20 个）、\n"
-        "  textX .tx 抽文法规则为文本（至多 20 个）\n"
+        "  textX .tx 抽文法规则为文本（至多 20 个）、\n"
+        "  JavaCC .jj 抽文法规则为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -3505,6 +3507,20 @@ def _open_arg_kind(
                 "规则的文件读不出文字）"
             )
         return "textx", None
+    if lowered.endswith(JAVACC_SUFFIXES):
+        # ADR-1093：JavaCC 与 textX
+        # 同口径预扫分类单点，无可抽
+        # 文字/坏文件明说退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"JavaCC里没有可导入的文本: {_echo(arg)}"
+                "（抽文法规则，损坏或没有"
+                "规则的文件读不出文字）"
+            )
+        return "javacc", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -3864,6 +3880,7 @@ def evaluate_cli_args(
                 "langium",
                 "xtext",
                 "textx",
+                "javacc",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -4283,6 +4300,8 @@ def evaluate_cli_args(
                 if kind == "xtext"
                 else "textX"
                 if kind == "textx"
+                else "JavaCC"
+                if kind == "javacc"
                 else _KIND_LABELS[kind]
             )
             return _error(

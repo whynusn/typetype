@@ -2510,6 +2510,11 @@ XTEXT_SUFFIXES = (".xtext",)
 # name.lower().endswith；形不符
 # 整份拒绝，不调外部工具。
 TEXTX_SUFFIXES = (".tx",)
+# JavaCC 后缀（ADR-1093）：
+# .jj 是 JavaCC 解析器文法。
+# 判定一律 name.lower().endswith；
+# 形不符整份拒绝，不调外部工具。
+JAVACC_SUFFIXES = (".jj",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4024,6 +4029,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1092：夹内 textX
                 # 同顶层口径展开，正文占原位置。
                 for member_kind, member_url in _expand_textx(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(JAVACC_SUFFIXES):
+                # ADR-1093：夹内 JavaCC
+                # 同顶层口径展开，正文占原位置。
+                for member_kind, member_url in _expand_javacc(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -81911,6 +81922,843 @@ def _expand_textx(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "textX", _textx_lines(document))
 
 
+# ---- JavaCC 展开（ADR-1093） ----
+_MAX_JAVACC_LINES = 100_000
+_MAX_JAVACC_TEXT_CHARS = 16_000_000
+_JAVACC_RESERVED = frozenset(
+    {
+        "EOF",
+        "IGNORE_CASE",
+        "JAVACODE",
+        "LOOKAHEAD",
+        "MORE",
+        "PARSER_BEGIN",
+        "PARSER_END",
+        "SKIP",
+        "SPECIAL_TOKEN",
+        "TOKEN",
+        "TOKEN_MGR_DECLS",
+        "options",
+    }
+)
+_JAVA_KEYWORDS = frozenset(
+    {
+        "abstract",
+        "assert",
+        "boolean",
+        "break",
+        "byte",
+        "case",
+        "catch",
+        "char",
+        "class",
+        "const",
+        "continue",
+        "default",
+        "do",
+        "double",
+        "else",
+        "enum",
+        "extends",
+        "final",
+        "finally",
+        "float",
+        "for",
+        "goto",
+        "if",
+        "implements",
+        "import",
+        "instanceof",
+        "int",
+        "interface",
+        "long",
+        "native",
+        "new",
+        "package",
+        "private",
+        "protected",
+        "public",
+        "return",
+        "short",
+        "static",
+        "strictfp",
+        "super",
+        "switch",
+        "synchronized",
+        "this",
+        "throw",
+        "throws",
+        "transient",
+        "try",
+        "void",
+        "volatile",
+        "while",
+        "true",
+        "false",
+        "null",
+        "var",
+        "yield",
+        "record",
+        "sealed",
+        "permits",
+    }
+)
+_JAVACC_OPTIONS = {
+    "BUILD_PARSER": "bool",
+    "BUILD_TOKEN_MANAGER": "bool",
+    "CACHE_TOKENS": "bool",
+    "CHOICE_AMBIGUITY_CHECK": "int",
+    "COMMON_TOKEN_ACTION": "bool",
+    "DEBUG_LOOKAHEAD": "bool",
+    "DEBUG_PARSER": "bool",
+    "DEBUG_TOKEN_MANAGER": "bool",
+    "ERROR_REPORTING": "bool",
+    "FORCE_LA_CHECK": "bool",
+    "GENERATE_ANNOTATIONS": "bool",
+    "GENERATE_BOILERPLATE": "bool",
+    "GENERATE_CHAINED_EXCEPTION": "bool",
+    "GENERATE_GENERICS": "bool",
+    "GENERATE_STRING_BUILDER": "bool",
+    "GRAMMAR_ENCODING": "string",
+    "IGNORE_CASE": "bool",
+    "JAVA_TEMPLATE_TYPE": "string",
+    "JAVA_UNICODE_ESCAPE": "bool",
+    "JDK_VERSION": "string",
+    "KEEP_LINE_COLUMN": "bool",
+    "LOOKAHEAD": "int",
+    "NO_DFA": "bool",
+    "OTHER_AMBIGUITY_CHECK": "int",
+    "OUTPUT_DIRECTORY": "string",
+    "PARSER_SUPER_CLASS": "string",
+    "SANITY_CHECK": "bool",
+    "STATIC": "bool",
+    "SUPPORT_CLASS_VISIBILITY_PUBLIC": "bool",
+    "TOKEN_EXTENDS": "string",
+    "TOKEN_FACTORY": "string",
+    "TOKEN_MANAGER_USES_PARSER": "bool",
+    "UNICODE_INPUT": "bool",
+    "USER_CHAR_STREAM": "bool",
+    "USER_TOKEN_MANAGER": "bool",
+}
+
+
+def _javacc_lines(document: Path) -> list[str]:
+    """一份 JavaCC 文法 → 单元行（坏回空）。
+
+    .jj 是 JavaCC 解析器文法文件：
+    可选 options { 名 = 值; } 开头
+    （选项名不分大小写、不可重
+    复，值按选项分 bool/int/字符
+    串），随后 PARSER_BEGIN(名) 与
+    PARSER_END(名) 之间是 Java 编
+    译单元（须含同名 class，只扫
+    描不执行），其后至少一条
+    production：词法产生式（可选
+    <状态列表|*> + TOKEN/
+    SPECIAL_TOKEN/SKIP/MORE +
+    可选 [IGNORE_CASE] : { 规格
+    (| 规格)* }，规格为正则表达
+    式 + 可选 Java 动作块 + 可选
+    : 状态转移）、BNF 产生式
+    （[访问修饰] 返回类型 名(参数)
+    [throws …] : Java 块 { 展开选
+    择 }）、JAVACODE 产生式与至多
+    一份 TOKEN_MGR_DECLS。展开单
+    元含 LOOKAHEAD、Java 动作块、
+    分组后缀 +/*/?、[...] 可选组、
+    [赋值 =] 正则/非终结调用；正
+    则含字符串、<EOF>、<标签> 引
+    用、<[#]标签: 复杂正则>、字
+    符列表 ~[...] 与分组。// 与
+    /* */ 注释。逐声明带中文类别
+    标签渲染、备选逐行，Java 代
+    码块只标存在不渲染正文、不执
+    行，只渲染不验证引用目标存
+    在。编码走 decode_local_text
+    单点；文件封顶 64MiB，行/字
+    数封顶同 textX。选项/非终结/
+    词法标签不许重复，名称不许用
+    JavaCC 保留字或 Java 关键字，
+    空字符串、坏转义、字符范围倒
+    置、未闭合整份拒绝；不调外部
+    工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_JAVACC_LINES:
+        return []
+    if len(text) > _MAX_JAVACC_TEXT_CHARS:
+        return []
+    size = len(text)
+    cursor = [0]
+    labels: set[str] = set()
+
+    def fail() -> None:
+        raise ValueError("javacc")
+
+    def skip_space() -> None:
+        while cursor[0] < size:
+            char = text[cursor[0]]
+            if char in " \t\r\n\v\f\ufeff":
+                cursor[0] += 1
+            elif text.startswith("//", cursor[0]):
+                end = text.find("\n", cursor[0])
+                cursor[0] = size if end < 0 else end
+            elif text.startswith("/*", cursor[0]):
+                end = text.find("*/", cursor[0] + 2)
+                if end < 0:
+                    fail()
+                cursor[0] = end + 2
+            else:
+                return
+
+    def peek() -> str:
+        skip_space()
+        return text[cursor[0]] if cursor[0] < size else ""
+
+    def parse_id() -> str:
+        skip_space()
+        start = cursor[0]
+        if start >= size or not (text[start] in "_$" or text[start].isalpha()):
+            fail()
+        cursor[0] += 1
+        while cursor[0] < size and (
+            text[cursor[0]] in "_$" or text[cursor[0]].isalnum()
+        ):
+            cursor[0] += 1
+        return text[start : cursor[0]]
+
+    def try_id() -> str:
+        skip_space()
+        start = cursor[0]
+        if start >= size or not (text[start] in "_$" or text[start].isalpha()):
+            return ""
+        return parse_id()
+
+    def check_name(name: str) -> str:
+        if name in _JAVACC_RESERVED or name in _JAVA_KEYWORDS:
+            fail()
+        return name
+
+    def expect(char: str) -> None:
+        if peek() != char:
+            fail()
+        cursor[0] += 1
+
+    def decode_escape() -> str:
+        # cursor 在反斜杠处；返回解码后单字。
+        rest = text[cursor[0] + 1 : cursor[0] + 2]
+        simple = {
+            "b": "\b",
+            "t": "\t",
+            "n": "\n",
+            "f": "\f",
+            "r": "\r",
+            '"': '"',
+            "'": "'",
+            "\\": "\\",
+        }
+        if rest in simple:
+            cursor[0] += 2
+            return simple[rest]
+        if rest == "u":
+            end = cursor[0] + 1
+            while end < size and text[end] == "u":
+                end += 1
+            digits = text[end : end + 4]
+            if len(digits) != 4 or any(
+                c not in "0123456789abcdefABCDEF" for c in digits
+            ):
+                fail()
+            cursor[0] = end + 4
+            return chr(int(digits, 16))
+        if rest and rest in "01234567":
+            step = 1
+            limit = 3 if rest in "0123" else 2
+            while (
+                step < limit
+                and cursor[0] + 1 + step < size
+                and text[cursor[0] + 1 + step] in "01234567"
+            ):
+                step += 1
+            value = int(text[cursor[0] + 1 : cursor[0] + 1 + step], 8)
+            cursor[0] += 1 + step
+            return chr(value)
+        fail()
+        return ""
+
+    def parse_string(allow_empty: bool = False) -> tuple[str, str]:
+        skip_space()
+        if cursor[0] >= size or text[cursor[0]] != '"':
+            fail()
+        if text.startswith('"""', cursor[0]):
+            fail()
+        start = cursor[0]
+        cursor[0] += 1
+        decoded: list[str] = []
+        while cursor[0] < size:
+            char = text[cursor[0]]
+            if char == '"':
+                cursor[0] += 1
+                if not decoded and not allow_empty:
+                    fail()
+                return text[start : cursor[0]], "".join(decoded)
+            if char == "\n":
+                fail()
+            if char == "\\":
+                decoded.append(decode_escape())
+                continue
+            decoded.append(char)
+            cursor[0] += 1
+        fail()
+        return "", ""
+
+    def skip_quoted() -> None:
+        # 跳过 Java 字符串/字符/文本块（cursor 在引号处）。
+        if text.startswith('"""', cursor[0]):
+            end = text.find('"""', cursor[0] + 3)
+            if end < 0:
+                fail()
+            cursor[0] = end + 3
+            return
+        quote = text[cursor[0]]
+        cursor[0] += 1
+        while cursor[0] < size:
+            char = text[cursor[0]]
+            if char == quote:
+                cursor[0] += 1
+                return
+            if char == "\n":
+                fail()
+            if char == "\\":
+                cursor[0] += 2
+                continue
+            cursor[0] += 1
+        fail()
+
+    def capture_balanced(open_char: str, close_char: str) -> str:
+        # cursor 在 open_char 前；返回内部归一化文本。
+        expect(open_char)
+        start = cursor[0]
+        depth = 1
+        while cursor[0] < size:
+            if text.startswith("//", cursor[0]):
+                end = text.find("\n", cursor[0])
+                cursor[0] = size if end < 0 else end
+                continue
+            if text.startswith("/*", cursor[0]):
+                end = text.find("*/", cursor[0] + 2)
+                if end < 0:
+                    fail()
+                cursor[0] = end + 2
+                continue
+            char = text[cursor[0]]
+            if char in "\"'":
+                skip_quoted()
+                continue
+            if char == open_char:
+                depth += 1
+            elif char == close_char:
+                depth -= 1
+                if depth == 0:
+                    inner = text[start : cursor[0]]
+                    cursor[0] += 1
+                    return " ".join(inner.split())
+            cursor[0] += 1
+        fail()
+        return ""
+
+    def parse_java_block() -> str:
+        capture_balanced("{", "}")
+        return "{ Java 代码 }"
+
+    def parse_char_list() -> str:
+        rendered = ""
+        if peek() == "~":
+            cursor[0] += 1
+            rendered = "~"
+        expect("[")
+        items: list[str] = []
+        if peek() != "]":
+            while True:
+                raw, decoded = parse_string()
+                if len(decoded) != 1:
+                    fail()
+                item = raw
+                if peek() == "-":
+                    cursor[0] += 1
+                    raw_end, decoded_end = parse_string()
+                    if len(decoded_end) != 1 or decoded > decoded_end:
+                        fail()
+                    item += "-" + raw_end
+                items.append(item)
+                if peek() == ",":
+                    cursor[0] += 1
+                    continue
+                break
+        expect("]")
+        return rendered + "[" + ", ".join(items) + "]"
+
+    def parse_complex_unit() -> str:
+        char = peek()
+        if char == '"':
+            return parse_string()[0]
+        if char == "<":
+            cursor[0] += 1
+            name = check_name(parse_id())
+            expect(">")
+            return f"<{name}>"
+        if char in "~[":
+            return parse_char_list()
+        if char == "(":
+            cursor[0] += 1
+            alternatives = parse_complex_choices(")")
+            expect(")")
+            rendered = "( " + " | ".join(alternatives) + " )"
+            if peek() in "+*?":
+                rendered += text[cursor[0]]
+                cursor[0] += 1
+            return rendered
+        fail()
+        return ""
+
+    def parse_complex(stop: str = ">") -> str:
+        items: list[str] = []
+        while peek() not in "|" + stop:
+            if not peek():
+                fail()
+            items.append(parse_complex_unit())
+        if not items:
+            fail()
+        return " ".join(items)
+
+    def parse_complex_choices(stop: str = ">") -> list[str]:
+        alternatives = [parse_complex(stop)]
+        while peek() == "|":
+            cursor[0] += 1
+            alternatives.append(parse_complex(stop))
+        return alternatives
+
+    def parse_regular_expression() -> str:
+        char = peek()
+        if char == '"':
+            return parse_string()[0]
+        if char != "<":
+            fail()
+        cursor[0] += 1
+        if peek() == "#":
+            cursor[0] += 1
+            label = check_name(parse_id())
+            expect(":")
+            if label in labels:
+                fail()
+            labels.add(label)
+            alternatives = parse_complex_choices()
+            expect(">")
+            return f"<#{label}: " + " | ".join(alternatives) + ">"
+        save = cursor[0]
+        word = try_id()
+        if word == "EOF":
+            expect(">")
+            return "<EOF>"
+        if word:
+            following = peek()
+            if following == ">":
+                cursor[0] += 1
+                return f"<{check_name(word)}>"
+            if following == ":":
+                cursor[0] += 1
+                label = check_name(word)
+                if label in labels:
+                    fail()
+                labels.add(label)
+                alternatives = parse_complex_choices()
+                expect(">")
+                return f"<{label}: " + " | ".join(alternatives) + ">"
+            fail()
+        cursor[0] = save
+        alternatives = parse_complex_choices()
+        expect(">")
+        return "<" + " | ".join(alternatives) + ">"
+
+    def parse_lookahead() -> str:
+        # LOOKAHEAD 已消费。
+        expect("(")
+        parts: list[str] = []
+        if peek().isdigit():
+            skip_space()
+            start = cursor[0]
+            while cursor[0] < size and text[cursor[0]].isdigit():
+                cursor[0] += 1
+            parts.append(text[start : cursor[0]])
+            if peek() == ",":
+                cursor[0] += 1
+        if peek() == "{":
+            inner = capture_balanced("{", "}")
+            if not inner:
+                fail()
+            parts.append("{ " + inner + " }")
+        elif peek() != ")":
+            alternatives = parse_expansion_choices(",)")
+            parts.append(" | ".join(alternatives))
+            if peek() == ",":
+                cursor[0] += 1
+                if peek() != "{":
+                    fail()
+                inner = capture_balanced("{", "}")
+                if not inner:
+                    fail()
+                parts.append("{ " + inner + " }")
+        if not parts:
+            fail()
+        expect(")")
+        return "LOOKAHEAD(" + ", ".join(parts) + ")"
+
+    def try_assignment() -> str:
+        save = cursor[0]
+        try:
+            lhs = check_name(parse_id())
+            while True:
+                char = peek()
+                if char == ".":
+                    cursor[0] += 1
+                    lhs += "." + check_name(parse_id())
+                elif char == "[":
+                    lhs += "[" + capture_balanced("[", "]") + "]"
+                else:
+                    break
+            if peek() != "=" or text.startswith("==", cursor[0]):
+                cursor[0] = save
+                return ""
+            cursor[0] += 1
+            return lhs + " = "
+        except ValueError:
+            cursor[0] = save
+            return ""
+
+    def parse_expansion_unit() -> str:
+        char = peek()
+        if char == "{":
+            return parse_java_block()
+        if char == "(":
+            cursor[0] += 1
+            alternatives = parse_expansion_choices(")")
+            expect(")")
+            rendered = "( " + " | ".join(alternatives) + " )"
+            if peek() in "+*?":
+                rendered += text[cursor[0]]
+                cursor[0] += 1
+            return rendered
+        if char == "[":
+            cursor[0] += 1
+            alternatives = parse_expansion_choices("]")
+            expect("]")
+            return "[ " + " | ".join(alternatives) + " ]"
+        if char in '"<':
+            return parse_regular_expression()
+        save = cursor[0]
+        word = try_id()
+        if word == "LOOKAHEAD":
+            return parse_lookahead()
+        cursor[0] = save
+        prefix = try_assignment()
+        char = peek()
+        if char in '"<':
+            return prefix + parse_regular_expression()
+        name = check_name(parse_id())
+        if peek() != "(":
+            fail()
+        args = capture_balanced("(", ")")
+        return f"{prefix}{name}({args})"
+
+    def parse_expansion_choices(stop: str) -> list[str]:
+        alternatives: list[str] = []
+        while True:
+            items: list[str] = []
+            while True:
+                char = peek()
+                if not char or char == "|" or char in stop:
+                    break
+                items.append(parse_expansion_unit())
+            alternatives.append(" ".join(items) if items else "（空）")
+            if peek() == "|":
+                cursor[0] += 1
+                continue
+            return alternatives
+
+    def parse_type() -> str:
+        rendered = parse_id()
+        if rendered in _JAVACC_RESERVED:
+            fail()
+        while peek() == ".":
+            cursor[0] += 1
+            rendered += "." + parse_id()
+        if peek() == "<":
+            depth = 0
+            start = cursor[0]
+            while cursor[0] < size:
+                char = text[cursor[0]]
+                if char == "<":
+                    depth += 1
+                elif char == ">":
+                    depth -= 1
+                    if depth == 0:
+                        cursor[0] += 1
+                        break
+                elif char in ";{}()":
+                    fail()
+                cursor[0] += 1
+            else:
+                fail()
+            rendered += " ".join(text[start : cursor[0]].split())
+        while peek() == "[":
+            cursor[0] += 1
+            expect("]")
+            rendered += "[]"
+        return rendered
+
+    def parse_method_head() -> tuple[str, str]:
+        modifiers: list[str] = []
+        while True:
+            save = cursor[0]
+            word = try_id()
+            if word in ("public", "private", "protected", "final"):
+                if word in modifiers:
+                    fail()
+                modifiers.append(word)
+                continue
+            cursor[0] = save
+            break
+        return_type = parse_type()
+        name = check_name(parse_id())
+        params = capture_balanced("(", ")")
+        if any(c in params for c in ";{}"):
+            fail()
+        head = " ".join([*modifiers, return_type, f"{name}({params})"])
+        save = cursor[0]
+        if try_id() == "throws":
+            thrown = [parse_type()]
+            while peek() == ",":
+                cursor[0] += 1
+                thrown.append(parse_type())
+            head += " throws " + ", ".join(thrown)
+        else:
+            cursor[0] = save
+        return head, name
+
+    try:
+        units: list[str] = []
+        save = cursor[0]
+        if try_id() == "options":
+            expect("{")
+            seen_options: set[str] = set()
+            while peek() != "}":
+                if not peek():
+                    fail()
+                name = parse_id()
+                key = name.upper()
+                if key not in _JAVACC_OPTIONS or key in seen_options:
+                    fail()
+                seen_options.add(key)
+                expect("=")
+                kind = _JAVACC_OPTIONS[key]
+                if kind == "bool":
+                    value = parse_id()
+                    if value not in ("true", "false"):
+                        fail()
+                elif kind == "int":
+                    skip_space()
+                    start = cursor[0]
+                    while cursor[0] < size and text[cursor[0]].isdigit():
+                        cursor[0] += 1
+                    if start == cursor[0]:
+                        fail()
+                    value = text[start : cursor[0]]
+                else:
+                    value = parse_string(allow_empty=True)[0]
+                expect(";")
+                units.append(f"选项 {key}={value}")
+            if not seen_options:
+                fail()
+            expect("}")
+        else:
+            cursor[0] = save
+        if parse_id() != "PARSER_BEGIN":
+            fail()
+        expect("(")
+        parser_name = check_name(parse_id())
+        expect(")")
+        # 扫描 Java 编译单元至 PARSER_END(同名)，须含同名 class。
+        saw_class = False
+        depth = 0
+        while True:
+            skip_space()
+            if cursor[0] >= size:
+                fail()
+            char = text[cursor[0]]
+            if char in "\"'":
+                skip_quoted()
+                continue
+            if char == "{":
+                depth += 1
+                cursor[0] += 1
+                continue
+            if char == "}":
+                depth -= 1
+                if depth < 0:
+                    fail()
+                cursor[0] += 1
+                continue
+            word = try_id()
+            if word == "PARSER_END":
+                if depth != 0:
+                    fail()
+                expect("(")
+                if parse_id() != parser_name:
+                    fail()
+                expect(")")
+                break
+            if word == "class":
+                if try_id() == parser_name:
+                    saw_class = True
+                continue
+            if not word:
+                cursor[0] += 1
+        if not saw_class:
+            fail()
+        units.append(f"解析器 {parser_name}")
+        nonterminals: set[str] = set()
+        saw_token_mgr = False
+        productions = 0
+        while peek():
+            productions += 1
+            char = peek()
+            save = cursor[0]
+            word = try_id()
+            if word == "TOKEN_MGR_DECLS":
+                if saw_token_mgr:
+                    fail()
+                saw_token_mgr = True
+                expect(":")
+                parse_java_block()
+                units.append("词法管理器声明:")
+                units.append("结束")
+                continue
+            if word == "JAVACODE":
+                head, name = parse_method_head()
+                if name in nonterminals:
+                    fail()
+                nonterminals.add(name)
+                parse_java_block()
+                units.append(f"Java 代码规则 {head}:")
+                units.append("结束")
+                continue
+            if word in ("TOKEN", "SPECIAL_TOKEN", "SKIP", "MORE") or char == "<":
+                states: list[str] = []
+                if char == "<":
+                    cursor[0] = save
+                    skip_space()
+                    cursor[0] += 1
+                    if peek() == "*":
+                        cursor[0] += 1
+                        states = ["*"]
+                    else:
+                        while True:
+                            state = check_name(parse_id())
+                            if state in states:
+                                fail()
+                            states.append(state)
+                            if peek() == ",":
+                                cursor[0] += 1
+                                continue
+                            break
+                    expect(">")
+                    word = parse_id()
+                    if word not in ("TOKEN", "SPECIAL_TOKEN", "SKIP", "MORE"):
+                        fail()
+                ignore_case = False
+                if peek() == "[":
+                    cursor[0] += 1
+                    if parse_id() != "IGNORE_CASE":
+                        fail()
+                    expect("]")
+                    ignore_case = True
+                expect(":")
+                expect("{")
+                specs: list[str] = []
+                while True:
+                    spec = parse_regular_expression()
+                    if peek() == "{":
+                        spec += " " + parse_java_block()
+                    if peek() == ":":
+                        cursor[0] += 1
+                        spec += " : " + check_name(parse_id())
+                    specs.append(spec)
+                    if peek() == "|":
+                        cursor[0] += 1
+                        continue
+                    break
+                expect("}")
+                header = f"词法 {word}"
+                if states:
+                    header += " [状态 " + ", ".join(states) + "]"
+                if ignore_case:
+                    header += " [忽略大小写]"
+                units.append(header + ":")
+                units.extend(f"  规格 {spec}" for spec in specs)
+                units.append("结束")
+                continue
+            cursor[0] = save
+            head, name = parse_method_head()
+            if name in nonterminals:
+                fail()
+            nonterminals.add(name)
+            expect(":")
+            parse_java_block()
+            expect("{")
+            alternatives = parse_expansion_choices("}")
+            expect("}")
+            units.append(f"规则 {head}:")
+            units.extend(f"  备选 {alt}" for alt in alternatives)
+            units.append("结束")
+        if not productions:
+            fail()
+    except (ValueError, IndexError, RecursionError):
+        return []
+    rendered = [f"JavaCC 文法 {document.stem}", *units]
+    if len(rendered) > _MAX_JAVACC_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_JAVACC_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_javacc(document: Path) -> list[tuple[str, str]]:
+    """展开 JavaCC 文法 → [(text, URL)]。
+
+    与 textX 同缓存口径
+    （ADR-1093）：文法抽成单个纯
+    文本 .txt 进
+    typetype-import-javacc 缓
+    存；坏文件/无单元回 []，调用
+    方按空包承接。只读本地文件，
+    不调外部工具。行/字数封顶同
+    textX。
+    """
+    if not document.name.lower().endswith(JAVACC_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-javacc")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "JavaCC", _javacc_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -84147,6 +84995,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_textx(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(JAVACC_SUFFIXES):
+            # ADR-1093：JavaCC 抽成单
+            # 个文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_javacc(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
