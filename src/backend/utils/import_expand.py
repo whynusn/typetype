@@ -2515,6 +2515,11 @@ TEXTX_SUFFIXES = (".tx",)
 # 判定一律 name.lower().endswith；
 # 形不符整份拒绝，不调外部工具。
 JAVACC_SUFFIXES = (".jj",)
+# CUP 后缀（ADR-1094）：
+# .cup 是 Java CUP 解析器文法。
+# 判定一律 name.lower().endswith；
+# 形不符整份拒绝，不调外部工具。
+CUP_SUFFIXES = (".cup",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4035,6 +4040,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1093：夹内 JavaCC
                 # 同顶层口径展开，正文占原位置。
                 for member_kind, member_url in _expand_javacc(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(CUP_SUFFIXES):
+                # ADR-1094：夹内 CUP
+                # 同顶层口径展开，正文占原位置。
+                for member_kind, member_url in _expand_cup(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -82759,6 +82770,398 @@ def _expand_javacc(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "JavaCC", _javacc_lines(document))
 
 
+# ---- CUP 展开（ADR-1094） ----
+_MAX_CUP_LINES = 100_000
+_MAX_CUP_TEXT_CHARS = 16_000_000
+_CUP_RESERVED = frozenset(
+    {
+        "action",
+        "code",
+        "error",
+        "import",
+        "init",
+        "left",
+        "non",
+        "nonassoc",
+        "nonterminal",
+        "package",
+        "parser",
+        "precedence",
+        "right",
+        "scan",
+        "start",
+        "terminal",
+        "with",
+    }
+)
+_CUP_PRIMITIVES = frozenset(
+    {
+        "boolean",
+        "byte",
+        "char",
+        "double",
+        "float",
+        "int",
+        "long",
+        "short",
+        "void",
+    }
+)
+
+
+def _cup_lines(document: Path) -> list[str]:
+    """一份 CUP 文法 → 单元行（坏回空）。
+
+    .cup 是 Java CUP（LALR 解析
+    器生成器）文法文件，各部分按
+    手册顺序出现：可选 package 包
+    名; 与 import 导入（可带
+    static、尾 .*）；至多各一份的
+    用户代码段（action code /
+    parser code / init with /
+    scan with，代码串 {: ... :}
+    以分号收尾，只标存在不渲染正
+    文、不执行）；符号声明
+    terminal / non terminal（或
+    nonterminal）[类型] 名, ...;
+    （类型为点分类名，可带泛型实
+    参与数组后缀）；可选优先级
+    precedence left/right/
+    nonassoc 终结符, ...;（后声明
+    者优先级更高）；可选 start
+    with 非终结符;；至少一条产生
+    式 左部 ::= 备选 (| 备选)* ;
+    （备选为符号[:标签] 与代码串
+    的序列，可空，尾可带 %prec
+    终结符）。// 与 /* */ 注释。
+    逐声明带中文类别标签渲染、备
+    选逐行；符号不许重复声明，优
+    先级/起始/产生式引用的符号须
+    已声明且类别相符（error 为预
+    定义终结符，只许出现在右部），
+    标签在备选内不许重复、不许用
+    RESULT，名称不许用 CUP 保留
+    字或 Java 关键字，未闭合整份
+    拒绝。编码走 decode_local_text
+    单点；文件封顶 64MiB，行/字
+    数封顶同 JavaCC。不调外部工
+    具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_CUP_LINES:
+        return []
+    if len(text) > _MAX_CUP_TEXT_CHARS:
+        return []
+    size = len(text)
+    cursor = [0]
+    terminals: set[str] = set()
+    nonterminals: set[str] = set()
+    units: list[str] = []
+
+    def fail() -> None:
+        raise ValueError("cup")
+
+    def skip_space() -> None:
+        while cursor[0] < size:
+            char = text[cursor[0]]
+            if char in " \t\r\n\v\f\ufeff":
+                cursor[0] += 1
+            elif text.startswith("//", cursor[0]):
+                end = text.find("\n", cursor[0])
+                cursor[0] = size if end < 0 else end
+            elif text.startswith("/*", cursor[0]):
+                end = text.find("*/", cursor[0] + 2)
+                if end < 0:
+                    fail()
+                cursor[0] = end + 2
+            else:
+                return
+
+    def peek() -> str:
+        skip_space()
+        return text[cursor[0]] if cursor[0] < size else ""
+
+    def starts(token: str) -> bool:
+        skip_space()
+        return text.startswith(token, cursor[0])
+
+    def expect(token: str) -> None:
+        if not starts(token):
+            fail()
+        cursor[0] += len(token)
+
+    def parse_id() -> str:
+        skip_space()
+        if cursor[0] >= size:
+            fail()
+        first = text[cursor[0]]
+        if not (first.isalpha() or first in "_$"):
+            fail()
+        start = cursor[0]
+        cursor[0] += 1
+        while cursor[0] < size:
+            char = text[cursor[0]]
+            if char.isalnum() or char in "_$":
+                cursor[0] += 1
+            else:
+                break
+        return text[start : cursor[0]]
+
+    def check_name(name: str) -> str:
+        if name in _CUP_RESERVED or name in _JAVA_KEYWORDS:
+            fail()
+        return name
+
+    def peek_word() -> str:
+        save = cursor[0]
+        try:
+            word = parse_id()
+        except ValueError:
+            cursor[0] = save
+            return ""
+        cursor[0] = save
+        return word
+
+    def parse_qualified(allow_star: bool = False) -> str:
+        parts = [check_name(parse_id())]
+        while peek() == ".":
+            cursor[0] += 1
+            if allow_star and peek() == "*":
+                cursor[0] += 1
+                parts.append("*")
+                break
+            parts.append(check_name(parse_id()))
+        return ".".join(parts)
+
+    def parse_type() -> str:
+        word = peek_word()
+        if word in _CUP_PRIMITIVES:
+            parse_id()
+            rendered = word
+        else:
+            rendered = parse_qualified()
+        if peek() == "<":
+            cursor[0] += 1
+            args = []
+            while True:
+                if peek() == "?":
+                    cursor[0] += 1
+                    arg = "?"
+                    bound = peek_word()
+                    if bound in ("extends", "super"):
+                        parse_id()
+                        arg += f" {bound} " + parse_type()
+                    args.append(arg)
+                else:
+                    args.append(parse_type())
+                if peek() == ",":
+                    cursor[0] += 1
+                    continue
+                break
+            expect(">")
+            rendered += "<" + ", ".join(args) + ">"
+        while peek() == "[":
+            cursor[0] += 1
+            expect("]")
+            rendered += "[]"
+        return rendered
+
+    def parse_code_string() -> str:
+        expect("{:")
+        end = text.find(":}", cursor[0])
+        if end < 0:
+            fail()
+        cursor[0] = end + 2
+        return "{ Java 代码 }"
+
+    def parse_name_list() -> list[str]:
+        names = [check_name(parse_id())]
+        while peek() == ",":
+            cursor[0] += 1
+            names.append(check_name(parse_id()))
+        expect(";")
+        return names
+
+    try:
+        # 包与导入
+        if peek_word() == "package":
+            parse_id()
+            units.append(f"包名 {parse_qualified()}")
+            expect(";")
+        while peek_word() == "import":
+            parse_id()
+            static = ""
+            if peek_word() == "static":
+                parse_id()
+                static = "static "
+            units.append(f"导入 {static}{parse_qualified(allow_star=True)}")
+            expect(";")
+        # 用户代码段（顺序固定、各至多一份）
+        for words, label in (
+            (("action", "code"), "动作代码"),
+            (("parser", "code"), "解析器代码"),
+            (("init", "with"), "初始化代码"),
+            (("scan", "with"), "扫描代码"),
+        ):
+            if peek_word() != words[0]:
+                continue
+            parse_id()
+            if parse_id() != words[1]:
+                fail()
+            units.append(f"{label} {parse_code_string()}")
+            expect(";")
+        # 符号声明
+        while True:
+            word = peek_word()
+            if word == "terminal":
+                parse_id()
+                kind, pool = "终结符", terminals
+            elif word == "non":
+                parse_id()
+                if parse_id() != "terminal":
+                    fail()
+                kind, pool = "非终结符", nonterminals
+            elif word == "nonterminal":
+                parse_id()
+                kind, pool = "非终结符", nonterminals
+            else:
+                break
+            save = cursor[0]
+            first_type = parse_type()
+            if peek() in (",", ";"):
+                if (
+                    "." in first_type
+                    or "<" in first_type
+                    or "[" in first_type
+                    or first_type in _CUP_PRIMITIVES
+                ):
+                    fail()
+                cursor[0] = save
+                names = parse_name_list()
+                type_name = ""
+            else:
+                type_name = first_type
+                names = parse_name_list()
+            for name in names:
+                if name in terminals or name in nonterminals:
+                    fail()
+                pool.add(name)
+            header = kind + (f"（{type_name}）" if type_name else "")
+            units.append(f"{header}: " + ", ".join(names))
+        if not terminals or not nonterminals:
+            fail()
+        # 优先级
+        precedence_seen: set[str] = set()
+        while peek_word() == "precedence":
+            parse_id()
+            assoc = parse_id()
+            labels = {"left": "左结合", "right": "右结合", "nonassoc": "无结合"}
+            if assoc not in labels:
+                fail()
+            names = parse_name_list()
+            for name in names:
+                if name not in terminals or name in precedence_seen:
+                    fail()
+                precedence_seen.add(name)
+            units.append(f"优先级 {labels[assoc]}: " + ", ".join(names))
+        # 起始符号
+        if peek_word() == "start":
+            parse_id()
+            if parse_id() != "with":
+                fail()
+            start_name = check_name(parse_id())
+            if start_name not in nonterminals:
+                fail()
+            expect(";")
+            units.append(f"起始符号: {start_name}")
+        # 产生式
+        productions = 0
+        while peek():
+            lhs = check_name(parse_id())
+            if lhs not in nonterminals:
+                fail()
+            expect("::=")
+            alternatives: list[str] = []
+            while True:
+                parts: list[str] = []
+                labels_seen: set[str] = set()
+                while True:
+                    if starts("{:"):
+                        parts.append(parse_code_string())
+                        continue
+                    if peek() == "%":
+                        cursor[0] += 1
+                        if parse_id() != "prec":
+                            fail()
+                        prec_name = check_name(parse_id())
+                        if prec_name not in terminals:
+                            fail()
+                        parts.append(f"%prec {prec_name}")
+                        break
+                    if peek() in ("|", ";"):
+                        break
+                    symbol = parse_id()
+                    if symbol != "error":
+                        check_name(symbol)
+                        if symbol not in terminals and symbol not in nonterminals:
+                            fail()
+                    if peek() == ":" and not starts("::="):
+                        cursor[0] += 1
+                        label = check_name(parse_id())
+                        if label == "RESULT" or label in labels_seen:
+                            fail()
+                        labels_seen.add(label)
+                        symbol += f":{label}"
+                    parts.append(symbol)
+                alternatives.append(" ".join(parts) if parts else "（空）")
+                if peek() == "|":
+                    cursor[0] += 1
+                    continue
+                break
+            expect(";")
+            productions += 1
+            units.append(f"规则 {lhs}:")
+            units.extend(f"  备选 {alt}" for alt in alternatives)
+            units.append("结束")
+        if not productions:
+            fail()
+    except (ValueError, IndexError, RecursionError):
+        return []
+    rendered = [f"CUP 文法 {document.stem}", *units]
+    if len(rendered) > _MAX_CUP_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_CUP_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_cup(document: Path) -> list[tuple[str, str]]:
+    """展开 CUP 文法 → [(text, URL)]。
+
+    与 JavaCC 同缓存口径
+    （ADR-1094）：文法抽成单个纯
+    文本 .txt 进
+    typetype-import-cup 缓
+    存；坏文件/无单元回 []，调用
+    方按空包承接。只读本地文件，
+    不调外部工具。行/字数封顶同
+    JavaCC。
+    """
+    if not document.name.lower().endswith(CUP_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-cup")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "CUP", _cup_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -85005,6 +85408,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_javacc(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(CUP_SUFFIXES):
+            # ADR-1094：CUP 抽成单
+            # 个文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_cup(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
