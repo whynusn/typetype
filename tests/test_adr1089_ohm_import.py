@@ -299,7 +299,8 @@ def test_text_dialog_ohm_expands_and_filter_lists_it(tmp_path):
         "*.spthy *.pv *.ec *.spdl *.hlpsl *.vp *.anb *.cv *.p *.dve *.ttcn3 "
         "*.strl *.sdl *.msc *.vdmpp *.lotos *.cafe *.casl *.rsl *.aadl "
         "*.sysml *.g4 *.abnf *.ebnf *.bnf *.peg *.lark *.pest *.ne "
-        "*.pegjs *.peggy *.ohm *.langium *.txt.gz" in (_FakeFileDialog.filters[0])
+        "*.pegjs *.peggy *.ohm *.langium *.xtext *.txt.gz"
+        in (_FakeFileDialog.filters[0])
     )
     assert [Path(file_url_to_path(u) or u).name for u in previews] == ["Arith.txt"]
     assert Bridge._dialog_import_paths([str(path)], "font") == []

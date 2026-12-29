@@ -2496,6 +2496,13 @@ OHM_SUFFIXES = (".ohm",)
 # 律 name.lower().endswith；
 # 形不符整份拒绝，不调外部工具。
 LANGIUM_SUFFIXES = (".langium",)
+# Xtext 后缀（ADR-1091）：
+# .xtext 是 Eclipse Xtext 解析器
+# 文法（Langium 前身，与 Langium
+# 同族）。判定一律
+# name.lower().endswith；形不符
+# 整份拒绝，不调外部工具。
+XTEXT_SUFFIXES = (".xtext",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -3998,6 +4005,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1090：夹内 Langium
                 # 同顶层口径展开，正文占原位置。
                 for member_kind, member_url in _expand_langium(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(XTEXT_SUFFIXES):
+                # ADR-1091：夹内 Xtext
+                # 同顶层口径展开，正文占原位置。
+                for member_kind, member_url in _expand_xtext(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -80820,6 +80833,572 @@ def _expand_langium(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Langium", _langium_lines(document))
 
 
+# ---- Xtext 展开（ADR-1091） ----
+_MAX_XTEXT_LINES = 100_000
+_MAX_XTEXT_TEXT_CHARS = 16_000_000
+_XTEXT_RESERVED = frozenset(
+    {
+        "grammar",
+        "with",
+        "hidden",
+        "generate",
+        "import",
+        "as",
+        "terminal",
+        "fragment",
+        "enum",
+        "returns",
+        "current",
+        "EOF",
+    }
+)
+_XTEXT_ANNOTATIONS = frozenset({"Override", "Final", "Deprecated", "Exported"})
+
+
+def _xtext_lines(document: Path) -> list[str]:
+    """一份 Xtext 文法 → 单元行（坏回空）。
+
+    .xtext 是 Eclipse Xtext（Langium
+    的前身、Java 生态解析器文法生成
+    器）文法文件：首行 grammar 限定
+    名语言声明，可选 with 混入其他
+    文法、hidden(...) 隐藏终结符；
+    generate 名 "URI"（可 as 别名）
+    生成 EPackage、import "URI"
+    （可 as 别名）导入 EPackage，均
+    不读外部文件；规则含句法规则
+    （可带 @Override/@Final/
+    @Deprecated/@Exported 注解、
+    returns 类型、hidden(...)）、
+    terminal（fragment）终结符规则
+    与 enum 枚举规则。规则体为
+    EBNF 备选（| 分隔、序列空白并
+    置、& 无序组），元素含赋值
+    =/+=/?=、关键字（单/双引号、
+    Java 转义）、规则调用、交叉引
+    用 [类型|终结符]、分组、动作
+    {类型(.属性=current)?}、句法
+    谓词 =>/-> 前缀，后缀基数
+    ?/*/+ 至多一个；终结符体为
+    EBNF（字符区间 'a'..'z'、通配
+    .、否定 !、until ->、EOF）。
+    标识符可 ^ 转义保留字。// 与
+    /* */ 注释。逐声明带中文类别
+    标签渲染、备选逐行，只渲染不
+    验证引用/类型/导入目标存在。
+    编码走 decode_local_text 单
+    点；文件封顶 64MiB，行/字数封
+    顶同 Langium。grammar 头必
+    填、至少一条规则；规则名不许
+    重复或用未转义保留字、注解不
+    许重复或未知、生成包别名不许
+    重复、隐藏/混入不许重复、枚举
+    字面量文本不许重复；空备选/空
+    分组、双重基数、空关键字、区
+    间倒置、坏转义、未闭合字符串/
+    分组/注释整份拒绝；不调外部工
+    具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_XTEXT_LINES:
+        return []
+    if len(text) > _MAX_XTEXT_TEXT_CHARS:
+        return []
+    size = len(text)
+    cursor = [0]
+
+    def fail() -> None:
+        raise ValueError("xtext")
+
+    def skip_space() -> None:
+        while cursor[0] < size:
+            char = text[cursor[0]]
+            if char in " \t\r\n\v\f\ufeff":
+                cursor[0] += 1
+            elif text.startswith("//", cursor[0]):
+                end = text.find("\n", cursor[0])
+                cursor[0] = size if end < 0 else end
+            elif text.startswith("/*", cursor[0]):
+                end = text.find("*/", cursor[0] + 2)
+                if end < 0:
+                    fail()
+                cursor[0] = end + 2
+            else:
+                return
+
+    def peek() -> str:
+        skip_space()
+        return text[cursor[0]] if cursor[0] < size else ""
+
+    def parse_id() -> tuple[str, bool]:
+        skip_space()
+        escaped = False
+        if cursor[0] < size and text[cursor[0]] == "^":
+            escaped = True
+            cursor[0] += 1
+        start = cursor[0]
+        if start >= size or not (
+            text[start] == "_" or text[start].isascii() and text[start].isalpha()
+        ):
+            fail()
+        cursor[0] += 1
+        while cursor[0] < size:
+            char = text[cursor[0]]
+            if char == "_" or char.isascii() and char.isalnum():
+                cursor[0] += 1
+            else:
+                break
+        return text[start : cursor[0]], escaped
+
+    def peek_word(word: str) -> bool:
+        skip_space()
+        if not text.startswith(word, cursor[0]):
+            return False
+        end = cursor[0] + len(word)
+        if end < size and (
+            text[end] == "_" or text[end].isascii() and text[end].isalnum()
+        ):
+            return False
+        return True
+
+    def eat_word(word: str) -> bool:
+        if peek_word(word):
+            cursor[0] += len(word)
+            return True
+        return False
+
+    def expect(char: str) -> None:
+        if peek() != char:
+            fail()
+        cursor[0] += 1
+
+    def parse_string() -> tuple[str, str]:
+        skip_space()
+        if cursor[0] >= size or text[cursor[0]] not in "'\"":
+            fail()
+        quote = text[cursor[0]]
+        pos = cursor[0] + 1
+        decoded: list[str] = []
+        escapes = {
+            "n": "\n",
+            "r": "\r",
+            "t": "\t",
+            "b": "\b",
+            "f": "\f",
+            "\\": "\\",
+            "'": "'",
+            '"': '"',
+        }
+        while pos < size and text[pos] != quote:
+            char = text[pos]
+            if char in "\r\n":
+                fail()
+            if char == "\\":
+                if pos + 1 >= size:
+                    fail()
+                mark = text[pos + 1]
+                if mark == "u":
+                    digits = text[pos + 2 : pos + 6]
+                    if len(digits) != 4 or any(
+                        digit not in "0123456789abcdefABCDEF" for digit in digits
+                    ):
+                        fail()
+                    decoded.append(chr(int(digits, 16)))
+                    pos += 6
+                    continue
+                if mark not in escapes:
+                    fail()
+                decoded.append(escapes[mark])
+                pos += 2
+                continue
+            decoded.append(char)
+            pos += 1
+        if pos >= size:
+            fail()
+        rendered = text[cursor[0] : pos + 1]
+        cursor[0] = pos + 1
+        return rendered, "".join(decoded)
+
+    def parse_cardinality() -> str:
+        skip_space()
+        if cursor[0] < size and text[cursor[0]] in "?*+":
+            if text.startswith("?=", cursor[0]):
+                return ""
+            card = text[cursor[0]]
+            cursor[0] += 1
+            skip_space()
+            if cursor[0] < size and text[cursor[0]] in "?*+":
+                if not text.startswith("?=", cursor[0]):
+                    fail()
+            return card
+        return ""
+
+    def parse_type_ref() -> str:
+        name, escaped = parse_id()
+        if not escaped and name in _XTEXT_RESERVED:
+            fail()
+        skip_space()
+        if text.startswith("::", cursor[0]):
+            cursor[0] += 2
+            member, member_escaped = parse_id()
+            if not member_escaped and member in _XTEXT_RESERVED:
+                fail()
+            return f"{name}::{member}"
+        return name
+
+    def parse_qualified_name() -> str:
+        parts = []
+        while True:
+            name, escaped = parse_id()
+            if not escaped and name in _XTEXT_RESERVED:
+                fail()
+            parts.append(name)
+            skip_space()
+            if cursor[0] < size and text[cursor[0]] == ".":
+                if text.startswith("..", cursor[0]):
+                    fail()
+                cursor[0] += 1
+                continue
+            return ".".join(parts)
+
+    def parse_hidden() -> str:
+        # 调用方已确认 hidden 一词。
+        cursor[0] += len("hidden")
+        expect("(")
+        names: list[str] = []
+        if peek() != ")":
+            while True:
+                name, escaped = parse_id()
+                if not escaped and name in _XTEXT_RESERVED:
+                    fail()
+                names.append(name)
+                if peek() == ",":
+                    cursor[0] += 1
+                    continue
+                break
+            if len(set(names)) != len(names):
+                fail()
+        expect(")")
+        return " hidden(" + ", ".join(names) + ")"
+
+    def parse_primary(terminal_mode: bool, assignable: bool = False) -> str:
+        char = peek()
+        if char in "'\"":
+            rendered, value = parse_string()
+            if not value:
+                fail()
+            skip_space()
+            if terminal_mode and text.startswith("..", cursor[0]):
+                cursor[0] += 2
+                high, high_value = parse_string()
+                if len(value) != 1 or len(high_value) != 1:
+                    fail()
+                if ord(value) > ord(high_value):
+                    fail()
+                return f"{rendered}..{high}"
+            return rendered
+        if char == "(":
+            cursor[0] += 1
+            alternatives = parse_alternatives(terminal_mode)
+            expect(")")
+            return "( " + " | ".join(alternatives) + " )"
+        if char == "[" and assignable:
+            cursor[0] += 1
+            target = parse_type_ref()
+            terminal = ""
+            if peek() == "|":
+                cursor[0] += 1
+                if peek() in "'\"":
+                    rendered, value = parse_string()
+                    if not value:
+                        fail()
+                    terminal = "|" + rendered
+                else:
+                    name, escaped = parse_id()
+                    if not escaped and name in _XTEXT_RESERVED:
+                        fail()
+                    terminal = "|" + name
+            expect("]")
+            return f"[{target}{terminal}]"
+        if char == "{" and not terminal_mode:
+            cursor[0] += 1
+            type_name = parse_type_ref()
+            suffix = ""
+            if peek() == ".":
+                cursor[0] += 1
+                prop, _escaped = parse_id()
+                expect("=")
+                if not eat_word("current"):
+                    fail()
+                suffix = f".{prop}=current"
+            expect("}")
+            return "{" + type_name + suffix + "}"
+        if char == "." and terminal_mode:
+            cursor[0] += 1
+            if cursor[0] < size and text[cursor[0]] == ".":
+                fail()
+            return "."
+        if char == "!" and terminal_mode:
+            cursor[0] += 1
+            inner = parse_primary(terminal_mode)
+            if inner == "EOF":
+                fail()
+            return "!" + inner
+        name, escaped = parse_id()
+        if not escaped and name in _XTEXT_RESERVED:
+            if terminal_mode and name == "EOF":
+                return "EOF"
+            fail()
+        return name
+
+    def parse_element(terminal_mode: bool) -> str:
+        if not terminal_mode:
+            skip_space()
+            for predicate in ("=>", "->"):
+                if text.startswith(predicate, cursor[0]):
+                    cursor[0] += len(predicate)
+                    return predicate + parse_element(terminal_mode)
+            # 赋值须先于规则调用判定：名字后跟 =/+=/?=。
+            save = cursor[0]
+            try:
+                name, _escaped = parse_id()
+            except ValueError:
+                name = ""
+            if name:
+                skip_space()
+                operator = ""
+                for candidate in ("+=", "?=", "="):
+                    if text.startswith(candidate, cursor[0]) and not text.startswith(
+                        "==", cursor[0]
+                    ):
+                        operator = candidate
+                        break
+                if operator:
+                    cursor[0] += len(operator)
+                    rhs = parse_primary(terminal_mode, assignable=True)
+                    if operator == "?=" and rhs[0] not in "'\"(":
+                        fail()
+                    return f"{name}{operator}{rhs}" + parse_cardinality()
+            cursor[0] = save
+        rendered = parse_primary(terminal_mode)
+        if rendered == "EOF":
+            skip_space()
+            if cursor[0] < size and text[cursor[0]] in "?*+":
+                fail()
+            return rendered
+        return rendered + parse_cardinality()
+
+    def parse_sequence(terminal_mode: bool) -> str:
+        parts = [parse_element(terminal_mode)]
+        while True:
+            char = peek()
+            if char in "|;)" or not char:
+                return "".join(parts)
+            if char == "&" and not terminal_mode:
+                cursor[0] += 1
+                parts.append(" & " + parse_element(terminal_mode))
+                continue
+            if terminal_mode and text.startswith("->", cursor[0]):
+                cursor[0] += 2
+                parts.append(" -> " + parse_primary(terminal_mode))
+                continue
+            parts.append(" " + parse_element(terminal_mode))
+
+    def parse_alternatives(terminal_mode: bool) -> list[str]:
+        alternatives = [parse_sequence(terminal_mode)]
+        while peek() == "|":
+            cursor[0] += 1
+            alternatives.append(parse_sequence(terminal_mode))
+        return alternatives
+
+    def parse_body(terminal_mode: bool) -> list[str]:
+        alternatives = parse_alternatives(terminal_mode)
+        expect(";")
+        return alternatives
+
+    def decl_name(seen: set[str]) -> str:
+        name, escaped = parse_id()
+        if not escaped and name in _XTEXT_RESERVED:
+            fail()
+        if name in seen:
+            fail()
+        seen.add(name)
+        return name
+
+    def parse_returns() -> str:
+        if eat_word("returns"):
+            return " returns " + parse_type_ref()
+        return ""
+
+    try:
+        units: list[str] = []
+        seen: set[str] = set()
+        rules = 0
+        if not eat_word("grammar"):
+            fail()
+        units.append(f"语言 {parse_qualified_name()}")
+        with_seen = False
+        hidden_seen = False
+        while True:
+            if peek_word("with") and not with_seen:
+                with_seen = True
+                cursor[0] += len("with")
+                mixins = [parse_qualified_name()]
+                while peek() == ",":
+                    cursor[0] += 1
+                    mixins.append(parse_qualified_name())
+                if len(set(mixins)) != len(mixins):
+                    fail()
+                units.append("混入 " + ", ".join(mixins))
+            elif peek_word("hidden") and not hidden_seen:
+                hidden_seen = True
+                units.append("文法" + parse_hidden())
+            else:
+                break
+        generate_aliases: set[str] = set()
+        while peek_word("generate") or peek_word("import"):
+            if eat_word("generate"):
+                name, escaped = parse_id()
+                if not escaped and name in _XTEXT_RESERVED:
+                    fail()
+                uri, uri_value = parse_string()
+                if not uri_value:
+                    fail()
+                alias = name
+                suffix = ""
+                if eat_word("as"):
+                    alias, alias_escaped = parse_id()
+                    if not alias_escaped and alias in _XTEXT_RESERVED:
+                        fail()
+                    suffix = f" as {alias}"
+                if alias in generate_aliases:
+                    fail()
+                generate_aliases.add(alias)
+                units.append(f"生成包 {name} {uri}{suffix}")
+            else:
+                cursor[0] += len("import")
+                uri, uri_value = parse_string()
+                if not uri_value:
+                    fail()
+                suffix = ""
+                if eat_word("as"):
+                    alias, alias_escaped = parse_id()
+                    if not alias_escaped and alias in _XTEXT_RESERVED:
+                        fail()
+                    suffix = f" as {alias}"
+                units.append(f"导入包 {uri}{suffix}")
+        while peek():
+            annotations: list[str] = []
+            while peek() == "@":
+                cursor[0] += 1
+                annotation, _escaped = parse_id()
+                if annotation not in _XTEXT_ANNOTATIONS:
+                    fail()
+                if annotation in annotations:
+                    fail()
+                annotations.append(annotation)
+            if peek_word("terminal"):
+                if annotations:
+                    fail()
+                cursor[0] += len("terminal")
+                fragment = eat_word("fragment")
+                name = decl_name(seen)
+                returns = parse_returns()
+                expect(":")
+                alternatives = parse_body(terminal_mode=True)
+                label = "终结符片段" if fragment else "终结符规则"
+                units.append(f"{label} {name}{returns}:")
+                units.extend(f"  备选 {alt}" for alt in alternatives)
+                units.append("结束")
+            elif peek_word("enum"):
+                if annotations:
+                    fail()
+                cursor[0] += len("enum")
+                name = decl_name(seen)
+                returns = parse_returns()
+                expect(":")
+                units.append(f"枚举规则 {name}{returns}:")
+                literal_texts: set[str] = set()
+                while True:
+                    literal, _escaped = parse_id()
+                    rendered = literal
+                    effective = literal
+                    if peek() == "=":
+                        if text.startswith("==", cursor[0]):
+                            fail()
+                        cursor[0] += 1
+                        value_rendered, value = parse_string()
+                        if not value:
+                            fail()
+                        rendered = f"{literal} = {value_rendered}"
+                        effective = value
+                    if effective in literal_texts:
+                        fail()
+                    literal_texts.add(effective)
+                    units.append(f"  字面量 {rendered}")
+                    if peek() == "|":
+                        cursor[0] += 1
+                        continue
+                    break
+                expect(";")
+                units.append("结束")
+            else:
+                name = decl_name(seen)
+                returns = ""
+                hidden = ""
+                while True:
+                    if peek_word("returns") and not returns:
+                        returns = parse_returns()
+                    elif peek_word("hidden") and not hidden:
+                        hidden = parse_hidden()
+                    else:
+                        break
+                expect(":")
+                alternatives = parse_body(terminal_mode=False)
+                prefix = "".join(f"@{annotation} " for annotation in annotations)
+                units.append(f"句法规则 {prefix}{name}{returns}{hidden}:")
+                units.extend(f"  备选 {alt}" for alt in alternatives)
+                units.append("结束")
+            rules += 1
+        if rules == 0:
+            fail()
+    except (ValueError, RecursionError):
+        return []
+    rendered = [f"Xtext 文法 {document.stem}", *units]
+    if len(rendered) > _MAX_XTEXT_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_XTEXT_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_xtext(document: Path) -> list[tuple[str, str]]:
+    """展开 Xtext 文法 → [(text, URL)]。
+
+    与 Langium 同缓存口径
+    （ADR-1091）：文法抽成单个纯
+    文本 .txt 进
+    typetype-import-xtext 缓
+    存；坏文件/无单元回 []，调用
+    方按空包承接。只读本地文件，
+    不调外部工具。行/字数封顶同
+    Langium。
+    """
+    if not document.name.lower().endswith(XTEXT_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-xtext")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Xtext", _xtext_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -83036,6 +83615,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_langium(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(XTEXT_SUFFIXES):
+            # ADR-1091：Xtext 抽成单
+            # 个文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_xtext(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
