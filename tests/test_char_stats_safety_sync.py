@@ -61,6 +61,12 @@ def _rows(repo: SqliteCharStatsRepository) -> dict[str, CharStat]:
     return {stat.char: stat for stat in repo.get_all()}
 
 
+def _stable_snapshot(snapshot):
+    # exported_at 是导出时刻（秒级）：两次导出跨秒即不同，
+    # 与库内容无关，比较时剔除（CI 跨秒偶发红的根因）。
+    return {k: v for k, v in snapshot.items() if k != "exported_at"}
+
+
 class TestPreviewImport:
     def test_preview_matches_real_import_and_writes_nothing(self, tmp_path):
         service, repo = _service_with_repo(tmp_path, "a.db")
@@ -77,7 +83,7 @@ class TestPreviewImport:
         assert preview["changed"] == 1
         assert preview["changed_chars"] == ["打", "的"]
         # 预览零写盘：库与导出快照均与预览前一致。
-        assert service.export_snapshot() == before
+        assert _stable_snapshot(service.export_snapshot()) == _stable_snapshot(before)
         # 预览的报告与随后真实导入的报告一致。
         assert service.import_snapshot(payload)["changed"] == 1
 
@@ -94,7 +100,7 @@ class TestPreviewImport:
         before = service.export_snapshot()
         with pytest.raises(ValueError):
             service.preview_import({"schema_version": 99, "entries": []})
-        assert service.export_snapshot() == before
+        assert _stable_snapshot(service.export_snapshot()) == _stable_snapshot(before)
 
     def test_preview_does_not_flush_session_keystrokes(self, tmp_path):
         # 干跑连会话击键都不落盘：预览前后持久态与脏标记严格不变。
@@ -140,7 +146,7 @@ class TestRestoreService:
         delta = snapshot_to_dict([_stat("打")], kind="delta")
         with pytest.raises(ValueError):
             service.restore_snapshot(delta)
-        assert service.export_snapshot() == before
+        assert _stable_snapshot(service.export_snapshot()) == _stable_snapshot(before)
 
     def test_restore_invalid_writes_nothing(self, tmp_path):
         service, repo = _service_with_repo(tmp_path, "d.db")
@@ -148,7 +154,7 @@ class TestRestoreService:
         before = service.export_snapshot()
         with pytest.raises(ValueError):
             service.restore_snapshot({"schema_version": 99, "entries": []})
-        assert service.export_snapshot() == before
+        assert _stable_snapshot(service.export_snapshot()) == _stable_snapshot(before)
 
     def test_restore_empty_full_snapshot_clears_table(self, tmp_path):
         service, repo = _service_with_repo(tmp_path, "e.db")

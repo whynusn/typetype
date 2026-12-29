@@ -58,6 +58,12 @@ def _service(tmp_path: Path, name: str = "stats.db") -> CharStatsService:
     return CharStatsService(repository=repo)
 
 
+def _stable_snapshot(snapshot):
+    # exported_at 是导出时刻（秒级）：两次导出跨秒即不同，
+    # 与库内容无关，比较时剔除（CI 跨秒偶发红的根因）。
+    return {k: v for k, v in snapshot.items() if k != "exported_at"}
+
+
 class TestSnapshotRoundTrip:
     def test_sorted_and_total_ms_preserved(self):
         stats = [_stat("打", total_ms=1234.5), _stat("的", total_ms=9999.0)]
@@ -192,7 +198,7 @@ class TestServiceSync:
         before = service.export_snapshot()
         with pytest.raises(ValueError):
             service.import_snapshot({"schema_version": 99, "entries": []})
-        assert service.export_snapshot() == before
+        assert _stable_snapshot(service.export_snapshot()) == _stable_snapshot(before)
 
     def test_export_covers_db_chars_never_warmed(self, tmp_path):
         # 直接写库、不经过服务缓存的字，导出也不能丢。
