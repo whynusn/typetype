@@ -1119,6 +1119,7 @@
 | 1100 | [gperf .gperf 导入](./1100-gperf-import.md) | 2026-12-29 | accepted |
 | 1101 | [Menhir .mly 导入](./1101-menhir-import.md) | 2026-12-30 | accepted |
 | 1102 | [ocamllex .mll 导入](./1102-ocamllex-import.md) | 2026-12-30 | accepted |
+| 1103 | [Jison .jison 导入](./1103-jison-import.md) | 2026-12-30 | accepted |
 
 ---
 

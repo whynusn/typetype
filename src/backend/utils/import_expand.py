@@ -2572,6 +2572,12 @@ MENHIR_SUFFIXES = (".mly",)
 # name.lower().endswith；形不符
 # 整份拒绝，不调外部工具。
 OCAMLLEX_SUFFIXES = (".mll",)
+# Jison 后缀（ADR-1103）：.jison 是
+# Jison 文法规格（声明/%lex 词法块/
+# %%/规则/可选尾部）。判定一律
+# name.lower().endswith；形不符
+# 整份拒绝，不调外部工具。
+JISON_SUFFIXES = (".jison",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4152,6 +4158,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_ocamllex(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(JISON_SUFFIXES):
+                # ADR-1103：夹内 Jison
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_jison(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -89197,6 +89210,623 @@ def _expand_ocamllex(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "ocamllex", _ocamllex_lines(document))
 
 
+# ---- Jison 展开（ADR-1103） ----
+_MAX_JISON_LINES = 100_000
+_MAX_JISON_TEXT_CHARS = 16_000_000
+_JISON_ID_RE = r"[A-Za-z_][A-Za-z0-9_-]*"
+
+
+def _jison_lines(document: Path) -> list[str]:
+    """一份 Jison 文法 → 单元行（坏回空）。
+
+    .jison 是 Jison（JavaScript 版
+    Bison）文法规格：声明段可选
+    %{ 序言代码 %}、%lex … /lex 词
+    法块（宏定义/%options/%s/%x 状
+    态、%%、模式 动作规则）、
+    %left/%right/%nonassoc 优先级、
+    %start 起始符号、%ebnf 扩展开
+    关，%% 后为规则段（名 : 备选
+    | 备选 ;，符号为标识符或引号
+    串，%prec 指定优先级，{ 动作 }
+    只标存在），可选 %% 尾部代码。
+    逐件带中文类别标签渲染，序言/
+    词法动作/规则动作/尾部只标存
+    在不渲染正文、不执行。规则名
+    重复、%start 指向未定义规则、
+    %prec 符号未声明优先级、词法
+    状态/宏引用未声明、未知指令与
+    未闭合整份拒绝。编码走
+    decode_local_text 单点；文件封
+    顶 64MiB，行/字数封顶同
+    ocamllex。不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if "\x00" in text:
+        return []
+    if text.count("\n") > _MAX_JISON_LINES:
+        return []
+    if len(text) > _MAX_JISON_TEXT_CHARS:
+        return []
+    try:
+        units = _jison_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    rendered = [f"Jison 文法 {document.stem}", *units]
+    if len(rendered) > _MAX_JISON_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_JISON_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _jison_parse(text: str) -> list[str]:
+    def fail() -> None:
+        raise ValueError("jison")
+
+    n = len(text)
+    units: list[str] = []
+    precedence: dict[str, str] = {}
+    prec_refs: list[str] = []
+    start_symbol: str | None = None
+    ebnf = False
+    lex_seen = False
+
+    def skip_trivia(pos: int) -> int:
+        while pos < n:
+            if text[pos].isspace():
+                pos += 1
+            elif text.startswith("/*", pos):
+                end = text.find("*/", pos + 2)
+                if end < 0:
+                    fail()
+                pos = end + 2
+            elif text.startswith("//", pos):
+                end = text.find("\n", pos)
+                pos = n if end < 0 else end + 1
+            else:
+                break
+        return pos
+
+    def strip_comments(chunk: str) -> str:
+        out: list[str] = []
+        i = 0
+        while i < len(chunk):
+            if chunk.startswith("/*", i):
+                end = chunk.find("*/", i + 2)
+                if end < 0:
+                    fail()
+                i = end + 2
+            elif chunk.startswith("//", i):
+                end = chunk.find("\n", i)
+                i = len(chunk) if end < 0 else end
+            elif chunk[i] in "'\"`":
+                quote = chunk[i]
+                j = i + 1
+                while j < len(chunk) and chunk[j] != quote:
+                    if chunk[j] == "\\":
+                        j += 1
+                    j += 1
+                out.append(chunk[i : j + 1])
+                i = j + 1
+            else:
+                out.append(chunk[i])
+                i += 1
+        return "".join(out)
+
+    def scan_code(pos: int) -> int:
+        # text[pos] 为 {，回配平 } 的后下标；串/注释内的括号不计。
+        depth = 0
+        i = pos
+        while i < n:
+            char = text[i]
+            if text.startswith("/*", i):
+                end = text.find("*/", i + 2)
+                if end < 0:
+                    fail()
+                i = end + 2
+                continue
+            if text.startswith("//", i):
+                end = text.find("\n", i)
+                i = n if end < 0 else end + 1
+                continue
+            if char in "'\"`":
+                j = i + 1
+                while j < n and text[j] != char:
+                    if text[j] == "\\":
+                        j += 1
+                    elif text[j] == "\n" and char != "`":
+                        fail()
+                    j += 1
+                if j >= n:
+                    fail()
+                i = j + 1
+                continue
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    return i + 1
+            i += 1
+        fail()
+        return n
+
+    def scan_string(pos: int) -> tuple[str, int]:
+        quote = text[pos]
+        i = pos + 1
+        while i < n and text[i] != quote:
+            if text[i] == "\n":
+                fail()
+            if text[i] == "\\":
+                i += 1
+                if i >= n:
+                    fail()
+            i += 1
+        if i >= n or i == pos + 1:
+            fail()
+        return text[pos : i + 1], i + 1
+
+    def line_rest(pos: int) -> tuple[str, int]:
+        end = text.find("\n", pos)
+        if end < 0:
+            end = n
+        return text[pos:end], min(end + 1, n)
+
+    def decl_symbols(rest: str) -> list[str]:
+        symbols: list[str] = []
+        i = 0
+        rest = strip_comments(rest)
+        while i < len(rest):
+            if rest[i].isspace():
+                i += 1
+            elif rest[i] in "'\"":
+                quote = rest[i]
+                j = i + 1
+                while j < len(rest) and rest[j] != quote:
+                    if rest[j] == "\\":
+                        j += 1
+                    j += 1
+                if j >= len(rest) or j == i + 1:
+                    fail()
+                symbols.append(rest[i : j + 1])
+                i = j + 1
+            else:
+                match = re.match(_JISON_ID_RE, rest[i:])
+                if not match:
+                    fail()
+                symbols.append(match.group(0))
+                i += match.end()
+        return symbols
+
+    # ---------- %lex 词法块（行式） ----------
+    def parse_lex(pos: int) -> int:
+        # pos 在 %lex 之后；消费到 /lex 行末，回新 pos。
+        rest, pos = line_rest(pos)
+        if strip_comments(rest).strip():
+            fail()
+        lines: list[str] = []
+        cursor = pos
+        while cursor < n:
+            line, nxt = line_rest(cursor)
+            if strip_comments(line).strip() == "/lex":
+                return finish_lex(lines, nxt)
+            lines.append(line)
+            cursor = nxt
+        fail()
+        return n
+
+    def check_pattern(pattern: str, macros: dict[str, str], states: set[str]) -> None:
+        body = pattern
+        if body.startswith("<") and not body.startswith("<<EOF>>"):
+            close = body.find(">")
+            if close < 0:
+                fail()
+            names = body[1:close].split(",")
+            for name in names:
+                if name != "*" and name not in states:
+                    fail()
+            body = body[close + 1 :]
+            if not body:
+                fail()
+        if body == "<<EOF>>":
+            return
+        i = 0
+        while i < len(body):
+            char = body[i]
+            if char == "\\":
+                i += 2
+                continue
+            if char in "'\"":
+                j = i + 1
+                while j < len(body) and body[j] != char:
+                    if body[j] == "\\":
+                        j += 1
+                    j += 1
+                if j >= len(body) or j == i + 1:
+                    fail()
+                i = j + 1
+                continue
+            if char == "[":
+                j = i + 1
+                if j < len(body) and body[j] == "^":
+                    j += 1
+                if j < len(body) and body[j] == "]":
+                    j += 1
+                while j < len(body) and body[j] != "]":
+                    if body[j] == "\\":
+                        j += 1
+                    j += 1
+                if j >= len(body) or j == i + 1:
+                    fail()
+                i = j + 1
+                continue
+            if char == "{":
+                close = body.find("}", i + 1)
+                if close < 0:
+                    fail()
+                inner = body[i + 1 : close]
+                if re.fullmatch(_JISON_ID_RE, inner) and inner not in macros:
+                    fail()
+                i = close + 1
+                continue
+            if char in " \t":
+                fail()
+            i += 1
+
+    def split_pattern(line: str) -> tuple[str, str]:
+        i = 0
+        while i < len(line):
+            char = line[i]
+            if char == "\\":
+                i += 2
+                continue
+            if char in "'\"":
+                j = i + 1
+                while j < len(line) and line[j] != char:
+                    if line[j] == "\\":
+                        j += 1
+                    j += 1
+                i = j + 1
+                continue
+            if char == "[":
+                j = i + 1
+                if j < len(line) and line[j] == "^":
+                    j += 1
+                if j < len(line) and line[j] == "]":
+                    j += 1
+                while j < len(line) and line[j] != "]":
+                    if line[j] == "\\":
+                        j += 1
+                    j += 1
+                i = j + 1
+                continue
+            if char in " \t":
+                break
+            i += 1
+        return line[:i], line[i:].strip()
+
+    def finish_lex(lines: list[str], after: int) -> int:
+        macros: dict[str, str] = {}
+        states: set[str] = {"INITIAL"}
+        seen_separator = False
+        rule_count = 0
+        index = 0
+        while index < len(lines):
+            raw = lines[index]
+            index += 1
+            stripped = strip_comments(raw).strip()
+            if not stripped:
+                continue
+            if not seen_separator:
+                if stripped == "%%":
+                    seen_separator = True
+                    continue
+                if stripped.startswith("%{"):
+                    block = [raw]
+                    while "%}" not in block[-1]:
+                        if index >= len(lines):
+                            fail()
+                        block.append(lines[index])
+                        index += 1
+                    body = "\n".join(block)
+                    inner = body[body.index("%{") + 2 : body.rindex("%}")]
+                    if not strip_comments(inner).strip():
+                        fail()
+                    units.append("词法代码 { 代码 }")
+                    continue
+                if stripped.startswith("%options"):
+                    rest = stripped[len("%options") :].strip()
+                    if not rest or not re.fullmatch(
+                        r"[A-Za-z][\w-]*(=[\w.\-\"']+)?"
+                        r"(\s+[A-Za-z][\w-]*(=[\w.\-\"']+)?)*",
+                        rest,
+                    ):
+                        fail()
+                    units.append(f"词法选项 %options {rest}")
+                    continue
+                if stripped.startswith(("%s ", "%x ")):
+                    kind = stripped[:2]
+                    names = stripped[2:].split()
+                    if not names:
+                        fail()
+                    for name in names:
+                        if not re.fullmatch(_JISON_ID_RE, name) or name in states:
+                            fail()
+                        states.add(name)
+                    label = "包容状态" if kind == "%s" else "独占状态"
+                    units.append(f"{label} {kind} {' '.join(names)}")
+                    continue
+                match = re.match(rf"^({_JISON_ID_RE})\s+(\S.*)$", stripped)
+                if not match:
+                    fail()
+                name, pattern = match.group(1), match.group(2).strip()
+                if name in macros:
+                    fail()
+                check_pattern(pattern, macros, states)
+                macros[name] = pattern
+                units.append(f"词法定义 {name} {pattern}")
+                continue
+            # 规则段：一行一条，动作可跨行（{ } / %{ %}）
+            pattern, action = split_pattern(stripped)
+            if not pattern:
+                fail()
+            check_pattern(pattern, macros, states)
+            if action.startswith("%{"):
+                block = action
+                while "%}" not in block:
+                    if index >= len(lines):
+                        fail()
+                    block += "\n" + lines[index]
+                    index += 1
+                inner = block[2 : block.rindex("%}")]
+                if not strip_comments(inner).strip():
+                    fail()
+                if strip_comments(block[block.rindex("%}") + 2 :]).strip():
+                    fail()
+            elif action.startswith("{"):
+                block = action
+                depth = 0
+                while True:
+                    depth = 0
+                    for char in strip_comments(block):
+                        if char == "{":
+                            depth += 1
+                        elif char == "}":
+                            depth -= 1
+                    if depth <= 0:
+                        break
+                    if index >= len(lines):
+                        fail()
+                    block += "\n" + lines[index]
+                    index += 1
+                if depth != 0:
+                    fail()
+                inner = block[1 : block.rindex("}")]
+                if not strip_comments(inner).strip():
+                    fail()
+                if strip_comments(block[block.rindex("}") + 1 :]).strip():
+                    fail()
+            rule_count += 1
+            units.append(f"词法规则 {pattern} {{ 代码 }}")
+        if not seen_separator or rule_count == 0:
+            fail()
+        return after
+
+    # ---------- 声明段 ----------
+    pos = skip_trivia(0)
+    while True:
+        if pos >= n:
+            fail()
+        if text.startswith("%%", pos):
+            pos += 2
+            break
+        if text.startswith("%{", pos):
+            end = text.find("%}", pos + 2)
+            if end < 0:
+                fail()
+            if not strip_comments(text[pos + 2 : end]).strip():
+                fail()
+            units.append("序言代码 { 代码 }")
+            pos = skip_trivia(end + 2)
+            continue
+        match = re.match(r"%(lex|left|right|nonassoc|start|ebnf)\b", text[pos:])
+        if not match:
+            fail()
+        directive = match.group(1)
+        pos += match.end()
+        if directive == "lex":
+            if lex_seen:
+                fail()
+            lex_seen = True
+            pos = skip_trivia(parse_lex(pos))
+        elif directive in ("left", "right", "nonassoc"):
+            rest, pos = line_rest(pos)
+            symbols = decl_symbols(rest)
+            if not symbols:
+                fail()
+            for symbol in symbols:
+                if symbol in precedence:
+                    fail()
+                precedence[symbol] = directive
+            units.append(f"优先级 %{directive} {' '.join(symbols)}")
+            pos = skip_trivia(pos)
+        elif directive == "start":
+            if start_symbol is not None:
+                fail()
+            rest, pos = line_rest(pos)
+            symbols = decl_symbols(rest)
+            if len(symbols) != 1 or symbols[0][0] in "'\"":
+                fail()
+            start_symbol = symbols[0]
+            units.append(f"起始符号 %start {start_symbol}")
+            pos = skip_trivia(pos)
+        else:  # ebnf
+            if ebnf:
+                fail()
+            rest, pos = line_rest(pos)
+            if strip_comments(rest).strip():
+                fail()
+            ebnf = True
+            units.append("EBNF 模式 %ebnf")
+            pos = skip_trivia(pos)
+
+    # ---------- 规则段 ----------
+    # token: (kind, value)；kind 为 id/string/code/prec/标点/%%/eof
+    tokens: list[tuple[str, str]] = []
+    while True:
+        pos = skip_trivia(pos)
+        if pos >= n:
+            tokens.append(("eof", ""))
+            break
+        if text.startswith("%%", pos):
+            tokens.append(("%%", "%%"))
+            pos += 2
+            break
+        if text.startswith("%prec", pos) and not (
+            pos + 5 < n and (text[pos + 5].isalnum() or text[pos + 5] in "_-")
+        ):
+            tokens.append(("prec", "%prec"))
+            pos += 5
+            continue
+        char = text[pos]
+        if char in "'\"":
+            value, pos = scan_string(pos)
+            tokens.append(("string", value))
+        elif char == "{":
+            end = scan_code(pos)
+            if not strip_comments(text[pos + 1 : end - 1]).strip():
+                fail()
+            tokens.append(("code", "{ 代码 }"))
+            pos = end
+        elif char in ":|;()?*+":
+            tokens.append((char, char))
+            pos += 1
+        else:
+            match = re.match(_JISON_ID_RE, text[pos:])
+            if not match:
+                fail()
+            tokens.append(("id", match.group(0)))
+            pos += match.end()
+
+    cursor = 0
+
+    def peek() -> tuple[str, str]:
+        return tokens[cursor]
+
+    def advance() -> tuple[str, str]:
+        nonlocal cursor
+        token = tokens[cursor]
+        cursor += 1
+        return token
+
+    def parse_alternative(depth: int) -> str:
+        parts: list[str] = []
+        symbols_seen = 0
+        prec_seen = False
+        while peek()[0] not in ("|", ";", ")", "%%", "eof"):
+            kind, value = advance()
+            if kind in ("id", "string"):
+                if prec_seen:
+                    fail()
+                symbols_seen += 1
+                if peek()[0] in ("?", "*", "+"):
+                    if not ebnf:
+                        fail()
+                    value += advance()[1]
+                parts.append(value)
+            elif kind == "(":
+                if prec_seen or not ebnf or depth > 20:
+                    fail()
+                inner = [parse_alternative(depth + 1)]
+                while peek()[0] == "|":
+                    advance()
+                    inner.append(parse_alternative(depth + 1))
+                if advance()[0] != ")":
+                    fail()
+                group = "(" + " | ".join(inner) + ")"
+                if peek()[0] in ("?", "*", "+"):
+                    group += advance()[1]
+                symbols_seen += 1
+                parts.append(group)
+            elif kind == "code":
+                parts.append(value)
+            elif kind == "prec":
+                if prec_seen or symbols_seen == 0:
+                    fail()
+                prec_seen = True
+                symbol_kind, symbol = advance()
+                if symbol_kind not in ("id", "string"):
+                    fail()
+                prec_refs.append(symbol)
+                parts.append(f"%prec {symbol}")
+            else:
+                fail()
+        if not parts:
+            return "（空）"
+        if symbols_seen == 0 and not prec_seen:
+            return "（空） " + " ".join(parts)
+        return " ".join(parts)
+
+    rule_names: list[str] = []
+    while peek()[0] == "id":
+        name = advance()[1]
+        if name in rule_names:
+            fail()
+        rule_names.append(name)
+        if advance()[0] != ":":
+            fail()
+        alternatives = [parse_alternative(0)]
+        while peek()[0] == "|":
+            advance()
+            alternatives.append(parse_alternative(0))
+        if advance()[0] != ";":
+            fail()
+        units.append(f"规则 {name}: " + " | ".join(alternatives))
+    if not rule_names:
+        fail()
+    if peek()[0] == "%%":
+        advance()
+        if not strip_comments(text[pos:]).strip():
+            fail()
+        units.append("尾部代码 { 代码 }")
+    elif peek()[0] != "eof":
+        fail()
+    if start_symbol is not None and start_symbol not in rule_names:
+        fail()
+    for symbol in prec_refs:
+        if symbol not in precedence:
+            fail()
+    return units
+
+
+def _expand_jison(document: Path) -> list[tuple[str, str]]:
+    """展开 Jison 文法 → [(text, URL)]。
+
+    与 ocamllex 同缓存口径
+    （ADR-1103）：文法抽成单个
+    纯文本 .txt 进
+    typetype-import-jison 缓存；坏
+    文件/无规则回 []，调用方按空
+    包承接。只读本地文件，不调外
+    部工具。行/字数封顶同
+    ocamllex。
+    """
+    if not document.name.lower().endswith(JISON_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-jison")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "jison", _jison_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -91533,6 +92163,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_ocamllex(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(JISON_SUFFIXES):
+            # ADR-1103：Jison 抽成单
+            # 个文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_jison(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
