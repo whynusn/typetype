@@ -2534,6 +2534,12 @@ JFLEX_SUFFIXES = (".flex", ".jflex")
 # name.lower().endswith；形不
 # 符整份拒绝，不调外部工具。
 BISON_SUFFIXES = (".y", ".ypp")
+# Flex 后缀（ADR-1097）：.l/.lex 是
+# GNU Flex 词法规格（Bison 的配对
+# 扫描器）。判定一律
+# name.lower().endswith；形不
+# 符整份拒绝，不调外部工具。
+FLEX_SUFFIXES = (".l", ".lex")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4072,6 +4078,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1096：夹内 Bison
                 # 同顶层口径展开，正文占原位置。
                 for member_kind, member_url in _expand_bison(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(FLEX_SUFFIXES):
+                # ADR-1097：夹内 Flex
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_flex(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -84395,6 +84408,670 @@ def _expand_bison(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "Bison", _bison_lines(document))
 
 
+# ---- Flex 展开（ADR-1097） ----
+_MAX_FLEX_LINES = 100_000
+_MAX_FLEX_TEXT_CHARS = 16_000_000
+_FLEX_FLAGS = frozenset(
+    {
+        "7bit",
+        "8bit",
+        "align",
+        "always-interactive",
+        "array",
+        "batch",
+        "bison-bridge",
+        "bison-locations",
+        "c++",
+        "case-insensitive",
+        "caseless",
+        "debug",
+        "default",
+        "ecs",
+        "fast",
+        "full",
+        "interactive",
+        "lex-compat",
+        "main",
+        "never-interactive",
+        "nodefault",
+        "noecs",
+        "noinput",
+        "nounistd",
+        "nounput",
+        "noyyalloc",
+        "noyyfree",
+        "noyyrealloc",
+        "noyywrap",
+        "perf-report",
+        "pointer",
+        "read",
+        "reentrant",
+        "reject",
+        "stack",
+        "stdinit",
+        "verbose",
+        "warn",
+        "yylineno",
+    }
+)
+_FLEX_VALUE_OPTS = frozenset(
+    {
+        "extra-type",
+        "header-file",
+        "outfile",
+        "prefix",
+        "tables-file",
+        "tables-verify",
+        "yyclass",
+    }
+)
+_FLEX_POSIX_CLASSES = frozenset(
+    {
+        "alnum",
+        "alpha",
+        "blank",
+        "cntrl",
+        "digit",
+        "graph",
+        "lower",
+        "print",
+        "punct",
+        "space",
+        "upper",
+        "xdigit",
+    }
+)
+
+
+def _flex_lines(document: Path) -> list[str]:
+    """一份 Flex 词法 → 单元行（坏回空）。
+
+    .l/.lex 是 GNU Flex（与 Bison
+    配对的词法分析器生成器）规格
+    文件：定义段（%{ %} 序言代
+    码、%option 选项、%s/%x 起始
+    状态、名 定义 正则、缩进代
+    码行）、%%、规则段（可选
+    <状态,...>/<*> 前缀、正则、
+    { C 动作 } 或单行 C 语句或
+    | 借用下一条动作，含
+    <<EOF>> 与 / 尾随上下文）、
+    可选第二条 %% 与尾声代码。
+    /* */ 与 // 注释。逐声明带中
+    文类别标签渲染、规则逐行；
+    代码只标存在不渲染正文、不
+    执行。选项须为已知选项且不
+    许重复，状态与定义名不许重
+    复声明（INITIAL 预定义），
+    规则引用的状态、正则引用的
+    定义与动作 BEGIN 的状态须已
+    声明（定义内引用须先定义），
+    正则按 Flex 语法对账，未闭
+    合整份拒绝。编码走
+    decode_local_text 单点；文
+    件封顶 64MiB，行/字数封顶
+    同 Bison。不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_FLEX_LINES:
+        return []
+    if len(text) > _MAX_FLEX_TEXT_CHARS:
+        return []
+    lines = text.split("\n")
+    separators = [index for index, line in enumerate(lines) if line.strip() == "%%"]
+    if len(separators) not in (1, 2):
+        return []
+    first = separators[0]
+    second = separators[1] if len(separators) == 2 else len(lines)
+    units: list[str] = []
+    states: set[str] = {"INITIAL"}
+    macros: dict[str, str] = {}
+
+    def fail() -> None:
+        raise ValueError("flex")
+
+    def check_name(name: str) -> str:
+        if not name or not (name[0].isalpha() or name[0] == "_"):
+            fail()
+        if not all(char.isalnum() or char in "_-" for char in name):
+            fail()
+        return name
+
+    # 正则对账：递归下降，{名} 引用查已定义表。
+    def check_regex(pattern: str) -> None:
+        size = len(pattern)
+        pos = [0]
+        top_context = [0]
+
+        def peek() -> str:
+            return pattern[pos[0]] if pos[0] < size else ""
+
+        def parse_escape(in_class: bool) -> None:
+            pos[0] += 1
+            if pos[0] >= size:
+                fail()
+            char = pattern[pos[0]]
+            pos[0] += 1
+            if char == "x":
+                if peek() == "{":
+                    end = pattern.find("}", pos[0])
+                    digits = pattern[pos[0] + 1 : end] if end >= 0 else ""
+                    if not digits or not all(
+                        c in "0123456789abcdefABCDEF" for c in digits
+                    ):
+                        fail()
+                    pos[0] = end + 1
+                else:
+                    digits = ""
+                    while peek() and peek() in "0123456789abcdefABCDEF":
+                        digits += peek()
+                        pos[0] += 1
+                        if len(digits) == 2:
+                            break
+                    if not digits:
+                        fail()
+            elif char in "01234567":
+                extra = 0
+                while extra < 2 and peek() and peek() in "01234567":
+                    pos[0] += 1
+                    extra += 1
+            elif char.isalnum() and char not in "abefnrtvdDsSwW":
+                fail()
+
+        def parse_class() -> None:
+            pos[0] += 1  # [
+            negated = peek() == "^"
+            if negated:
+                pos[0] += 1
+            items = 0
+            while True:
+                char = peek()
+                if not char:
+                    fail()
+                if char == "]" and (items or negated):
+                    pos[0] += 1
+                    return
+                if pattern.startswith("[:", pos[0]):
+                    end = pattern.find(":]", pos[0] + 2)
+                    if end < 0:
+                        fail()
+                    name = pattern[pos[0] + 2 : end]
+                    if name.startswith("^"):
+                        name = name[1:]
+                    if name not in _FLEX_POSIX_CLASSES:
+                        fail()
+                    pos[0] = end + 2
+                    items += 1
+                    continue
+                start_char = ""
+                if char == "\\":
+                    parse_escape(in_class=True)
+                else:
+                    start_char = char
+                    pos[0] += 1
+                items += 1
+                if peek() == "-" and pattern[pos[0] + 1 : pos[0] + 2] not in (
+                    "",
+                    "]",
+                ):
+                    pos[0] += 1
+                    if pattern.startswith("[:", pos[0]):
+                        fail()
+                    if peek() == "\\":
+                        parse_escape(in_class=True)
+                    else:
+                        end_char = peek()
+                        if start_char and ord(end_char) < ord(start_char):
+                            fail()
+                        pos[0] += 1
+
+        def parse_atom() -> None:
+            char = peek()
+            if not char:
+                fail()
+            if char == "(":
+                pos[0] += 1
+                parse_alt(depth=1)
+                if peek() != ")":
+                    fail()
+                pos[0] += 1
+            elif char == "[":
+                parse_class()
+            elif char == '"':
+                pos[0] += 1
+                quoted = 0
+                while True:
+                    inner = peek()
+                    if not inner:
+                        fail()
+                    if inner == '"':
+                        if not quoted:
+                            fail()
+                        pos[0] += 1
+                        return
+                    if inner == "\\":
+                        parse_escape(in_class=False)
+                    else:
+                        pos[0] += 1
+                    quoted += 1
+            elif char == "{":
+                end = pattern.find("}", pos[0])
+                if end < 0:
+                    fail()
+                name = pattern[pos[0] + 1 : end]
+                if name not in macros:
+                    fail()
+                pos[0] = end + 1
+            elif char == "\\":
+                parse_escape(in_class=False)
+            elif char == "$":
+                if pos[0] != size - 1:
+                    fail()
+                pos[0] += 1
+            elif char in "|*+?)/":
+                fail()
+            else:
+                pos[0] += 1
+
+        def parse_repeat() -> None:
+            parse_atom()
+            char = peek()
+            if char and char in "*+?":
+                pos[0] += 1
+                if peek() and peek() in "*+?":
+                    fail()
+            elif char == "{" and pattern[pos[0] + 1 : pos[0] + 2].isdigit():
+                end = pattern.find("}", pos[0])
+                if end < 0:
+                    fail()
+                bounds = pattern[pos[0] + 1 : end].split(",")
+                if len(bounds) > 2 or not bounds[0].isdigit():
+                    fail()
+                if len(bounds) == 2 and bounds[1]:
+                    if not bounds[1].isdigit() or int(bounds[1]) < int(bounds[0]):
+                        fail()
+                pos[0] = end + 1
+
+        def parse_concat(depth: int) -> None:
+            count = 0
+            while True:
+                char = peek()
+                if not char or char in "|)":
+                    break
+                if char == "/":
+                    if depth or top_context[0] or not count:
+                        fail()
+                    top_context[0] += 1
+                    pos[0] += 1
+                    if not peek() or peek() in "|)":
+                        fail()
+                    continue
+                parse_repeat()
+                count += 1
+            if not count:
+                fail()
+
+        def parse_alt(depth: int) -> None:
+            parse_concat(depth)
+            while peek() == "|":
+                pos[0] += 1
+                parse_concat(depth)
+
+        if pattern.startswith("^"):
+            pos[0] = 1
+            if size == 1:
+                fail()
+        parse_alt(depth=0)
+        if pos[0] != size:
+            fail()
+
+    def split_rule(line: str) -> tuple[str, str]:
+        # 模式以类/引号外的首个空白为界。
+        in_class = in_quote = False
+        index = 0
+        while index < len(line):
+            char = line[index]
+            if char == "\\":
+                index += 2
+                continue
+            if in_quote:
+                if char == '"':
+                    in_quote = False
+            elif in_class:
+                if char == "]":
+                    in_class = False
+            elif char == '"':
+                in_quote = True
+            elif char == "[":
+                in_class = True
+                if line[index + 1 : index + 2] == "^":
+                    index += 1
+                if line[index + 1 : index + 2] == "]":
+                    index += 1
+            elif char in " \t":
+                return line[:index], line[index:].strip()
+            index += 1
+        return line, ""
+
+    def brace_block_end(chunk: str) -> int:
+        # { 开头块的闭合下标（未闭合回 -1）；
+        # 字符串/字符/注释内的花括号不计数。
+        depth = 0
+        index = 0
+        while index < len(chunk):
+            char = chunk[index]
+            if chunk.startswith("/*", index):
+                end = chunk.find("*/", index + 2)
+                if end < 0:
+                    return -1
+                index = end + 2
+                continue
+            if chunk.startswith("//", index):
+                end = chunk.find("\n", index)
+                index = len(chunk) if end < 0 else end + 1
+                continue
+            if char in "\"'":
+                index += 1
+                while index < len(chunk) and chunk[index] != char:
+                    if chunk[index] == "\\":
+                        index += 1
+                    index += 1
+                if index >= len(chunk):
+                    return -1
+            elif char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    return index
+            index += 1
+        return -1
+
+    def check_begin(action: str) -> None:
+        for marker in ("BEGIN", "yy_push_state"):
+            start = 0
+            while True:
+                found = action.find(marker, start)
+                if found < 0:
+                    break
+                rest = action[found + len(marker) :].lstrip()
+                if rest.startswith("("):
+                    inner = rest[1:].lstrip()
+                    name = ""
+                    for char in inner:
+                        if char.isalnum() or char in "_-":
+                            name += char
+                        else:
+                            break
+                    if name and name not in states:
+                        fail()
+                start = found + len(marker)
+
+    try:
+        # 定义段（逐行；代码块/注释跨行）
+        seen_options: set[str] = set()
+        code_run = False
+        index = 0
+        while index < first:
+            raw = lines[index]
+            line = raw.strip()
+            index += 1
+            if not line:
+                code_run = False
+                continue
+            if raw[0] in " \t":
+                if not code_run:
+                    units.append("代码 { C 代码 }")
+                    code_run = True
+                continue
+            code_run = False
+            if line.startswith("//"):
+                continue
+            if line.startswith("/*"):
+                while "*/" not in line:
+                    if index >= first:
+                        fail()
+                    line = lines[index].strip()
+                    index += 1
+                if not line.endswith("*/"):
+                    fail()
+                continue
+            if line.startswith("%{"):
+                if line.endswith("%}") and len(line) > 3:
+                    units.append("序言代码 { C 代码 }")
+                    continue
+                if line != "%{":
+                    fail()
+                while index < first and lines[index].strip() != "%}":
+                    index += 1
+                if index >= first:
+                    fail()
+                index += 1
+                units.append("序言代码 { C 代码 }")
+                continue
+            if line.startswith("%top"):
+                rest = line[4:].strip()
+                if not rest.startswith("{"):
+                    fail()
+                chunk = rest
+                while brace_block_end(chunk) < 0:
+                    if index >= first:
+                        fail()
+                    chunk += "\n" + lines[index]
+                    index += 1
+                end = brace_block_end(chunk)
+                if chunk[end + 1 :].strip():
+                    fail()
+                units.append("序言代码 { C 代码 }")
+                continue
+            if line.startswith("%option") and (len(line) == 7 or line[7] in " \t"):
+                rest = line[7:].strip()
+                if not rest:
+                    fail()
+                tokens: list[str] = []
+                cursor = 0
+                while cursor < len(rest):
+                    while cursor < len(rest) and rest[cursor] in " \t":
+                        cursor += 1
+                    if cursor >= len(rest):
+                        break
+                    start = cursor
+                    in_quote = False
+                    while cursor < len(rest):
+                        char = rest[cursor]
+                        if char == '"':
+                            in_quote = not in_quote
+                        if char in " \t" and not in_quote:
+                            break
+                        cursor += 1
+                    if in_quote:
+                        fail()
+                    tokens.append(rest[start:cursor])
+                for token in tokens:
+                    name, eq, value = token.partition("=")
+                    if name in seen_options:
+                        fail()
+                    if name in _FLEX_VALUE_OPTS:
+                        if not eq or not value:
+                            fail()
+                        if value.startswith('"') and not (
+                            len(value) > 2 and value.endswith('"')
+                        ):
+                            fail()
+                    elif name in _FLEX_FLAGS or (
+                        name.startswith("no") and name[2:] in _FLEX_FLAGS
+                    ):
+                        if eq:
+                            fail()
+                    else:
+                        fail()
+                    seen_options.add(name)
+                units.append(f"选项 %option {' '.join(tokens)}")
+                continue
+            if line[:2] in ("%s", "%x") and (len(line) == 2 or line[2] in " \t"):
+                names = line[2:].split()
+                if not names:
+                    fail()
+                for name in names:
+                    check_name(name)
+                    if name in states:
+                        fail()
+                    states.add(name)
+                label = "包含状态" if line[1] == "s" else "独占状态"
+                units.append(f"{label} {line[:2]} {' '.join(names)}")
+                continue
+            if line in ("%array", "%pointer"):
+                name = line[1:]
+                if name in seen_options:
+                    fail()
+                seen_options.add(name)
+                units.append(f"选项 {line}")
+                continue
+            # 名 定义：名字须在行首，定义为其余部分。
+            split_at = None
+            for position, char in enumerate(line):
+                if char in " \t":
+                    split_at = position
+                    break
+            if split_at is None:
+                fail()
+            name = line[:split_at]
+            definition = line[split_at:].strip()
+            check_name(name)
+            if name in macros or not definition:
+                fail()
+            check_regex(definition)
+            macros[name] = definition
+            units.append(f"定义 {name} {definition}")
+
+        # 规则段
+        rule_count = 0
+        pending_pipe = False
+        code_run = False
+        index = first + 1
+        while index < second:
+            raw = lines[index]
+            line = raw.strip()
+            index += 1
+            if not line:
+                code_run = False
+                continue
+            if raw[0] in " \t":
+                if not code_run:
+                    units.append("代码 { C 代码 }")
+                    code_run = True
+                continue
+            code_run = False
+            if line.startswith("//"):
+                continue
+            if line.startswith("/*"):
+                while "*/" not in line:
+                    if index >= second:
+                        fail()
+                    line = lines[index].strip()
+                    index += 1
+                if not line.endswith("*/"):
+                    fail()
+                continue
+            if line.startswith("%{"):
+                if line.endswith("%}") and len(line) > 3:
+                    units.append("代码 { C 代码 }")
+                    continue
+                if line != "%{":
+                    fail()
+                while index < second and lines[index].strip() != "%}":
+                    index += 1
+                if index >= second:
+                    fail()
+                index += 1
+                units.append("代码 { C 代码 }")
+                continue
+            pattern, action = split_rule(line)
+            if not pattern or not action:
+                fail()
+            body = pattern
+            if pattern.startswith("<") and not pattern.startswith("<<EOF>>"):
+                close = pattern.find(">")
+                if close < 0:
+                    fail()
+                inside = pattern[1:close]
+                body = pattern[close + 1 :]
+                if not body:
+                    fail()
+                if inside != "*":
+                    for name in inside.split(","):
+                        check_name(name)
+                        if name not in states:
+                            fail()
+            if body != "<<EOF>>":
+                check_regex(body)
+            if action == "|":
+                if body == "<<EOF>>":
+                    fail()
+                pending_pipe = True
+                units.append(f"规则 {pattern} |")
+                rule_count += 1
+                continue
+            if action.startswith("{"):
+                chunk = action
+                while brace_block_end(chunk) < 0:
+                    if index >= second:
+                        fail()
+                    chunk += "\n" + lines[index]
+                    index += 1
+                end = brace_block_end(chunk)
+                tail = chunk[end + 1 :].strip()
+                if tail and not (tail.startswith("/*") and tail.endswith("*/")):
+                    fail()
+                check_begin(chunk[: end + 1])
+            else:
+                if action.startswith("%"):
+                    fail()
+                check_begin(action)
+            pending_pipe = False
+            units.append(f"规则 {pattern} {{ C 代码 }}")
+            rule_count += 1
+        if not rule_count or pending_pipe:
+            fail()
+        if len(separators) == 2 and any(line.strip() for line in lines[second + 1 :]):
+            units.append("尾声代码 { C 代码 }")
+    except (ValueError, IndexError, RecursionError):
+        return []
+    rendered = [f"Flex 词法 {document.stem}", *units]
+    if len(rendered) > _MAX_FLEX_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_FLEX_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_flex(document: Path) -> list[tuple[str, str]]:
+    """展开 Flex 词法 → [(text, URL)]。
+
+    与 Bison 同缓存口径
+    （ADR-1097）：词法抽成单个纯
+    文本 .txt 进
+    typetype-import-flex 缓存；
+    坏文件/无单元回 []，调用方
+    按空包承接。只读本地文件，
+    不调外部工具。行/字数封顶同
+    Bison。
+    """
+    if not document.name.lower().endswith(FLEX_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-flex")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "Flex", _flex_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -86671,6 +87348,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_bison(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(FLEX_SUFFIXES):
+            # ADR-1097：Flex 抽成单
+            # 个文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_flex(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

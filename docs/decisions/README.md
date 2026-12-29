@@ -1113,6 +1113,7 @@
 | 1094 | [CUP .cup 导入](./1094-cup-import.md) | 2026-12-29 | accepted |
 | 1095 | [JFlex .flex/.jflex 导入](./1095-jflex-import.md) | 2026-12-29 | accepted |
 | 1096 | [Bison .y/.ypp 导入](./1096-bison-import.md) | 2026-12-29 | accepted |
+| 1097 | [Flex .l/.lex 导入](./1097-flex-import.md) | 2026-12-29 | accepted |
 
 ---
 
