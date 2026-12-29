@@ -1121,6 +1121,7 @@
 | 1102 | [ocamllex .mll 导入](./1102-ocamllex-import.md) | 2026-12-30 | accepted |
 | 1103 | [Jison .jison 导入](./1103-jison-import.md) | 2026-12-30 | accepted |
 | 1104 | [Coco/R .atg 导入](./1104-atg-import.md) | 2026-12-30 | accepted |
+| 1105 | [SableCC .sablecc 导入](./1105-sablecc-import.md) | 2026-12-30 | accepted |
 
 ---
 

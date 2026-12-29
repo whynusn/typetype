@@ -2584,6 +2584,14 @@ JISON_SUFFIXES = (".jison",)
 # 一律 name.lower().endswith；形
 # 不符整份拒绝，不调外部工具。
 ATG_SUFFIXES = (".atg",)
+# SableCC 后缀（ADR-1105）：.sablecc
+# 是 SableCC 文法规格（Package/
+# Helpers/States/Tokens/Ignored
+# Tokens/Productions/Abstract
+# Syntax Tree）。判定一律
+# name.lower().endswith；形不符整
+# 份拒绝，不调外部工具。
+SABLECC_SUFFIXES = (".sablecc",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4178,6 +4186,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_atg(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(SABLECC_SUFFIXES):
+                # ADR-1105：夹内 SableCC
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_sablecc(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -90448,6 +90463,521 @@ def _expand_atg(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "atg", _atg_lines(document))
 
 
+# ---- SableCC 展开（ADR-1105） ----
+_MAX_SABLECC_LINES = 100_000
+_MAX_SABLECC_TEXT_CHARS = 16_000_000
+_SABLECC_KEYWORDS = frozenset(
+    {
+        "Package",
+        "Helpers",
+        "States",
+        "Tokens",
+        "Ignored",
+        "Productions",
+        "Abstract",
+        "Syntax",
+        "Tree",
+    }
+)
+_SABLECC_SECTION_ORDER = {
+    "Package": 0,
+    "Helpers": 1,
+    "States": 2,
+    "Tokens": 3,
+    "Ignored Tokens": 4,
+    "Productions": 5,
+    "Abstract Syntax Tree": 6,
+}
+
+
+def _sablecc_lines(document: Path) -> list[str]:
+    """一份 SableCC 文法 → 单元行（坏回空）。
+
+    .sablecc 是 SableCC 解析器
+    生成器的文法规格：可选
+    Package 包名、Helpers 辅助
+    正则、States 词法状态、
+    Tokens 记号、Ignored Tokens
+    忽略记号、Productions 产生
+    式、可选 Abstract Syntax
+    Tree 抽象语法树各节，节序
+    固定。记号可带 {状态} 或
+    {状态->状态} 前缀，产生式
+    备选可带 {标签}、元素可带
+    [名]: 前缀与 ?/*/+ 后缀，
+    {-> …} 树变换只标存在不渲
+    染正文、不执行。定义名不许
+    重复，辅助引用须先定义，产
+    生式引用须指向已定义记号或
+    产生式，抽象语法树引用须指
+    向记号或树产生式，忽略记号
+    与状态引用须已定义；节不许
+    重复或乱序、空节、未知形态
+    与未闭合整份拒绝。编码走
+    decode_local_text 单点；文
+    件封顶 64MiB，行/字数封顶
+    同 Coco/R。不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if "\x00" in text:
+        return []
+    if text.count("\n") > _MAX_SABLECC_LINES:
+        return []
+    if len(text) > _MAX_SABLECC_TEXT_CHARS:
+        return []
+    try:
+        units = _sablecc_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    rendered = [f"SableCC 文法 {document.stem}", *units]
+    if len(rendered) > _MAX_SABLECC_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_SABLECC_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _sablecc_tokenize(text: str) -> list[tuple[str, str]]:
+    tokens: list[tuple[str, str]] = []
+    index = 0
+    size = len(text)
+    while index < size:
+        char = text[index]
+        if char in " \t\r\n\f\v":
+            index += 1
+            continue
+        if text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            if end < 0:
+                raise ValueError("unclosed comment")
+            index = end + 2
+            continue
+        if text.startswith("//", index):
+            end = text.find("\n", index + 2)
+            index = size if end < 0 else end + 1
+            continue
+        if char == "'":
+            cursor = index + 1
+            while cursor < size:
+                if text[cursor] == "\\":
+                    cursor += 2
+                    continue
+                if text[cursor] == "'":
+                    break
+                if text[cursor] == "\n":
+                    raise ValueError("newline in literal")
+                cursor += 1
+            if cursor >= size:
+                raise ValueError("unclosed literal")
+            literal = text[index : cursor + 1]
+            if len(literal) <= 2:
+                raise ValueError("empty literal")
+            tokens.append(("literal", literal))
+            index = cursor + 1
+            continue
+        if char.isdigit():
+            cursor = index
+            while cursor < size and text[cursor].isdigit():
+                cursor += 1
+            tokens.append(("number", text[index:cursor]))
+            index = cursor
+            continue
+        if char.isalpha() or char == "_":
+            cursor = index
+            while cursor < size and (text[cursor].isalnum() or text[cursor] == "_"):
+                cursor += 1
+            tokens.append(("id", text[index:cursor]))
+            index = cursor
+            continue
+        two = text[index : index + 2]
+        if two in ("..", "->"):
+            tokens.append((two, two))
+            index += 2
+            continue
+        if char in "=;,|?*+-()[]{}:.":
+            tokens.append((char, char))
+            index += 1
+            continue
+        raise ValueError(f"unknown character {char!r}")
+    tokens.append(("eof", ""))
+    return tokens
+
+
+def _sablecc_literal_char(literal: str) -> str | None:
+    body = literal[1:-1]
+    chars: list[str] = []
+    index = 0
+    while index < len(body):
+        if body[index] == "\\":
+            if index + 1 >= len(body):
+                return None
+            chars.append(body[index + 1])
+            index += 2
+        else:
+            chars.append(body[index])
+            index += 1
+    if len(chars) != 1:
+        return None
+    return chars[0]
+
+
+def _sablecc_parse(text: str) -> list[str]:
+    tokens = _sablecc_tokenize(text)
+    pos = 0
+    units: list[str] = []
+    defined: dict[str, str] = {}
+    ast_defined: set[str] = set()
+    states: set[str] = set()
+    ignored: list[str] = []
+    prod_refs: list[str] = []
+    ast_refs: list[str] = []
+    state_refs: list[str] = []
+
+    def fail() -> None:
+        raise ValueError("bad sablecc shape")
+
+    def peek(offset: int = 0) -> tuple[str, str]:
+        return tokens[min(pos + offset, len(tokens) - 1)]
+
+    def advance() -> tuple[str, str]:
+        nonlocal pos
+        token = tokens[pos]
+        if token[0] != "eof":
+            pos += 1
+        return token
+
+    def expect(kind: str) -> str:
+        token = advance()
+        if token[0] != kind:
+            fail()
+        return token[1]
+
+    def parse_name() -> str:
+        kind, value = advance()
+        if kind != "id" or value in _SABLECC_KEYWORDS:
+            fail()
+        return value
+
+    def define(name: str, category: str) -> None:
+        if name in defined:
+            fail()
+        defined[name] = category
+
+    def parse_class(depth: int) -> str:
+        if depth > 100:
+            fail()
+        expect("[")
+        rendered = parse_class_term(depth)
+        while peek()[0] in ("+", "-"):
+            operator = advance()[0]
+            rendered += f" {operator} {parse_class_term(depth)}"
+        expect("]")
+        return f"[{rendered}]"
+
+    def parse_class_term(depth: int) -> str:
+        kind, value = peek()
+        if kind == "[":
+            return parse_class(depth + 1)
+        if kind == "id":
+            advance()
+            if defined.get(value) != "helper":
+                fail()
+            return value
+        if kind not in ("literal", "number"):
+            fail()
+        advance()
+        if kind == "number" and int(value) > 65535:
+            fail()
+        if peek()[0] != "..":
+            return value
+        advance()
+        end_kind, end_value = advance()
+        if end_kind != kind:
+            fail()
+        if kind == "number":
+            if int(end_value) > 65535 or int(value) > int(end_value):
+                fail()
+        else:
+            start_char = _sablecc_literal_char(value)
+            end_char = _sablecc_literal_char(end_value)
+            if start_char is None or end_char is None or start_char > end_char:
+                fail()
+        return f"{value}..{end_value}"
+
+    def parse_regex(depth: int) -> str:
+        if depth > 100:
+            fail()
+        alternatives = [parse_regex_sequence(depth)]
+        while peek()[0] == "|":
+            advance()
+            alternatives.append(parse_regex_sequence(depth))
+        return " | ".join(alternatives)
+
+    def parse_regex_sequence(depth: int) -> str:
+        atoms: list[str] = []
+        while peek()[0] in ("id", "literal", "number", "(", "["):
+            atoms.append(parse_regex_atom(depth))
+        if not atoms:
+            fail()
+        return " ".join(atoms)
+
+    def parse_regex_atom(depth: int) -> str:
+        kind, value = peek()
+        if kind == "id":
+            advance()
+            if defined.get(value) != "helper":
+                fail()
+            rendered = value
+        elif kind == "literal":
+            advance()
+            rendered = value
+        elif kind == "number":
+            advance()
+            if int(value) > 65535:
+                fail()
+            rendered = value
+        elif kind == "(":
+            advance()
+            rendered = f"({parse_regex(depth + 1)})"
+            expect(")")
+        else:
+            rendered = parse_class(depth + 1)
+        if peek()[0] in ("?", "*", "+"):
+            rendered += advance()[0]
+        return rendered
+
+    def parse_alternatives(allow_transform: bool, refs: list[str]) -> str:
+        alternatives: list[tuple[str | None, str]] = []
+        labels: set[str] = set()
+        while True:
+            label: str | None = None
+            if peek()[0] == "{" and peek(1)[0] == "id" and peek(2)[0] == "}":
+                advance()
+                label = advance()[1]
+                if label in _SABLECC_KEYWORDS or label in labels:
+                    fail()
+                labels.add(label)
+                advance()
+            elements: list[str] = []
+            element_names: set[str] = set()
+            while peek()[0] in ("id", "["):
+                prefix = ""
+                if peek()[0] == "[":
+                    advance()
+                    element_name = parse_name()
+                    if element_name in element_names:
+                        fail()
+                    element_names.add(element_name)
+                    expect("]")
+                    expect(":")
+                    prefix = f"[{element_name}]:"
+                reference = parse_name()
+                refs.append(reference)
+                rendered = prefix + reference
+                if peek()[0] in ("?", "*", "+"):
+                    rendered += advance()[0]
+                elements.append(rendered)
+            transform = ""
+            if peek()[0] == "{":
+                if not allow_transform:
+                    fail()
+                advance()
+                expect("->")
+                depth = 1
+                count = 0
+                while depth:
+                    token = advance()
+                    if token[0] == "eof":
+                        fail()
+                    if token[0] == "{":
+                        depth += 1
+                    elif token[0] == "}":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                    count += 1
+                if count == 0:
+                    fail()
+                transform = "{-> 变换}"
+            if not elements and label is None and not transform:
+                fail()
+            parts = []
+            if label is not None:
+                parts.append(f"{{{label}}}")
+            parts.extend(elements)
+            if transform:
+                parts.append(transform)
+            alternatives.append((label, " ".join(parts)))
+            if peek()[0] != "|":
+                break
+            advance()
+        if len(alternatives) > 1 and any(
+            label is None for label, _rendered in alternatives
+        ):
+            fail()
+        return " | ".join(rendered for _label, rendered in alternatives)
+
+    def at_section_header() -> bool:
+        kind, value = peek()
+        return kind == "id" and value in (
+            "Package",
+            "Helpers",
+            "States",
+            "Tokens",
+            "Ignored",
+            "Productions",
+            "Abstract",
+        )
+
+    seen_sections: set[str] = set()
+    last_order = -1
+    while peek()[0] != "eof":
+        kind, value = advance()
+        if kind != "id":
+            fail()
+        if value == "Ignored":
+            expect_id = advance()
+            if expect_id != ("id", "Tokens"):
+                fail()
+            section = "Ignored Tokens"
+        elif value == "Abstract":
+            if advance() != ("id", "Syntax") or advance() != ("id", "Tree"):
+                fail()
+            section = "Abstract Syntax Tree"
+        elif value in _SABLECC_SECTION_ORDER:
+            section = value
+        else:
+            fail()
+        order = _SABLECC_SECTION_ORDER[section]
+        if order <= last_order or section in seen_sections:
+            fail()
+        last_order = order
+        seen_sections.add(section)
+
+        if section == "Package":
+            segments = [parse_name()]
+            while peek()[0] == ".":
+                advance()
+                segments.append(parse_name())
+            expect(";")
+            units.append(f"包 {'.'.join(segments)}")
+        elif section == "States":
+            names = [parse_name()]
+            while peek()[0] == ",":
+                advance()
+                names.append(parse_name())
+            expect(";")
+            if len(set(names)) != len(names):
+                fail()
+            states.update(names)
+            units.append(f"状态 {', '.join(names)}")
+        elif section == "Ignored Tokens":
+            names = [parse_name()]
+            while peek()[0] == ",":
+                advance()
+                names.append(parse_name())
+            expect(";")
+            if len(set(names)) != len(names):
+                fail()
+            ignored.extend(names)
+            units.append(f"忽略记号 {', '.join(names)}")
+        else:
+            count = 0
+            while peek()[0] != "eof" and not at_section_header():
+                if section == "Helpers":
+                    name = parse_name()
+                    expect("=")
+                    rendered = parse_regex(0)
+                    expect(";")
+                    define(name, "helper")
+                    units.append(f"辅助 {name} = {rendered}")
+                elif section == "Tokens":
+                    state_prefix = ""
+                    if peek()[0] == "{":
+                        advance()
+                        from_states = [parse_name()]
+                        while peek()[0] == ",":
+                            advance()
+                            from_states.append(parse_name())
+                        state_refs.extend(from_states)
+                        rendered_states = ", ".join(from_states)
+                        if peek()[0] == "->":
+                            advance()
+                            target = parse_name()
+                            state_refs.append(target)
+                            rendered_states += f"->{target}"
+                        expect("}")
+                        state_prefix = f"{{{rendered_states}}} "
+                    name = parse_name()
+                    expect("=")
+                    rendered = parse_regex(0)
+                    expect(";")
+                    define(name, "token")
+                    units.append(f"记号 {state_prefix}{name} = {rendered}")
+                elif section == "Productions":
+                    name = parse_name()
+                    expect("=")
+                    rendered = parse_alternatives(True, prod_refs)
+                    expect(";")
+                    define(name, "production")
+                    units.append(f"产生式 {name} = {rendered}")
+                else:  # Abstract Syntax Tree
+                    name = parse_name()
+                    expect("=")
+                    rendered = parse_alternatives(False, ast_refs)
+                    expect(";")
+                    if name in ast_defined:
+                        fail()
+                    ast_defined.add(name)
+                    units.append(f"抽象语法树 {name} = {rendered}")
+                count += 1
+            if count == 0:
+                fail()
+
+    if "Tokens" not in seen_sections or "Productions" not in seen_sections:
+        fail()
+    for reference in state_refs:
+        if reference not in states:
+            fail()
+    for reference in ignored:
+        if defined.get(reference) != "token":
+            fail()
+    for reference in prod_refs:
+        if defined.get(reference) not in ("token", "production"):
+            fail()
+    for reference in ast_refs:
+        if defined.get(reference) != "token" and reference not in ast_defined:
+            fail()
+    return units
+
+
+def _expand_sablecc(document: Path) -> list[tuple[str, str]]:
+    """展开 SableCC 文法 → [(text, URL)]。
+
+    与 Coco/R 同缓存口径
+    （ADR-1105）：文法抽成单个
+    纯文本 .txt 进
+    typetype-import-sablecc 缓
+    存；坏文件/无产生式回 []，
+    调用方按空包承接。只读本地
+    文件，不调外部工具。行/字
+    数封顶同 Coco/R。
+    """
+    if not document.name.lower().endswith(SABLECC_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-sablecc")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "sablecc", _sablecc_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -92804,6 +93334,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_atg(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(SABLECC_SUFFIXES):
+            # ADR-1105：SableCC 抽成单
+            # 个文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_sablecc(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
