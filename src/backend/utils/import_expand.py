@@ -2520,6 +2520,13 @@ JAVACC_SUFFIXES = (".jj",)
 # 判定一律 name.lower().endswith；
 # 形不符整份拒绝，不调外部工具。
 CUP_SUFFIXES = (".cup",)
+# JFlex 后缀（ADR-1095）：
+# .flex/.jflex 是 JFlex 词法
+# 分析器规格（CUP 的配套扫描
+# 器）。判定一律
+# name.lower().endswith；形不
+# 符整份拒绝，不调外部工具。
+JFLEX_SUFFIXES = (".flex", ".jflex")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4046,6 +4053,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1094：夹内 CUP
                 # 同顶层口径展开，正文占原位置。
                 for member_kind, member_url in _expand_cup(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(JFLEX_SUFFIXES):
+                # ADR-1095：夹内 JFlex
+                # 同顶层口径展开，正文占原位置。
+                for member_kind, member_url in _expand_jflex(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -83162,6 +83175,601 @@ def _expand_cup(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "CUP", _cup_lines(document))
 
 
+# ---- JFlex 展开（ADR-1095） ----
+_MAX_JFLEX_LINES = 100_000
+_MAX_JFLEX_TEXT_CHARS = 16_000_000
+_JFLEX_FLAGS = frozenset(
+    {
+        "7bit",
+        "8bit",
+        "16bit",
+        "abstract",
+        "apiprivate",
+        "byaccj",
+        "caseless",
+        "char",
+        "column",
+        "cup",
+        "cupdebug",
+        "debug",
+        "eofclose",
+        "final",
+        "int",
+        "integer",
+        "legacy_dot",
+        "line",
+        "pack",
+        "public",
+        "standalone",
+        "unicode",
+        "warn",
+    }
+)
+_JFLEX_SINGLETONS = frozenset(
+    {"buffer", "class", "extends", "function", "scanerror", "type"}
+)
+
+
+def _jflex_lines(document: Path) -> list[str]:
+    """一份 JFlex 词法 → 单元行（坏回空）。
+
+    .flex/.jflex 是 JFlex（Java
+    词法分析器生成器，CUP 的配套
+    扫描器）规格文件，三段以 %%
+    独占一行分隔：用户代码段（只
+    标存在不渲染正文、不执行）、
+    选项与声明段（%class/%public/
+    %unicode/%cup 等开关与带参选
+    项、%state/%xstate 状态声明、
+    %{ %} 类代码与 %init{/%eof{/
+    %eofval{ 代码块、宏定义
+    名 = 正则）、词法规则段（可
+    选 <状态, ...> 或 <*> 前缀、
+    正则、{ Java 动作 }，含
+    <<EOF>> 特殊规则与 / 尾随上
+    下文）。// 与 /* */ 注释。逐
+    声明带中文类别标签渲染、规
+    则逐行；选项须为已知选项且单
+    例不许重复、状态与宏不许重复
+    声明（YYINITIAL 预定义），规
+    则引用的状态与正则引用的宏须
+    已声明（宏内引用须先定义），
+    正则按 JFlex 语法对账（交替/
+    连接/量词/分组/字符类/字符串/
+    转义/宏引用），未闭合整份拒
+    绝。编码走 decode_local_text
+    单点；文件封顶 64MiB，行/字
+    数封顶同 CUP。不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text.count("\n") > _MAX_JFLEX_LINES:
+        return []
+    if len(text) > _MAX_JFLEX_TEXT_CHARS:
+        return []
+    lines = text.split("\n")
+    separators = [index for index, line in enumerate(lines) if line.strip() == "%%"]
+    if len(separators) != 2:
+        return []
+    first, second = separators
+    units: list[str] = []
+    if any(line.strip() for line in lines[:first]):
+        units.append("用户代码 { Java 代码 }")
+    states: set[str] = {"YYINITIAL"}
+    macros: dict[str, str] = {}
+
+    def fail() -> None:
+        raise ValueError("jflex")
+
+    def check_id(name: str) -> str:
+        if not name or not (name[0].isalpha() or name[0] in "_$"):
+            fail()
+        if not all(char.isalnum() or char in "_$" for char in name):
+            fail()
+        if name in _JAVA_KEYWORDS:
+            fail()
+        return name
+
+    def check_qualified(value: str) -> str:
+        parts = value.split(".")
+        for part in parts:
+            check_id(part)
+        return value
+
+    # 正则对账：递归下降，宏引用查已定义表。
+    def check_regex(pattern: str) -> None:
+        size = len(pattern)
+        pos = [0]
+        top_context = [0]
+
+        def peek() -> str:
+            return pattern[pos[0]] if pos[0] < size else ""
+
+        def parse_escape(in_class: bool) -> None:
+            pos[0] += 1
+            if pos[0] >= size:
+                fail()
+            char = pattern[pos[0]]
+            pos[0] += 1
+            if char in "pP":
+                if peek() == "{":
+                    end = pattern.find("}", pos[0])
+                    if end < 0 or end == pos[0] + 1:
+                        fail()
+                    pos[0] = end + 1
+                elif peek().isalpha():
+                    pos[0] += 1
+                else:
+                    fail()
+            elif char == "x":
+                digits = pattern[pos[0] : pos[0] + 2]
+                if len(digits) != 2 or not all(
+                    c in "0123456789abcdefABCDEF" for c in digits
+                ):
+                    fail()
+                pos[0] += 2
+            elif char == "u":
+                digits = pattern[pos[0] : pos[0] + 4]
+                if len(digits) != 4 or not all(
+                    c in "0123456789abcdefABCDEF" for c in digits
+                ):
+                    fail()
+                pos[0] += 4
+            elif char.isalnum() and char not in "dDsSwWnrtfb":
+                if not (char in "01234567" and in_class):
+                    fail()
+
+        def parse_class() -> None:
+            pos[0] += 1  # [
+            negated = peek() == "^"
+            if negated:
+                pos[0] += 1
+            items = 0
+            while True:
+                char = peek()
+                if not char:
+                    fail()
+                if char == "]" and (items or negated):
+                    pos[0] += 1
+                    return
+                if pattern.startswith("&&", pos[0]):
+                    if not items:
+                        fail()
+                    pos[0] += 2
+                    if peek() != "[":
+                        fail()
+                    parse_class()
+                    items += 1
+                    continue
+                if char == "[":
+                    parse_class()
+                    items += 1
+                    continue
+                if char == "\\":
+                    parse_escape(in_class=True)
+                else:
+                    pos[0] += 1
+                items += 1
+                if peek() == "-" and pattern[pos[0] + 1 : pos[0] + 2] not in (
+                    "",
+                    "]",
+                ):
+                    pos[0] += 1
+                    if peek() == "\\":
+                        parse_escape(in_class=True)
+                    elif peek() == "[":
+                        fail()
+                    else:
+                        pos[0] += 1
+
+        def parse_atom() -> None:
+            char = peek()
+            if not char:
+                fail()
+            if char == "(":
+                pos[0] += 1
+                parse_alt(depth=1)
+                if peek() != ")":
+                    fail()
+                pos[0] += 1
+            elif char == "[":
+                parse_class()
+            elif char == '"':
+                pos[0] += 1
+                while True:
+                    inner = peek()
+                    if not inner:
+                        fail()
+                    if inner == '"':
+                        pos[0] += 1
+                        return
+                    if inner == "\\":
+                        parse_escape(in_class=False)
+                    else:
+                        pos[0] += 1
+            elif char == "{":
+                end = pattern.find("}", pos[0])
+                if end < 0:
+                    fail()
+                name = pattern[pos[0] + 1 : end]
+                if name not in macros:
+                    fail()
+                pos[0] = end + 1
+            elif char == "\\":
+                parse_escape(in_class=False)
+            elif char in "|*+?)/~":
+                fail()
+            else:
+                pos[0] += 1
+
+        def parse_repeat() -> None:
+            parse_atom()
+            char = peek()
+            if char and char in "*+?":
+                pos[0] += 1
+            elif char == "{" and pattern[pos[0] + 1 : pos[0] + 2].isdigit():
+                end = pattern.find("}", pos[0])
+                if end < 0:
+                    fail()
+                bounds = pattern[pos[0] + 1 : end].split(",")
+                if len(bounds) > 2 or not bounds[0].isdigit():
+                    fail()
+                if len(bounds) == 2 and bounds[1]:
+                    if not bounds[1].isdigit() or int(bounds[1]) < int(bounds[0]):
+                        fail()
+                pos[0] = end + 1
+
+        def parse_concat(depth: int) -> None:
+            count = 0
+            while True:
+                char = peek()
+                if not char or char in "|)":
+                    break
+                if char in "/~":
+                    if depth or top_context[0]:
+                        fail()
+                    top_context[0] += 1
+                    pos[0] += 1
+                    if not peek() or peek() in "|)":
+                        fail()
+                    continue
+                parse_repeat()
+                count += 1
+            if not count:
+                fail()
+
+        def parse_alt(depth: int) -> None:
+            parse_concat(depth)
+            while peek() == "|":
+                pos[0] += 1
+                parse_concat(depth)
+
+        parse_alt(depth=0)
+        if pos[0] != size:
+            fail()
+
+    try:
+        # 选项与声明段（逐行；代码块跨行）
+        seen_options: set[str] = set()
+        index = first + 1
+        while index < second:
+            raw = lines[index]
+            line = raw.strip()
+            index += 1
+            if not line or line.startswith("//"):
+                continue
+            if line.startswith("/*"):
+                while "*/" not in line:
+                    if index >= second:
+                        fail()
+                    line = lines[index].strip()
+                    index += 1
+                if not line.endswith("*/"):
+                    fail()
+                continue
+            if line.startswith("%{") or line.startswith(
+                ("%init{", "%eof{", "%eofval{")
+            ):
+                if line.startswith("%{"):
+                    label, closer = "类代码", "%}"
+                elif line.startswith("%init{"):
+                    label, closer = "初始化代码", "%init}"
+                elif line.startswith("%eofval{"):
+                    label, closer = "文件结束值代码", "%eofval}"
+                else:
+                    label, closer = "文件结束代码", "%eof}"
+                if label in seen_options and label != "类代码":
+                    fail()
+                seen_options.add(label)
+                rest = line[line.index("{") + 1 :].strip()
+                if rest and rest != closer:
+                    fail()
+                if rest != closer:
+                    while index < second:
+                        inner = lines[index].strip()
+                        index += 1
+                        if inner == closer:
+                            break
+                    else:
+                        fail()
+                units.append(f"{label} {{ Java 代码 }}")
+                continue
+            if line.startswith("%"):
+                body = line[1:]
+                split = 0
+                while split < len(body) and (
+                    body[split].isalnum() or body[split] in "_"
+                ):
+                    split += 1
+                option, arg = body[:split], body[split:].strip()
+                if option in _JFLEX_FLAGS:
+                    if arg or option in seen_options:
+                        fail()
+                    seen_options.add(option)
+                    units.append(f"选项 %{option}")
+                elif option in ("state", "states", "xstate"):
+                    names = [check_id(name) for name in arg.replace(",", " ").split()]
+                    if not names:
+                        fail()
+                    for name in names:
+                        if name in states:
+                            fail()
+                        states.add(name)
+                    label = "独占状态" if option == "xstate" else "状态"
+                    units.append(f"{label}: " + ", ".join(names))
+                elif option in ("implements", "initthrow", "eofthrow", "yylexthrow"):
+                    names = [check_qualified(name.strip()) for name in arg.split(",")]
+                    if not names or not all(names):
+                        fail()
+                    units.append(f"选项 %{option} " + ", ".join(names))
+                elif option in _JFLEX_SINGLETONS:
+                    if option in seen_options or not arg:
+                        fail()
+                    seen_options.add(option)
+                    if option in ("class", "function"):
+                        check_id(arg)
+                    elif option == "extends":
+                        check_qualified(arg)
+                    elif option == "type":
+                        base = arg.split("<")[0]
+                        check_qualified(base)
+                        if "<" in arg and not arg.endswith(">"):
+                            fail()
+                    elif option == "buffer":
+                        if not arg.isdigit() or int(arg) <= 0:
+                            fail()
+                    elif option == "scanerror":
+                        if not (
+                            len(arg) >= 2 and arg.startswith('"') and arg.endswith('"')
+                        ):
+                            fail()
+                    units.append(f"选项 %{option} {arg}")
+                else:
+                    fail()
+                continue
+            # 宏定义：名 = 正则
+            if "=" not in line:
+                fail()
+            name, _, pattern = line.partition("=")
+            name, pattern = name.strip(), pattern.strip()
+            check_id(name)
+            if name in macros or not pattern:
+                fail()
+            compact = []
+            in_quote = in_class = False
+            pos = 0
+            while pos < len(pattern):
+                char = pattern[pos]
+                if char == "\\" and pos + 1 < len(pattern):
+                    compact.append(pattern[pos : pos + 2])
+                    pos += 2
+                    continue
+                if in_quote:
+                    if char == '"':
+                        in_quote = False
+                elif in_class:
+                    if char == "]":
+                        in_class = False
+                elif char == '"':
+                    in_quote = True
+                elif char == "[":
+                    in_class = True
+                elif char in " \t":
+                    pos += 1
+                    continue
+                compact.append(char)
+                pos += 1
+            if in_quote or in_class:
+                fail()
+            check_regex("".join(compact))
+            macros[name] = pattern
+            units.append(f"宏 {name} = {pattern}")
+        # 词法规则段（字符流：状态前缀/正则/动作块）
+        body = "\n".join(lines[second + 1 :])
+        size = len(body)
+        cursor = [0]
+
+        def skip_space() -> None:
+            while cursor[0] < size:
+                char = body[cursor[0]]
+                if char in " \t\r\n\v\f\ufeff":
+                    cursor[0] += 1
+                elif body.startswith("//", cursor[0]):
+                    end = body.find("\n", cursor[0])
+                    cursor[0] = size if end < 0 else end
+                elif body.startswith("/*", cursor[0]):
+                    end = body.find("*/", cursor[0] + 2)
+                    if end < 0:
+                        fail()
+                    cursor[0] = end + 2
+                else:
+                    return
+
+        def parse_action() -> None:
+            skip_space()
+            if cursor[0] >= size or body[cursor[0]] != "{":
+                fail()
+            depth = 0
+            while cursor[0] < size:
+                char = body[cursor[0]]
+                if body.startswith("//", cursor[0]):
+                    end = body.find("\n", cursor[0])
+                    cursor[0] = size if end < 0 else end
+                    continue
+                if body.startswith("/*", cursor[0]):
+                    end = body.find("*/", cursor[0] + 2)
+                    if end < 0:
+                        fail()
+                    cursor[0] = end + 2
+                    continue
+                if char in "\"'":
+                    quote = char
+                    cursor[0] += 1
+                    while cursor[0] < size and body[cursor[0]] != quote:
+                        if body[cursor[0]] == "\\":
+                            cursor[0] += 1
+                        elif body[cursor[0]] == "\n":
+                            fail()
+                        cursor[0] += 1
+                    if cursor[0] >= size:
+                        fail()
+                elif char == "{":
+                    depth += 1
+                elif char == "}":
+                    depth -= 1
+                    if depth == 0:
+                        cursor[0] += 1
+                        return
+                cursor[0] += 1
+            fail()
+
+        rules = 0
+        block_prefix = ""
+        while True:
+            skip_space()
+            if cursor[0] >= size:
+                break
+            if body[cursor[0]] == "}":
+                if not block_prefix:
+                    fail()
+                block_prefix = ""
+                cursor[0] += 1
+                continue
+            prefix = block_prefix
+            if body.startswith("<<EOF>>", cursor[0]):
+                pattern = "<<EOF>>"
+                cursor[0] += len(pattern)
+            else:
+                if body[cursor[0]] == "<":
+                    end = body.find(">", cursor[0])
+                    if end < 0:
+                        fail()
+                    inner = body[cursor[0] + 1 : end].strip()
+                    if inner == "*":
+                        prefix = "<*> "
+                    else:
+                        names = [check_id(name.strip()) for name in inner.split(",")]
+                        if not names or len(set(names)) != len(names):
+                            fail()
+                        for name in names:
+                            if name not in states:
+                                fail()
+                        prefix = "<" + ", ".join(names) + "> "
+                    cursor[0] = end + 1
+                    skip_space()
+                    if (
+                        cursor[0] < size
+                        and body[cursor[0]] == "{"
+                        and body[cursor[0] + 1 : cursor[0] + 2]
+                        in (" ", "\t", "\r", "\n")
+                    ):
+                        if block_prefix:
+                            fail()
+                        block_prefix = prefix
+                        cursor[0] += 1
+                        continue
+                    if body.startswith("<<EOF>>", cursor[0]):
+                        pattern = "<<EOF>>"
+                        cursor[0] += len(pattern)
+                    else:
+                        pattern = ""
+                else:
+                    pattern = ""
+                if not pattern:
+                    # 正则为连续记号：引号/字符类内可含空格，
+                    # 类外空白即与动作的分隔。
+                    start = cursor[0]
+                    in_quote = in_class = False
+                    while cursor[0] < size:
+                        char = body[cursor[0]]
+                        if char == "\\" and not in_quote:
+                            cursor[0] += 2
+                            continue
+                        if in_quote:
+                            if char == "\\":
+                                cursor[0] += 2
+                                continue
+                            if char == '"':
+                                in_quote = False
+                            elif char == "\n":
+                                fail()
+                        elif in_class:
+                            if char == "]":
+                                in_class = False
+                            elif char == "\n":
+                                fail()
+                        elif char == '"':
+                            in_quote = True
+                        elif char == "[":
+                            in_class = True
+                        elif char in " \t\r\n":
+                            break
+                        cursor[0] += 1
+                    if in_quote or in_class or cursor[0] == start:
+                        fail()
+                    pattern = body[start : cursor[0]]
+                    check_regex(pattern)
+            parse_action()
+            rules += 1
+            units.append(f"规则 {prefix}{pattern} {{ Java 代码 }}")
+        if not rules or block_prefix:
+            fail()
+    except (ValueError, IndexError, RecursionError):
+        return []
+    rendered = [f"JFlex 词法 {document.stem}", *units]
+    if len(rendered) > _MAX_JFLEX_LINES:
+        return []
+    if sum(len(line) for line in rendered) > _MAX_JFLEX_TEXT_CHARS:
+        return []
+    return rendered
+
+
+def _expand_jflex(document: Path) -> list[tuple[str, str]]:
+    """展开 JFlex 词法 → [(text, URL)]。
+
+    与 CUP 同缓存口径
+    （ADR-1095）：词法规格抽成单
+    个纯文本 .txt 进
+    typetype-import-jflex 缓
+    存；坏文件/无单元回 []，调用
+    方按空包承接。只读本地文件，
+    不调外部工具。行/字数封顶同
+    CUP。
+    """
+    if not document.name.lower().endswith(JFLEX_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-jflex")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "JFlex", _jflex_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -85418,6 +86026,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_cup(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(JFLEX_SUFFIXES):
+            # ADR-1095：JFlex 抽成单
+            # 个文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_jflex(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
