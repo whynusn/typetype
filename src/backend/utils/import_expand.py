@@ -2631,6 +2631,13 @@ ALEX_SUFFIXES = (".x",)
 # name.lower().endswith；形不
 # 符整份拒绝，不调外部工具。
 JJTREE_SUFFIXES = (".jjt",)
+# Lezer 后缀（ADR-1112）：.grammar
+# 是 CodeMirror 的 Lezer 解析器
+# 生成器文法（@top/@tokens）。
+# 判定一律
+# name.lower().endswith；形不
+# 符整份拒绝，不调外部工具。
+LEZER_SUFFIXES = (".grammar",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4274,6 +4281,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_jjtree(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(LEZER_SUFFIXES):
+                # ADR-1112：夹内 Lezer
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_lezer(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -94451,6 +94465,736 @@ def _expand_jjtree(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "jjtree", _jjtree_lines(document))
 
 
+# ---- Lezer 展开（ADR-1112） ----
+_MAX_LEZER_LINES = 100_000
+_MAX_LEZER_TEXT_CHARS = 16_000_000
+_LEZER_BUILTINS = frozenset(
+    {
+        "asciiLetter",
+        "asciiLowercase",
+        "asciiUppercase",
+        "digit",
+        "whitespace",
+        "eof",
+    }
+)
+_LEZER_PSEUDO_PROPS = frozenset(
+    {"name", "isGroup", "dialect", "dynamicPrecedence", "export"}
+)
+
+
+def _lezer_lines(document: Path) -> list[str]:
+    """一份 Lezer 文法 → 单元行（坏回空）。
+
+    .grammar 是 CodeMirror 的
+    Lezer 解析器生成器的文法
+    文件：至少一条 @top 顶层
+    规则，普通/模板规则（名后
+    可带 <参数> 与 [属性]，属
+    性含 @name/@isGroup/
+    @dialect/@dynamicPrecedence/
+    @export 等伪属性）、至多一
+    份 @precedence（名后可带
+    @left/@right/@cut）、@skip
+    跳过表达式（可带作用域规
+    则块）、@tokens 词法块
+    （词法规则、字面声明、
+    @precedence 词法优先级）、
+    @local tokens 局部词法块
+    （含至多一条 @else 兜
+    底）、@external tokens/
+    specialize/extend/prop 外
+    部声明、@context、至多一
+    份 @dialects 与 @detectDelim。
+    表达式含序列、| 选择、后
+    缀 ?/*/+、分组、字符串字
+    面、字符集 $[...]/![...]、
+    内置集 @digit 等、_ 任意字
+    符、!优先级标记、~歧义标
+    记、@specialize/@extend 特
+    化、模板调用与内联规则。
+    // 与 /* */ 注释。逐声明
+    带中文类别标签渲染、备选
+    逐行，只渲染不验证引用目
+    标存在，外部模块只标路径
+    不加载。编码走
+    decode_local_text 单点；文
+    件封顶 64MiB，行/字数封顶
+    同 JJTree。规则/词法/外部
+    词法名不许重复，字符范围
+    倒置、空选择支、双后缀、
+    未知指令/形态、未闭合整
+    份拒绝；不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count("\n") > _MAX_LEZER_LINES:
+        return []
+    if len(text) > _MAX_LEZER_TEXT_CHARS:
+        return []
+    try:
+        units = _lezer_parse(_LezerScanner(text))
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"Lezer 文法 {document.stem}", *units]
+    if len(lines) > _MAX_LEZER_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_LEZER_TEXT_CHARS:
+        return []
+    return lines
+
+
+class _LezerScanner:
+    """Lezer 文法的字符级扫描器。"""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.size = len(text)
+        self.pos = 0
+        self.units: list[str] = []
+        self.rules: set[str] = set()
+        self.tokens: set[str] = set()
+        self.externals: set[str] = set()
+        self.top_count = 0
+        self.saw_precedence = False
+        self.saw_dialects = False
+        self.saw_detect_delim = False
+
+    def fail(self) -> None:
+        raise ValueError("lezer")
+
+    def skip_space(self) -> None:
+        while self.pos < self.size:
+            char = self.text[self.pos]
+            if char.isspace():
+                self.pos += 1
+                continue
+            if self.text.startswith("//", self.pos):
+                end = self.text.find("\n", self.pos)
+                self.pos = self.size if end < 0 else end
+                continue
+            if self.text.startswith("/*", self.pos):
+                end = self.text.find("*/", self.pos + 2)
+                if end < 0:
+                    self.fail()
+                self.pos = end + 2
+                continue
+            return
+
+    def peek(self) -> str:
+        self.skip_space()
+        return self.text[self.pos] if self.pos < self.size else ""
+
+    def take(self, char: str) -> bool:
+        if self.peek() == char:
+            self.pos += 1
+            return True
+        return False
+
+    def expect(self, char: str) -> None:
+        if not self.take(char):
+            self.fail()
+
+    def parse_name(self) -> str:
+        self.skip_space()
+        start = self.pos
+        if start >= self.size or not (
+            self.text[start].isascii()
+            and (self.text[start].isalpha() or self.text[start] == "_")
+        ):
+            self.fail()
+        self.pos += 1
+        while self.pos < self.size:
+            char = self.text[self.pos]
+            if char.isascii() and (char.isalnum() or char == "_"):
+                self.pos += 1
+            else:
+                break
+        return self.text[start : self.pos]
+
+    def expect_word(self, word: str) -> None:
+        if self.parse_name() != word:
+            self.fail()
+
+    def parse_string(self) -> str:
+        self.skip_space()
+        if self.pos >= self.size or self.text[self.pos] not in "\"'":
+            self.fail()
+        quote = self.text[self.pos]
+        start = self.pos
+        self.pos += 1
+        while self.pos < self.size:
+            char = self.text[self.pos]
+            if char == quote:
+                self.pos += 1
+                return self.text[start : self.pos]
+            if char == "\n" or char == "\r":
+                self.fail()
+            if char == "\\":
+                self.pos += 1
+                if self.pos >= self.size or self.text[self.pos] in "\n\r":
+                    self.fail()
+            self.pos += 1
+        self.fail()
+        return ""
+
+    def _set_item(self) -> tuple[str, bool]:
+        if self.pos >= self.size:
+            self.fail()
+        char = self.text[self.pos]
+        if char == "\\":
+            if self.pos + 1 >= self.size:
+                self.fail()
+            item = self.text[self.pos : self.pos + 2]
+            self.pos += 2
+            return item, True
+        if char == "\n":
+            self.fail()
+        self.pos += 1
+        return char, False
+
+    def parse_char_set(self) -> str:
+        # 当前字符是 $ 或 !，其后是 [
+        start = self.pos
+        self.pos += 1
+        self.expect("[")
+        items = 0
+        while True:
+            if self.pos >= self.size:
+                self.fail()
+            if self.text[self.pos] == "]":
+                if not items:
+                    self.fail()
+                self.pos += 1
+                return self.text[start : self.pos]
+            first, first_escaped = self._set_item()
+            items += 1
+            if (
+                self.pos + 1 < self.size
+                and self.text[self.pos] == "-"
+                and self.text[self.pos + 1] != "]"
+            ):
+                self.pos += 1
+                last, last_escaped = self._set_item()
+                if not first_escaped and not last_escaped and ord(first) > ord(last):
+                    self.fail()
+
+    def parse_props(self) -> str:
+        self.expect("[")
+        props: list[str] = []
+        seen: set[str] = set()
+        while True:
+            pseudo = self.take("@")
+            name = self.parse_name()
+            if pseudo and name not in _LEZER_PSEUDO_PROPS:
+                self.fail()
+            key = ("@" if pseudo else "") + name
+            if key in seen:
+                self.fail()
+            seen.add(key)
+            rendered = key
+            if self.take("="):
+                rendered += "=" + self._prop_value()
+            props.append(rendered)
+            if self.take(","):
+                if self.peek() == "]":
+                    break
+                continue
+            break
+        self.expect("]")
+        return "[" + ", ".join(props) + "]"
+
+    def _prop_value(self) -> str:
+        char = self.peek()
+        if char in "\"'":
+            return self.parse_string()
+        if char == "{":
+            self.pos += 1
+            inner_char = self.peek()
+            if inner_char in "\"'":
+                inner = self.parse_string()
+            else:
+                inner = self.parse_name()
+            self.expect("}")
+            return "{" + inner + "}"
+        if char == "-" or char.isdigit():
+            start = self.pos
+            if char == "-":
+                self.pos += 1
+            digits = 0
+            while self.pos < self.size and self.text[self.pos].isdigit():
+                self.pos += 1
+                digits += 1
+            if not digits:
+                self.fail()
+            if (
+                self.pos + 1 < self.size
+                and self.text[self.pos] == "."
+                and self.text[self.pos + 1].isdigit()
+            ):
+                self.pos += 1
+                while self.pos < self.size and self.text[self.pos].isdigit():
+                    self.pos += 1
+            return self.text[start : self.pos]
+        return self.parse_name()
+
+    def parse_params(self) -> str:
+        self.expect("<")
+        params: list[str] = []
+        while True:
+            name = self.parse_name()
+            if name in params:
+                self.fail()
+            params.append(name)
+            if self.take(","):
+                continue
+            break
+        self.expect(">")
+        return "<" + ", ".join(params) + ">"
+
+    def parse_args(self) -> list[str]:
+        self.expect("<")
+        args: list[str] = []
+        while True:
+            alternatives = self.parse_choice()
+            args.append(" | ".join(alternatives))
+            if self.take(","):
+                continue
+            break
+        self.expect(">")
+        return args
+
+    def parse_choice(self) -> list[str]:
+        alternatives = [self.parse_sequence()]
+        while self.take("|"):
+            alternatives.append(self.parse_sequence())
+        for alternative in alternatives:
+            if not alternative:
+                self.fail()
+        return alternatives
+
+    def parse_sequence(self) -> str:
+        atoms: list[str] = []
+        while True:
+            char = self.peek()
+            if char in ("", "|", "}", ")", ",", ">"):
+                break
+            atom, marker = self.parse_atom()
+            suffix = self.peek()
+            if suffix in ("?", "*", "+"):
+                if marker:
+                    self.fail()
+                self.pos += 1
+                atom += suffix
+                if self.peek() in ("?", "*", "+"):
+                    self.fail()
+            atoms.append(atom)
+        return " ".join(atoms)
+
+    def parse_atom(self) -> tuple[str, bool]:
+        char = self.peek()
+        if char == "(":
+            self.pos += 1
+            alternatives = self.parse_choice()
+            self.expect(")")
+            return "(" + " | ".join(alternatives) + ")", False
+        if char in "\"'":
+            return self.parse_string(), False
+        if char == "$":
+            return self.parse_char_set(), False
+        if char == "!":
+            if self.text.startswith("![", self.pos):
+                return self.parse_char_set(), False
+            self.pos += 1
+            return "!" + self.parse_name(), True
+        if char == "~":
+            self.pos += 1
+            return "~" + self.parse_name(), True
+        if char == "@":
+            self.pos += 1
+            name = self.parse_name()
+            if name in ("specialize", "extend"):
+                props = ""
+                if self.peek() == "[":
+                    props = self.parse_props()
+                args = self.parse_args()
+                if len(args) != 2:
+                    self.fail()
+                return f"@{name}{props}<{', '.join(args)}>", False
+            if name in _LEZER_BUILTINS:
+                return "@" + name, False
+            self.fail()
+        if char == "_" and not (
+            self.pos + 1 < self.size
+            and self.text[self.pos + 1].isascii()
+            and (self.text[self.pos + 1].isalnum() or self.text[self.pos + 1] == "_")
+        ):
+            self.pos += 1
+            return "_", False
+        name = self.parse_name()
+        params = ""
+        props = ""
+        if self.peek() == "<":
+            # 模板调用或带参数的内联规则：
+            # 先按参数名表试探，{ 紧随其
+            # 后才是定义；试探失败回退。
+            saved = self.pos
+            try:
+                params = self.parse_params()
+            except ValueError:
+                params = ""
+                self.pos = saved
+            if params and self.peek() == "{":
+                return self._inline_rule(name, params, props), False
+            if params:
+                self.pos = saved
+                params = ""
+            args = self.parse_args()
+            return f"{name}<{', '.join(args)}>", False
+        if self.peek() == "[":
+            props = self.parse_props()
+            if self.peek() != "{":
+                self.fail()
+            return self._inline_rule(name, params, props), False
+        if self.peek() == "{":
+            return self._inline_rule(name, params, props), False
+        return name, False
+
+    def _inline_rule(self, name: str, params: str, props: str) -> str:
+        if name in self.rules or name in self.tokens or name in self.externals:
+            self.fail()
+        self.rules.add(name)
+        alternatives = self.parse_body()
+        return f"{name}{params}{props} {{ {' | '.join(alternatives)} }}"
+
+    def parse_body(self) -> list[str]:
+        self.expect("{")
+        if self.peek() == "}":
+            self.fail()
+        alternatives = self.parse_choice()
+        self.expect("}")
+        return alternatives
+
+    def parse_rule(self, label: str, registry: set[str]) -> None:
+        name = self.parse_name()
+        if name in self.rules or name in self.tokens or name in self.externals:
+            # 局部词法块用独立登记表，
+            # 允许与全局同名（见调用方
+            # 传入的 registry 不是全局
+            # 三表之一时跳过全局检查）。
+            if registry is self.rules or registry is self.tokens:
+                self.fail()
+        if name in registry:
+            self.fail()
+        registry.add(name)
+        params = ""
+        props = ""
+        for _ in range(2):
+            char = self.peek()
+            if char == "<" and not params:
+                params = self.parse_params()
+            elif char == "[" and not props:
+                props = self.parse_props()
+            else:
+                break
+        alternatives = self.parse_body()
+        self.units.append(f"{label} {name}{params}{props}:")
+        self.units.extend(f"  备选 {alt}" for alt in alternatives)
+        self.units.append("结束")
+
+
+def _lezer_parse_precedence(scanner: _LezerScanner, top: bool) -> None:
+    scanner.expect("{")
+    items: list[str] = []
+    seen: set[str] = set()
+    while True:
+        if top:
+            name = scanner.parse_name()
+            if name in seen:
+                scanner.fail()
+            seen.add(name)
+            rendered = name
+            if scanner.take("@"):
+                assoc = scanner.parse_name()
+                if assoc not in ("left", "right", "cut"):
+                    scanner.fail()
+                rendered += " @" + assoc
+            items.append(rendered)
+        else:
+            char = scanner.peek()
+            if char in "\"'":
+                items.append(scanner.parse_string())
+            else:
+                name = scanner.parse_name()
+                if scanner.peek() == "<":
+                    args = scanner.parse_args()
+                    name += f"<{', '.join(args)}>"
+                items.append(name)
+        if scanner.take(","):
+            if scanner.peek() == "}":
+                break
+            continue
+        break
+    scanner.expect("}")
+    label = "优先级" if top else "词法优先级"
+    scanner.units.append(f"{label} {', '.join(items)}")
+
+
+def _lezer_parse_token_block(scanner: _LezerScanner, local: bool) -> None:
+    scanner.expect("{")
+    registry: set[str] = set() if local else scanner.tokens
+    label = "局部词法" if local else "词法"
+    count = 0
+    saw_else = False
+    while scanner.peek() != "}":
+        if scanner.peek() == "":
+            scanner.fail()
+        if scanner.take("@"):
+            directive = scanner.parse_name()
+            if directive == "precedence" and not local:
+                _lezer_parse_precedence(scanner, top=False)
+                count += 1
+                continue
+            if directive == "else" and local and not saw_else:
+                saw_else = True
+                name = scanner.parse_name()
+                if name in registry:
+                    scanner.fail()
+                registry.add(name)
+                scanner.units.append(f"局部词法兜底 {name}")
+                count += 1
+                continue
+            scanner.fail()
+        if scanner.peek() in "\"'":
+            literal = scanner.parse_string()
+            props = ""
+            if scanner.peek() == "[":
+                props = scanner.parse_props()
+            scanner.units.append(f"{label}字面 {literal}{props}")
+            count += 1
+            continue
+        scanner.parse_rule(label, registry)
+        count += 1
+    scanner.expect("}")
+    if not count:
+        scanner.fail()
+
+
+def _lezer_parse_skip(scanner: _LezerScanner) -> None:
+    scanner.expect("{")
+    if scanner.peek() == "}":
+        scanner.pos += 1
+        expression = ""
+    else:
+        expression = " | ".join(scanner.parse_choice())
+        scanner.expect("}")
+    if scanner.peek() == "{":
+        scanner.pos += 1
+        scanner.units.append(f"跳过 {expression or '（无）'}:")
+        count = 0
+        while scanner.peek() != "}":
+            if scanner.peek() == "":
+                scanner.fail()
+            scanner.parse_rule("规则", scanner.rules)
+            count += 1
+        scanner.expect("}")
+        if not count:
+            scanner.fail()
+        scanner.units.append("结束")
+        return
+    if not expression:
+        scanner.fail()
+    scanner.units.append(f"跳过 {expression}")
+
+
+def _lezer_parse_external(scanner: _LezerScanner) -> None:
+    kind = scanner.parse_name()
+    if kind == "tokens":
+        name = scanner.parse_name()
+        scanner.expect_word("from")
+        path = scanner.parse_string()
+        scanner.expect("{")
+        items: list[str] = []
+        while scanner.peek() != "}":
+            if scanner.peek() == "":
+                scanner.fail()
+            if scanner.take("@"):
+                if scanner.parse_name() != "conflict":
+                    scanner.fail()
+                scanner.expect("{")
+                while True:
+                    conflict = scanner.parse_name()
+                    items.append(f"  冲突 {conflict}")
+                    if scanner.take(","):
+                        if scanner.peek() == "}":
+                            break
+                        continue
+                    break
+                scanner.expect("}")
+            else:
+                token = scanner.parse_name()
+                if (
+                    token in scanner.rules
+                    or token in scanner.tokens
+                    or token in scanner.externals
+                ):
+                    scanner.fail()
+                scanner.externals.add(token)
+                props = ""
+                if scanner.peek() == "[":
+                    props = scanner.parse_props()
+                items.append(f"  词法 {token}{props}")
+            if scanner.take(","):
+                continue
+            if scanner.peek() != "}" and not items[-1].startswith("  冲突"):
+                scanner.fail()
+        scanner.expect("}")
+        if not any(item.startswith("  词法") for item in items):
+            scanner.fail()
+        scanner.units.append(f"外部词法 {name} 自 {path}:")
+        scanner.units.extend(items)
+        scanner.units.append("结束")
+        return
+    if kind in ("specialize", "extend"):
+        scanner.expect("{")
+        base = scanner.parse_name()
+        scanner.expect("}")
+        func = scanner.parse_name()
+        scanner.expect_word("from")
+        path = scanner.parse_string()
+        scanner.expect("{")
+        items = []
+        while True:
+            token = scanner.parse_name()
+            if (
+                token in scanner.rules
+                or token in scanner.tokens
+                or token in scanner.externals
+            ):
+                scanner.fail()
+            scanner.externals.add(token)
+            items.append(f"  词法 {token}")
+            if scanner.take(","):
+                if scanner.peek() == "}":
+                    break
+                continue
+            break
+        scanner.expect("}")
+        label = "外部特化" if kind == "specialize" else "外部扩展"
+        scanner.units.append(f"{label} {base} 经 {func} 自 {path}:")
+        scanner.units.extend(items)
+        scanner.units.append("结束")
+        return
+    if kind == "prop":
+        name = scanner.parse_name()
+        alias = ""
+        saved = scanner.pos
+        try:
+            word = scanner.parse_name()
+        except ValueError:
+            word = ""
+            scanner.pos = saved
+        if word == "as":
+            alias = " as " + scanner.parse_name()
+        elif word == "from":
+            scanner.pos = saved
+        else:
+            scanner.fail()
+        scanner.expect_word("from")
+        path = scanner.parse_string()
+        scanner.units.append(f"外部属性 {name}{alias} 自 {path}")
+        return
+    scanner.fail()
+
+
+def _lezer_parse(scanner: _LezerScanner) -> list[str]:
+    while scanner.peek() != "":
+        if scanner.take("@"):
+            directive = scanner.parse_name()
+            if directive == "top":
+                scanner.top_count += 1
+                scanner.parse_rule("顶层规则", scanner.rules)
+            elif directive == "precedence":
+                if scanner.saw_precedence:
+                    scanner.fail()
+                scanner.saw_precedence = True
+                _lezer_parse_precedence(scanner, top=True)
+            elif directive == "skip":
+                _lezer_parse_skip(scanner)
+            elif directive == "tokens":
+                _lezer_parse_token_block(scanner, local=False)
+            elif directive == "local":
+                scanner.expect_word("tokens")
+                _lezer_parse_token_block(scanner, local=True)
+            elif directive == "external":
+                _lezer_parse_external(scanner)
+            elif directive == "context":
+                name = scanner.parse_name()
+                scanner.expect_word("from")
+                path = scanner.parse_string()
+                scanner.units.append(f"上下文 {name} 自 {path}")
+            elif directive == "dialects":
+                if scanner.saw_dialects:
+                    scanner.fail()
+                scanner.saw_dialects = True
+                scanner.expect("{")
+                names: list[str] = []
+                while True:
+                    name = scanner.parse_name()
+                    if name in names:
+                        scanner.fail()
+                    names.append(name)
+                    if scanner.take(","):
+                        if scanner.peek() == "}":
+                            break
+                        continue
+                    break
+                scanner.expect("}")
+                scanner.units.append(f"方言 {', '.join(names)}")
+            elif directive == "detectDelim":
+                if scanner.saw_detect_delim:
+                    scanner.fail()
+                scanner.saw_detect_delim = True
+                scanner.units.append("自动检测分隔符")
+            else:
+                scanner.fail()
+            continue
+        scanner.parse_rule("规则", scanner.rules)
+    if not scanner.top_count:
+        scanner.fail()
+    return scanner.units
+
+
+def _expand_lezer(document: Path) -> list[tuple[str, str]]:
+    """展开 Lezer 文法 → [(text, URL)]。
+
+    与 JJTree 同缓存口径
+    （ADR-1112）：文法抽成单个
+    纯文本 .txt 进
+    typetype-import-lezer 缓
+    存；坏文件/无 @top 规则回
+    []，调用方按空包承接。只读
+    本地文件，不调外部工具。行
+    /字数封顶同 JJTree。
+    """
+    if not document.name.lower().endswith(LEZER_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-lezer")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "lezer", _lezer_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -96877,6 +97621,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_jjtree(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(LEZER_SUFFIXES):
+            # ADR-1112：Lezer 抽成单个
+            # 文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_lezer(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
