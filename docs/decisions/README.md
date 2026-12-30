@@ -1144,6 +1144,7 @@
 | 1125 | [场景 click 等可见 + 弹窗摘要条件等待](./1125-click-waits-visible.md) | 2026-12-31 | accepted |
 | 1126 | [RTTM .rttm 导入](./1126-rttm-import.md) | 2026-12-31 | accepted |
 | 1127 | [UEM .uem 导入](./1127-uem-import.md) | 2026-12-31 | accepted |
+| 1128 | [TRN .trn 导入](./1128-trn-import.md) | 2026-12-31 | accepted |
 
 ---
 

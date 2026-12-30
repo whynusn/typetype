@@ -2749,6 +2749,14 @@ RTTM_SUFFIXES = (".rttm",)
 # name.lower().endswith；形不
 # 符整份拒绝，不调外部工具。
 UEM_SUFFIXES = (".uem",)
+# TRN 后缀（ADR-1128）：
+# .trn 是 NIST sclite 转写
+# （逐行「转写词… (句id)」，
+# ;; 注释，句 id 全文唯一）。
+# 判定一律
+# name.lower().endswith；形不
+# 符整份拒绝，不调外部工具。
+TRN_SUFFIXES = (".trn",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4497,6 +4505,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_uem(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(TRN_SUFFIXES):
+                # ADR-1128：夹内 TRN
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_trn(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -99987,6 +100002,114 @@ def _expand_uem(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "uem", _uem_lines(document))
 
 
+# ---- TRN 展开（ADR-1128） ----
+_MAX_TRN_LINES = 100_000
+_MAX_TRN_TEXT_CHARS = 16_000_000
+
+
+def _trn_parse(text: str) -> list[str]:
+    """TRN 文本 → 单元行（坏抛 ValueError）。"""
+    units = []
+    seen_ids = set()
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(";;"):
+            continue
+        if not line.endswith(")"):
+            raise ValueError("record shape")
+        transcript, sep, tail = line.rpartition(" (")
+        utt_id = tail[:-1]
+        if not sep or not transcript or not utt_id:
+            raise ValueError("record shape")
+        if "(" in transcript or ")" in transcript:
+            raise ValueError("transcript paren")
+        if not transcript.isprintable():
+            raise ValueError("transcript")
+        if (
+            not utt_id.isprintable()
+            or any(ch.isspace() for ch in utt_id)
+            or "/" in utt_id
+            or chr(92) in utt_id
+            or "(" in utt_id
+            or ")" in utt_id
+        ):
+            raise ValueError("identifier")
+        if utt_id in seen_ids:
+            raise ValueError("duplicate id")
+        seen_ids.add(utt_id)
+        units.append(f"句 {utt_id}：{transcript}")
+    if not units:
+        raise ValueError("no utterance")
+    return units
+
+
+def _trn_lines(document: Path) -> list[str]:
+    """一份 NIST TRN 转写 → 单元行（坏回空）。
+
+    .trn 是 NIST sclite
+    评分的转写格式：逐行
+    「转写词… (句id)」，
+    句 id 在行尾括号内、
+    全文唯一且不带路径分
+    隔符，转写本身不带括
+    号；;; 注释与空行忽
+    略。只渲染不做评分。
+    编码走
+    decode_local_text 单
+    点；文件封顶 64MiB，
+    行/字数封顶同 UEM。
+    未知形态整份拒绝；不
+    调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_TRN_LINES:
+        return []
+    if len(text) > _MAX_TRN_TEXT_CHARS:
+        return []
+    try:
+        units = _trn_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"NIST TRN 转写 {document.stem}", *units]
+    if len(lines) > _MAX_TRN_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_TRN_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_trn(document: Path) -> list[tuple[str, str]]:
+    """展开 NIST TRN 转写 → [(text, URL)]。
+
+    与 UEM 同缓存口径
+    （ADR-1128）：转写抽
+    成单个纯文本 .txt 进
+    typetype-import-trn
+    缓存；坏文件/形态对不
+    上回 []，调用方按空包
+    承接。只读本地文件，
+    不调外部工具。行/字数
+    封顶同 UEM。
+    """
+    if not document.name.lower().endswith(TRN_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-trn")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "trn", _trn_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -102563,6 +102686,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_uem(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(TRN_SUFFIXES):
+            # ADR-1128：TRN 抽成单个
+            # 文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_trn(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
