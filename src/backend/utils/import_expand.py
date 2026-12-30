@@ -2652,6 +2652,13 @@ LEMON_SUFFIXES = (".lemon",)
 # name.lower().endswith；形不
 # 符整份拒绝，不调外部工具。
 PEGEN_SUFFIXES = (".gram",)
+# Marpa 后缀（ADR-1115）：.slif
+# 是 Marpa 的 Scanless DSL
+# 文法（G1 ::= / L0 ~）。
+# 判定一律
+# name.lower().endswith；形不
+# 符整份拒绝，不调外部工具。
+MARPA_SUFFIXES = (".slif",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4316,6 +4323,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_pegen(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(MARPA_SUFFIXES):
+                # ADR-1115：夹内 Marpa
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_marpa(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -96135,6 +96149,648 @@ def _expand_pegen(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "pegen", _pegen_lines(document))
 
 
+# ---- Marpa 展开（ADR-1115） ----
+_MAX_MARPA_LINES = 100_000
+_MAX_MARPA_TEXT_CHARS = 16_000_000
+_MARPA_ADVERBS = frozenset(
+    {
+        "action",
+        "bless",
+        "rank",
+        "assoc",
+        "pause",
+        "event",
+        "separator",
+        "proper",
+        "null-ranking",
+        "latm",
+        "forgiving",
+        "priority",
+        "name",
+    }
+)
+_MARPA_G1_ADVERBS = frozenset(
+    {"action", "bless", "rank", "assoc", "name", "null-ranking"}
+)
+_MARPA_QUANTIFIED_ADVERBS = _MARPA_G1_ADVERBS | {"separator", "proper"}
+_MARPA_LEXEME_ADVERBS = frozenset({"pause", "event", "priority", "latm", "forgiving"})
+
+
+def _marpa_lines(document: Path) -> list[str]:
+    """一份 Marpa 文法 → 单元行（坏回空）。
+
+    .slif 是 Marpa 的 Scanless
+    DSL 文法文件：G1 规则
+    （符号 ::= 分支序列，分支
+    以 | 分隔、|| 分隔低优先
+    级分支，分支是符号/尖括
+    号符号/'字面量' 序列加可
+    选副词 action/bless/rank/
+    assoc/name/null-ranking；
+    量词规则 符号 ::= 条目+
+    或条目*，可带 separator/
+    proper 副词）、L0 词素规
+    则（符号 ~ 模式序列，模
+    式含符号/'字面量'/字符类
+    [...] 与量词 ?/*/+，分支
+    以 | 分隔）、声明含
+    :start ::= 符号、:default
+    ::= 副词、lexeme default
+    = 副词、discard default =
+    event 副词、:discard ~ 模
+    式、:lexeme ~ 符号加副词、
+    event 名字 = completed/
+    predicted/nulled 符号、
+    inaccessible is ok/warn/
+    fatal by default。# 注释。
+    逐件带中文类别标签渲染，
+    只渲染不验证引用目标存
+    在、不执行动作。编码走
+    decode_local_text 单点；
+    文件封顶 64MiB，行/字数
+    封顶同 Pegen。单例声明、
+    事件名、:lexeme 符号、同
+    一分支内副词不许重复，
+    G1 与 L0 同名左部不许并
+    存，未知声明/副词/形态、
+    空分支、未闭合整份拒绝；
+    不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count("\n") > _MAX_MARPA_LINES:
+        return []
+    if len(text) > _MAX_MARPA_TEXT_CHARS:
+        return []
+    try:
+        units = _marpa_parse(_MarpaScanner(text))
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"Marpa 文法 {document.stem}", *units]
+    if len(lines) > _MAX_MARPA_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_MARPA_TEXT_CHARS:
+        return []
+    return lines
+
+
+class _MarpaScanner:
+    """Marpa 文法的字符级扫描器。"""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.size = len(text)
+        self.pos = 0
+        self.units: list[str] = []
+        self.singletons: set[str] = set()
+        self.event_names: set[str] = set()
+        self.lexeme_decls: set[str] = set()
+        self.discards: set[str] = set()
+        self.g1_names: set[str] = set()
+        self.l0_names: set[str] = set()
+        self.rule_count = 0
+
+    def fail(self) -> None:
+        raise ValueError("marpa")
+
+    def skip_space(self) -> None:
+        while self.pos < self.size:
+            char = self.text[self.pos]
+            if char in " \t\r\n\v\f\ufeff":
+                self.pos += 1
+                continue
+            if char == "#":
+                end = self.text.find("\n", self.pos)
+                self.pos = self.size if end < 0 else end
+                continue
+            break
+
+    def peek(self) -> str:
+        self.skip_space()
+        if self.pos >= self.size:
+            return ""
+        return self.text[self.pos]
+
+    def starts(self, token: str) -> bool:
+        self.skip_space()
+        return self.text.startswith(token, self.pos)
+
+    def expect(self, token: str) -> None:
+        if not self.starts(token):
+            self.fail()
+        self.pos += len(token)
+
+    def ident(self) -> str:
+        self.skip_space()
+        start = self.pos
+        if start >= self.size or not (
+            self.text[start].isalpha() or self.text[start] == "_"
+        ):
+            self.fail()
+        self.pos += 1
+        while self.pos < self.size and (
+            self.text[self.pos].isalnum() or self.text[self.pos] == "_"
+        ):
+            self.pos += 1
+        name = self.text[start : self.pos]
+        if not name.isascii():
+            self.fail()
+        return name
+
+    def symbol(self) -> str:
+        self.skip_space()
+        if self.pos < self.size and self.text[self.pos] == "<":
+            end = self.text.find(">", self.pos + 1)
+            if end < 0:
+                self.fail()
+            inner = self.text[self.pos + 1 : end].strip()
+            if (
+                not inner
+                or "\n" in inner
+                or "<" in inner
+                or "#" in inner
+                or "'" in inner
+            ):
+                self.fail()
+            self.pos = end + 1
+            return f"<{inner}>"
+        return self.ident()
+
+    def string(self) -> str:
+        self.skip_space()
+        if self.pos >= self.size or self.text[self.pos] != "'":
+            self.fail()
+        start = self.pos
+        self.pos += 1
+        seen = False
+        while self.pos < self.size:
+            char = self.text[self.pos]
+            if char == "'":
+                self.pos += 1
+                if not seen:
+                    self.fail()
+                return self.text[start : self.pos]
+            if char == "\n":
+                self.fail()
+            if char == "\\":
+                if self.pos + 1 >= self.size or self.text[self.pos + 1] == "\n":
+                    self.fail()
+                seen = True
+                self.pos += 2
+                continue
+            seen = True
+            self.pos += 1
+        self.fail()
+        return ""
+
+    def char_class(self) -> str:
+        self.skip_space()
+        if self.pos >= self.size or self.text[self.pos] != "[":
+            self.fail()
+        start = self.pos
+        self.pos += 1
+        if self.pos < self.size and self.text[self.pos] == "^":
+            self.pos += 1
+        seen = False
+        while self.pos < self.size:
+            char = self.text[self.pos]
+            if char == "]" and seen:
+                self.pos += 1
+                return self.text[start : self.pos]
+            if char == "\n":
+                self.fail()
+            if char == "\\":
+                if self.pos + 1 >= self.size or self.text[self.pos + 1] == "\n":
+                    self.fail()
+                seen = True
+                self.pos += 2
+                continue
+            if self.text.startswith("[:", self.pos):
+                end = self.text.find(":]", self.pos + 2)
+                if end < 0:
+                    self.fail()
+                inner = self.text[self.pos + 2 : end].lstrip("^")
+                if not inner.isalpha() or not inner.isascii():
+                    self.fail()
+                seen = True
+                self.pos = end + 2
+                continue
+            if char == "[":
+                self.fail()
+            seen = True
+            self.pos += 1
+        self.fail()
+        return ""
+
+    def integer(self) -> str:
+        self.skip_space()
+        start = self.pos
+        if self.pos < self.size and self.text[self.pos] == "-":
+            self.pos += 1
+        digits = self.pos
+        while self.pos < self.size and self.text[self.pos].isdigit():
+            self.pos += 1
+        if self.pos == digits:
+            self.fail()
+        return self.text[start : self.pos]
+
+    def adjacent_quantifier(self, allowed: str) -> str:
+        # 量词须紧贴条目（不跳空白）：
+        # "B + C" 不是量词规则。
+        if self.pos < self.size and self.text[self.pos] in allowed:
+            quantifier = self.text[self.pos]
+            self.pos += 1
+            return quantifier
+        return ""
+
+
+def _marpa_adverb_key(scanner: _MarpaScanner) -> str:
+    """当前位置是副词（关键字 =>）则回关键字。"""
+    saved = scanner.pos
+    try:
+        scanner.skip_space()
+        if scanner.text.startswith("null-ranking", scanner.pos):
+            scanner.pos += len("null-ranking")
+            if scanner.starts("=>"):
+                return "null-ranking"
+            return ""
+        name = scanner.ident()
+        if name in _MARPA_ADVERBS and scanner.starts("=>"):
+            return name
+        return ""
+    except ValueError:
+        return ""
+    finally:
+        scanner.pos = saved
+
+
+def _marpa_at_statement(scanner: _MarpaScanner) -> bool:
+    """当前位置是下一条语句的开头。"""
+    saved = scanner.pos
+    try:
+        char = scanner.peek()
+        if not char:
+            return True
+        if char == ":":
+            return True
+        if char == "<":
+            scanner.symbol()
+            return scanner.starts("::=") or scanner.peek() == "~"
+        name = scanner.ident()
+        if scanner.starts("::=") or scanner.peek() == "~":
+            return True
+        if name in ("lexeme", "discard"):
+            try:
+                if scanner.ident() == "default":
+                    return scanner.peek() == "="
+            except ValueError:
+                pass
+            scanner.pos = saved
+            scanner.ident()
+        elif name == "inaccessible":
+            try:
+                return scanner.ident() == "is"
+            except ValueError:
+                return False
+        elif name == "event":
+            try:
+                if scanner.peek() == "'":
+                    scanner.string()
+                else:
+                    scanner.ident()
+                if scanner.peek() != "=" or scanner.starts("=>"):
+                    return False
+                scanner.expect("=")
+                return scanner.ident() in ("completed", "predicted", "nulled")
+            except ValueError:
+                return False
+        return scanner.starts("::=") or scanner.peek() == "~"
+    except ValueError:
+        return False
+    finally:
+        scanner.pos = saved
+
+
+def _marpa_adverb_value(scanner: _MarpaScanner, key: str) -> str:
+    if key == "action":
+        if scanner.peek() == "[":
+            scanner.expect("[")
+            names = [scanner.ident()]
+            while scanner.peek() == ",":
+                scanner.expect(",")
+                names.append(scanner.ident())
+            scanner.expect("]")
+            if len(set(names)) != len(names):
+                scanner.fail()
+            return f"[{', '.join(names)}]"
+        if scanner.starts("::"):
+            scanner.expect("::")
+            return f"::{scanner.ident()}"
+        value = scanner.ident()
+        while scanner.starts("::"):
+            scanner.expect("::")
+            value += f"::{scanner.ident()}"
+        return value
+    if key == "bless":
+        value = scanner.ident()
+        while scanner.starts("::"):
+            scanner.expect("::")
+            value += f"::{scanner.ident()}"
+        return value
+    if key in ("rank", "priority"):
+        return scanner.integer()
+    if key == "assoc":
+        value = scanner.ident()
+        if value not in ("left", "right", "group"):
+            scanner.fail()
+        return value
+    if key == "pause":
+        value = scanner.ident()
+        if value not in ("before", "after"):
+            scanner.fail()
+        return value
+    if key == "null-ranking":
+        value = scanner.ident()
+        if value not in ("high", "low"):
+            scanner.fail()
+        return value
+    if key in ("proper", "latm", "forgiving"):
+        value = scanner.integer()
+        if value not in ("0", "1"):
+            scanner.fail()
+        return value
+    if key == "event":
+        return scanner.string() if scanner.peek() == "'" else scanner.ident()
+    if key == "separator":
+        return scanner.string() if scanner.peek() == "'" else scanner.symbol()
+    if key == "name":
+        return scanner.string() if scanner.peek() == "'" else scanner.ident()
+    scanner.fail()
+    return ""
+
+
+def _marpa_adverbs(scanner: _MarpaScanner, allowed: frozenset[str]) -> list[str]:
+    rendered = []
+    seen: set[str] = set()
+    while True:
+        key = _marpa_adverb_key(scanner)
+        if not key:
+            return rendered
+        if key not in allowed or key in seen:
+            scanner.fail()
+        seen.add(key)
+        scanner.skip_space()
+        scanner.pos += len(key)
+        scanner.expect("=>")
+        rendered.append(f"{key} => {_marpa_adverb_value(scanner, key)}")
+
+
+def _marpa_g1_rule(scanner: _MarpaScanner, lhs: str) -> None:
+    if lhs in scanner.l0_names:
+        scanner.fail()
+    scanner.g1_names.add(lhs)
+    scanner.expect("::=")
+    alternatives: list[tuple[str, str]] = []
+    separator = ""
+    while True:
+        items: list[str] = []
+        quantified = False
+        while True:
+            char = scanner.peek()
+            if not char or char == "|":
+                break
+            if _marpa_adverb_key(scanner) or _marpa_at_statement(scanner):
+                break
+            item = scanner.string() if char == "'" else scanner.symbol()
+            quantifier = scanner.adjacent_quantifier("+*")
+            if quantifier:
+                if items:
+                    scanner.fail()
+                items.append(item + quantifier)
+                quantified = True
+                break
+            items.append(item)
+        if not items:
+            scanner.fail()
+        allowed = _MARPA_QUANTIFIED_ADVERBS if quantified else _MARPA_G1_ADVERBS
+        rendered = " ".join(items + _marpa_adverbs(scanner, allowed))
+        alternatives.append((separator, rendered))
+        if scanner.starts("||"):
+            if quantified:
+                scanner.fail()
+            scanner.expect("||")
+            separator = " || "
+            continue
+        if scanner.peek() == "|":
+            if quantified:
+                scanner.fail()
+            scanner.expect("|")
+            separator = " | "
+            continue
+        break
+    body = "".join(sep + alt for sep, alt in alternatives)
+    scanner.units.append(f"规则 {lhs} ::= {body}")
+    scanner.rule_count += 1
+
+
+def _marpa_l0_alternatives(scanner: _MarpaScanner) -> str:
+    alternatives = []
+    while True:
+        items: list[str] = []
+        while True:
+            char = scanner.peek()
+            if not char or char == "|":
+                break
+            if _marpa_adverb_key(scanner) or _marpa_at_statement(scanner):
+                break
+            if char == "'":
+                item = scanner.string()
+            elif char == "[":
+                item = scanner.char_class()
+            else:
+                item = scanner.symbol()
+            items.append(item + scanner.adjacent_quantifier("+*?"))
+        if not items:
+            scanner.fail()
+        alternatives.append(" ".join(items))
+        if scanner.starts("||"):
+            scanner.fail()
+        if scanner.peek() == "|":
+            scanner.expect("|")
+            continue
+        return " | ".join(alternatives)
+
+
+def _marpa_l0_rule(scanner: _MarpaScanner, lhs: str) -> None:
+    if lhs in scanner.g1_names:
+        scanner.fail()
+    scanner.l0_names.add(lhs)
+    scanner.expect("~")
+    body = _marpa_l0_alternatives(scanner)
+    scanner.units.append(f"词素 {lhs} ~ {body}")
+
+
+def _marpa_singleton(scanner: _MarpaScanner, name: str) -> None:
+    if name in scanner.singletons:
+        scanner.fail()
+    scanner.singletons.add(name)
+
+
+def _marpa_directive(scanner: _MarpaScanner) -> None:
+    scanner.expect(":")
+    name = scanner.ident()
+    if name == "start":
+        _marpa_singleton(scanner, name)
+        scanner.expect("::=")
+        scanner.units.append(f"起始符号 {scanner.symbol()}")
+        return
+    if name == "default":
+        _marpa_singleton(scanner, name)
+        scanner.expect("::=")
+        adverbs = _marpa_adverbs(scanner, frozenset({"action", "bless"}))
+        if not adverbs:
+            scanner.fail()
+        scanner.units.append(f"默认 {' '.join(adverbs)}")
+        return
+    if name == "discard":
+        scanner.expect("~")
+        body = _marpa_l0_alternatives(scanner)
+        adverbs = _marpa_adverbs(scanner, frozenset({"event"}))
+        rendered = "丢弃 " + body
+        if adverbs:
+            rendered += " " + " ".join(adverbs)
+        if rendered in scanner.discards:
+            scanner.fail()
+        scanner.discards.add(rendered)
+        scanner.units.append(rendered)
+        return
+    if name == "lexeme":
+        scanner.expect("~")
+        symbol = scanner.symbol()
+        if symbol in scanner.lexeme_decls:
+            scanner.fail()
+        scanner.lexeme_decls.add(symbol)
+        adverbs = _marpa_adverbs(scanner, _MARPA_LEXEME_ADVERBS)
+        rendered = f"词素声明 {symbol}"
+        if adverbs:
+            rendered += " " + " ".join(adverbs)
+        scanner.units.append(rendered)
+        return
+    scanner.fail()
+
+
+def _marpa_statement(scanner: _MarpaScanner) -> None:
+    if scanner.peek() == ":":
+        _marpa_directive(scanner)
+        return
+    saved = scanner.pos
+    name = ""
+    if scanner.peek() != "<":
+        name = scanner.ident()
+    if name in ("lexeme", "discard"):
+        try:
+            is_default = scanner.ident() == "default"
+        except ValueError:
+            is_default = False
+        if is_default:
+            _marpa_singleton(scanner, f"{name} default")
+            if scanner.peek() != "=" or scanner.starts("=>"):
+                scanner.fail()
+            scanner.expect("=")
+            allowed = (
+                frozenset({"action", "latm", "forgiving"})
+                if name == "lexeme"
+                else frozenset({"event"})
+            )
+            adverbs = _marpa_adverbs(scanner, allowed)
+            if not adverbs:
+                scanner.fail()
+            label = "词素默认" if name == "lexeme" else "丢弃默认"
+            scanner.units.append(f"{label} {' '.join(adverbs)}")
+            return
+        scanner.pos = saved
+    elif name == "inaccessible":
+        try:
+            is_statement = scanner.ident() == "is"
+        except ValueError:
+            is_statement = False
+        if is_statement:
+            _marpa_singleton(scanner, name)
+            level = scanner.ident()
+            if level not in ("ok", "warn", "fatal"):
+                scanner.fail()
+            if scanner.ident() != "by" or scanner.ident() != "default":
+                scanner.fail()
+            scanner.units.append(f"不可达符号默认 {level}")
+            return
+        scanner.pos = saved
+    elif name == "event":
+        try:
+            event_name = scanner.string() if scanner.peek() == "'" else scanner.ident()
+            if scanner.peek() != "=" or scanner.starts("=>"):
+                raise ValueError("marpa")
+            scanner.expect("=")
+            kind = scanner.ident()
+            if kind not in ("completed", "predicted", "nulled"):
+                raise ValueError("marpa")
+        except ValueError:
+            scanner.pos = saved
+        else:
+            if event_name in scanner.event_names:
+                scanner.fail()
+            scanner.event_names.add(event_name)
+            symbol = scanner.symbol()
+            scanner.units.append(f"事件 {event_name} = {kind} {symbol}")
+            return
+    else:
+        scanner.pos = saved
+    lhs = scanner.symbol()
+    if scanner.starts("::="):
+        _marpa_g1_rule(scanner, lhs)
+    elif scanner.peek() == "~":
+        _marpa_l0_rule(scanner, lhs)
+    else:
+        scanner.fail()
+
+
+def _marpa_parse(scanner: _MarpaScanner) -> list[str]:
+    while scanner.peek():
+        _marpa_statement(scanner)
+    if scanner.rule_count == 0:
+        scanner.fail()
+    return scanner.units
+
+
+def _expand_marpa(document: Path) -> list[tuple[str, str]]:
+    """展开 Marpa 文法 → [(text, URL)]。
+
+    与 Pegen 同缓存口径
+    （ADR-1115）：文法抽成单个
+    纯文本 .txt 进
+    typetype-import-marpa 缓
+    存；坏文件/无规则回 []，调
+    用方按空包承接。只读本地文
+    件，不调外部工具。行/字数
+    封顶同 Pegen。
+    """
+    if not document.name.lower().endswith(MARPA_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-marpa")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "marpa", _marpa_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -98591,6 +99247,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_pegen(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(MARPA_SUFFIXES):
+            # ADR-1115：Marpa 抽成单个
+            # 文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_marpa(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

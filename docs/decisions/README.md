@@ -1131,6 +1131,7 @@
 | 1112 | [Lezer .grammar 导入](./1112-lezer-import.md) | 2026-12-30 | accepted |
 | 1113 | [Lemon .lemon 导入](./1113-lemon-import.md) | 2026-12-30 | accepted |
 | 1114 | [Pegen .gram 导入](./1114-pegen-import.md) | 2026-12-30 | accepted |
+| 1115 | [Marpa .slif 导入](./1115-marpa-import.md) | 2026-12-30 | accepted |
 
 ---
 
