@@ -1134,6 +1134,7 @@
 | 1115 | [Marpa .slif 导入](./1115-marpa-import.md) | 2026-12-30 | accepted |
 | 1116 | [Pegex .pgx 导入](./1116-pegex-import.md) | 2026-12-30 | accepted |
 | 1117 | [Treetop .treetop 导入](./1117-treetop-import.md) | 2026-12-30 | accepted |
+| 1118 | [Citrus .citrus 导入](./1118-citrus-import.md) | 2026-12-30 | accepted |
 
 ---
 

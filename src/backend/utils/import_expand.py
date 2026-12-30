@@ -2672,6 +2672,13 @@ PEGEX_SUFFIXES = (".pgx",)
 # name.lower().endswith；形不
 # 符整份拒绝，不调外部工具。
 TREETOP_SUFFIXES = (".treetop",)
+# Citrus 后缀（ADR-1118）：
+# .citrus 是 Ruby 的 Citrus
+# PEG 文法（grammar/rule/
+# end）。判定一律
+# name.lower().endswith；形不
+# 符整份拒绝，不调外部工具。
+CITRUS_SUFFIXES = (".citrus",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4357,6 +4364,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_treetop(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(CITRUS_SUFFIXES):
+                # ADR-1118：夹内 Citrus
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_citrus(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -97750,6 +97764,552 @@ def _expand_treetop(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "treetop", _treetop_lines(document))
 
 
+# ---- Citrus 展开（ADR-1118） ----
+_MAX_CITRUS_LINES = 100_000
+_MAX_CITRUS_TEXT_CHARS = 16_000_000
+_CITRUS_RESERVED = {"grammar", "rule", "end", "include", "root", "require", "super"}
+
+
+def _citrus_lines(document: Path) -> list[str]:
+    """一份 Citrus 文法 → 单元行（坏回空）。
+
+    .citrus 是 Ruby 的 Citrus
+    PEG 解析器生成器文法：文
+    件由 require 引用（引号
+    路径、不许重复）与至少一
+    个 grammar 常量名（可带
+    :: 链、不许重复）组成；
+    文法体是 include 包含
+    （不许重复）、root 根规
+    则名（至多一个）与 rule
+    名字 表达式 end 规则（至
+    少一条，规则名
+    [a-zA-Z][a-zA-Z0-9_-]*、
+    同文法内不许重复，保留字
+    grammar/rule/end/
+    include/root/require/
+    super 不许作规则名/标签/
+    根规则名）。表达式是选择
+    （| 分隔分支，分支不许为
+    空）与并置序列；条目可带
+    标签（名字:，冒号紧贴）、
+    前缀断言（& 正断言、! 负
+    断言、~ but 谓词）、量词
+    ?/+ 与通用形 N*M（N/M
+    可省、至多一个、上下限须
+    正序）、扩展（<常量> 模
+    块扩展或 { ... } 代码块，
+    花括号配平、串与 # 注释
+    内不计，只标存在不渲染正
+    文，空块拒绝；至多一个扩
+    展）。原子是字符串
+    '...' / "..." / `...`
+    （反引号不分大小写，非
+    空、含转义、不许裸换
+    行）、正则 /.../（可带
+    Ruby 标志、非空）、字符
+    类 [...]（^ 取反、转义、
+    首位 ] 字面、[:alpha:]
+    POSIX 类、简单区间须正
+    序）、. 任意字符、规则引
+    用、super 或括号组。#
+    注释。逐件带中文类别标签
+    渲染，只渲染不验证引用目
+    标存在、不执行解析与代码
+    块。编码走
+    decode_local_text 单点；
+    文件封顶 64MiB，行/字数
+    封顶同 Treetop。未知形
+    态、空表达式/分支/组、未
+    闭合整份拒绝；不调外部工
+    具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count("\n") > _MAX_CITRUS_LINES:
+        return []
+    if len(text) > _MAX_CITRUS_TEXT_CHARS:
+        return []
+    try:
+        units = _citrus_parse(_CitrusScanner(text))
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"Citrus 文法 {document.stem}", *units]
+    if len(lines) > _MAX_CITRUS_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_CITRUS_TEXT_CHARS:
+        return []
+    return lines
+
+
+class _CitrusScanner:
+    """Citrus 文法的字符级扫描器。"""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.size = len(text)
+        self.pos = 0
+        self.units: list[str] = []
+        self.requires: set[str] = set()
+        self.grammar_names: set[str] = set()
+        self.rule_names: set[str] = set()
+        self.includes: set[str] = set()
+        self.rule_count = 0
+        self.root_seen = False
+
+    def fail(self) -> None:
+        raise ValueError("citrus")
+
+    def skip_space(self) -> None:
+        while self.pos < self.size:
+            char = self.text[self.pos]
+            if char in " \t\r\n\v\f\ufeff":
+                self.pos += 1
+                continue
+            if char == "#":
+                end = self.text.find("\n", self.pos)
+                self.pos = self.size if end < 0 else end
+                continue
+            break
+
+    def peek(self) -> str:
+        self.skip_space()
+        if self.pos >= self.size:
+            return ""
+        return self.text[self.pos]
+
+    def word(self) -> str:
+        self.skip_space()
+        start = self.pos
+        if start >= self.size or not (
+            self.text[start].isalpha() or self.text[start] == "_"
+        ):
+            self.fail()
+        self.pos += 1
+        while self.pos < self.size and (
+            self.text[self.pos].isalnum() or self.text[self.pos] == "_"
+        ):
+            self.pos += 1
+        name = self.text[start : self.pos]
+        if not name.isascii():
+            self.fail()
+        return name
+
+    def rule_name(self) -> str:
+        self.skip_space()
+        start = self.pos
+        if start >= self.size or not self.text[start].isalpha():
+            self.fail()
+        self.pos += 1
+        while self.pos < self.size and (
+            self.text[self.pos].isalnum() or self.text[self.pos] in "_-"
+        ):
+            self.pos += 1
+        name = self.text[start : self.pos]
+        if not name.isascii():
+            self.fail()
+        return name
+
+    def peek_rule_name(self) -> str:
+        saved = self.pos
+        try:
+            return self.rule_name()
+        except ValueError:
+            return ""
+        finally:
+            self.pos = saved
+
+    def expect_word(self, expected: str) -> None:
+        if self.rule_name() != expected:
+            self.fail()
+
+    def constant(self) -> str:
+        name = self.word()
+        if not name[0].isupper():
+            self.fail()
+        parts = [name]
+        while self.text[self.pos : self.pos + 2] == "::":
+            self.pos += 2
+            part = self.word()
+            if not part[0].isupper():
+                self.fail()
+            parts.append(part)
+        return "::".join(parts)
+
+    def string_literal(self) -> str:
+        self.skip_space()
+        quote = self.text[self.pos]
+        start = self.pos
+        self.pos += 1
+        content = 0
+        while self.pos < self.size:
+            char = self.text[self.pos]
+            if char == "\n":
+                self.fail()
+            if char == "\\":
+                if self.pos + 1 >= self.size or self.text[self.pos + 1] == "\n":
+                    self.fail()
+                self.pos += 2
+                content += 1
+                continue
+            if char == quote:
+                self.pos += 1
+                if content == 0:
+                    self.fail()
+                return self.text[start : self.pos]
+            self.pos += 1
+            content += 1
+        self.fail()
+
+    def regex_literal(self) -> str:
+        start = self.pos
+        self.pos += 1
+        content = 0
+        in_class = False
+        while self.pos < self.size:
+            char = self.text[self.pos]
+            if char == "\n":
+                self.fail()
+            if char == "\\":
+                if self.pos + 1 >= self.size or self.text[self.pos + 1] == "\n":
+                    self.fail()
+                self.pos += 2
+                content += 1
+                continue
+            if char == "[" and not in_class:
+                in_class = True
+                self.pos += 1
+                if self.pos < self.size and self.text[self.pos] == "^":
+                    self.pos += 1
+                if self.pos < self.size and self.text[self.pos] == "]":
+                    self.pos += 1
+                content += 1
+                continue
+            if char == "]" and in_class:
+                in_class = False
+                self.pos += 1
+                continue
+            if char == "/" and not in_class:
+                self.pos += 1
+                if content == 0:
+                    self.fail()
+                flags = ""
+                while self.pos < self.size and self.text[self.pos] in "imxonesu":
+                    if self.text[self.pos] in flags:
+                        self.fail()
+                    flags += self.text[self.pos]
+                    self.pos += 1
+                return self.text[start : self.pos]
+            self.pos += 1
+            content += 1
+        self.fail()
+
+    def char_class(self) -> str:
+        start = self.pos
+        self.pos += 1
+        if self.pos < self.size and self.text[self.pos] == "^":
+            self.pos += 1
+        items: list[tuple[str, str]] = []
+        if self.pos < self.size and self.text[self.pos] == "]":
+            items.append(("char", "]"))
+            self.pos += 1
+        while self.pos < self.size:
+            char = self.text[self.pos]
+            if char == "]":
+                self.pos += 1
+                break
+            if char == "\n":
+                self.fail()
+            if char == "\\":
+                if self.pos + 1 >= self.size or self.text[self.pos + 1] == "\n":
+                    self.fail()
+                items.append(("escape", self.text[self.pos + 1]))
+                self.pos += 2
+                continue
+            if char == "[" and self.text[self.pos + 1 : self.pos + 2] == ":":
+                end = self.text.find(":]", self.pos + 2)
+                if end < 0:
+                    self.fail()
+                name = self.text[self.pos + 2 : end]
+                if name.startswith("^"):
+                    name = name[1:]
+                if not name or not name.isalpha() or not name.isascii():
+                    self.fail()
+                items.append(("posix", name))
+                self.pos = end + 2
+                continue
+            items.append(("char", char))
+            self.pos += 1
+        else:
+            self.fail()
+        if not items:
+            self.fail()
+        for index in range(1, len(items) - 1):
+            if (
+                items[index] == ("char", "-")
+                and items[index - 1][0] == "char"
+                and items[index + 1][0] == "char"
+                and items[index - 1][1] > items[index + 1][1]
+            ):
+                self.fail()
+        return self.text[start : self.pos]
+
+    def code_block(self) -> None:
+        self.skip_space()
+        if self.pos >= self.size or self.text[self.pos] != "{":
+            self.fail()
+        depth = 0
+        content = 0
+        while self.pos < self.size:
+            char = self.text[self.pos]
+            if char in "'\"`":
+                quote = char
+                self.pos += 1
+                while self.pos < self.size and self.text[self.pos] != quote:
+                    if self.text[self.pos] == "\\":
+                        self.pos += 1
+                    self.pos += 1
+                if self.pos >= self.size:
+                    self.fail()
+                self.pos += 1
+                content += 1
+                continue
+            if char == "#":
+                end = self.text.find("\n", self.pos)
+                self.pos = self.size if end < 0 else end
+                continue
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                self.pos += 1
+                if depth == 0:
+                    if content == 0:
+                        self.fail()
+                    return
+                continue
+            elif not char.isspace():
+                content += 1
+            self.pos += 1
+        self.fail()
+
+    def quantifier(self) -> str:
+        char = self.peek()
+        if char in "?+":
+            self.pos += 1
+            return char
+        start = self.pos
+        minimum = ""
+        while self.pos < self.size and self.text[self.pos].isdigit():
+            minimum += self.text[self.pos]
+            self.pos += 1
+        if self.pos < self.size and self.text[self.pos] == "*":
+            self.pos += 1
+            maximum = ""
+            while self.pos < self.size and self.text[self.pos].isdigit():
+                maximum += self.text[self.pos]
+                self.pos += 1
+            if len(minimum) > 9 or len(maximum) > 9:
+                self.fail()
+            if minimum and maximum and int(minimum) > int(maximum):
+                self.fail()
+            return f"{minimum}*{maximum}"
+        self.pos = start
+        if minimum:
+            self.fail()
+        return ""
+
+
+def _citrus_atom(scanner: _CitrusScanner) -> str:
+    char = scanner.peek()
+    if char in "'\"`":
+        return scanner.string_literal()
+    if char == "/":
+        return scanner.regex_literal()
+    if char == "[":
+        return scanner.char_class()
+    if char == ".":
+        scanner.pos += 1
+        return "."
+    if char == "(":
+        scanner.pos += 1
+        inner = _citrus_choice(scanner)
+        if scanner.peek() != ")":
+            scanner.fail()
+        scanner.pos += 1
+        return f"({inner})"
+    name = scanner.rule_name()
+    if name == "super":
+        return name
+    if name in _CITRUS_RESERVED:
+        scanner.fail()
+    return name
+
+
+def _citrus_item(scanner: _CitrusScanner) -> str:
+    label = ""
+    saved = scanner.pos
+    candidate = scanner.peek_rule_name()
+    if candidate and candidate not in _CITRUS_RESERVED:
+        scanner.rule_name()
+        if (
+            scanner.pos < scanner.size
+            and scanner.text[scanner.pos] == ":"
+            and scanner.text[scanner.pos + 1 : scanner.pos + 2] != ":"
+        ):
+            label = candidate
+            scanner.pos += 1
+        else:
+            scanner.pos = saved
+    rendered = f"{label}:" if label else ""
+    char = scanner.peek()
+    if char in "&!~":
+        rendered += char
+        scanner.pos += 1
+    rendered += _citrus_atom(scanner)
+    rendered += scanner.quantifier()
+    char = scanner.peek()
+    if char == "<":
+        scanner.pos += 1
+        rendered += f" <{scanner.constant()}>"
+        if scanner.peek() != ">":
+            scanner.fail()
+        scanner.pos += 1
+    elif char == "{":
+        scanner.code_block()
+        rendered += "（代码）"
+    return rendered
+
+
+def _citrus_sequence(scanner: _CitrusScanner) -> str:
+    items = []
+    while True:
+        char = scanner.peek()
+        if not char or char in "|)":
+            break
+        if scanner.peek_rule_name() == "end":
+            break
+        items.append(_citrus_item(scanner))
+    if not items:
+        scanner.fail()
+    return " ".join(items)
+
+
+def _citrus_choice(scanner: _CitrusScanner) -> str:
+    branches = [_citrus_sequence(scanner)]
+    while scanner.peek() == "|":
+        scanner.pos += 1
+        branches.append(_citrus_sequence(scanner))
+    return " | ".join(branches)
+
+
+def _citrus_rule(scanner: _CitrusScanner) -> None:
+    scanner.expect_word("rule")
+    name = scanner.rule_name()
+    if name in _CITRUS_RESERVED or name in scanner.rule_names:
+        scanner.fail()
+    scanner.rule_names.add(name)
+    body = _citrus_choice(scanner)
+    scanner.expect_word("end")
+    scanner.rule_count += 1
+    scanner.units.append(f"规则 {name}: {body}")
+
+
+def _citrus_grammar(scanner: _CitrusScanner) -> None:
+    scanner.expect_word("grammar")
+    name = scanner.constant()
+    if name in scanner.grammar_names:
+        scanner.fail()
+    scanner.grammar_names.add(name)
+    scanner.units.append(f"文法名 {name}")
+    scanner.rule_names = set()
+    scanner.includes = set()
+    scanner.rule_count = 0
+    scanner.root_seen = False
+    while True:
+        word = scanner.peek_rule_name()
+        if word == "rule":
+            _citrus_rule(scanner)
+        elif word == "include":
+            scanner.expect_word("include")
+            included = scanner.constant()
+            if included in scanner.includes:
+                scanner.fail()
+            scanner.includes.add(included)
+            scanner.units.append(f"包含 {included}")
+        elif word == "root":
+            scanner.expect_word("root")
+            if scanner.root_seen:
+                scanner.fail()
+            scanner.root_seen = True
+            root = scanner.rule_name()
+            if root in _CITRUS_RESERVED:
+                scanner.fail()
+            scanner.units.append(f"根规则 {root}")
+        elif word == "end":
+            scanner.expect_word("end")
+            break
+        else:
+            scanner.fail()
+    if scanner.rule_count == 0:
+        scanner.fail()
+
+
+def _citrus_parse(scanner: _CitrusScanner) -> list[str]:
+    while True:
+        scanner.skip_space()
+        if scanner.pos >= scanner.size:
+            break
+        word = scanner.peek_rule_name()
+        if word == "require":
+            scanner.expect_word("require")
+            if scanner.peek() not in "'\"":
+                scanner.fail()
+            path = scanner.string_literal()
+            if path in scanner.requires:
+                scanner.fail()
+            scanner.requires.add(path)
+            scanner.units.append(f"引用 {path}")
+        elif word == "grammar":
+            _citrus_grammar(scanner)
+        else:
+            scanner.fail()
+    if not scanner.grammar_names:
+        scanner.fail()
+    return scanner.units
+
+
+def _expand_citrus(document: Path) -> list[tuple[str, str]]:
+    """展开 Citrus 文法 → [(text, URL)]。
+
+    与 Treetop 同缓存口径
+    （ADR-1118）：文法抽成单个
+    纯文本 .txt 进
+    typetype-import-citrus
+    缓存；坏文件/无规则回
+    []，调用方按空包承接。只
+    读本地文件，不调外部工
+    具。行/字数封顶同
+    Treetop。
+    """
+    if not document.name.lower().endswith(CITRUS_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-citrus")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "citrus", _citrus_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -100236,6 +100796,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_treetop(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(CITRUS_SUFFIXES):
+            # ADR-1118：Citrus 抽成单个
+            # 文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_citrus(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
