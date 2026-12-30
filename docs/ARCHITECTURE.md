@@ -127,7 +127,7 @@ tools/ui_probe/
 ├── snapshot.py           # 结构化对象树快照 + CLI（ui-probe/snapshot@1）
 ├── app_run.py            # 真机验收：真实客户端离屏启动 + 快照（ui-probe/app-run@1）
 ├── selector.py           # 语义定位（objectName / 类型 / 文本 / 索引路径）
-├── interact.py           # 离屏交互原语（pump / click / type / key / focus / call / set）
+├── interact.py           # 离屏交互原语（pump / click / type / key / focus / call / set）；非豁免 click 在 timeout 预算内等目标可见 + 使能（ADR-1125）
 ├── scenario.py           # 场景 DSL 执行引擎 + CLI（ui-probe/scenario@1）
 ├── scenarios/*.yaml      # typetype 核心流程场景库（12 条 / 152 步：启动、导航、
 │                         #   载文来源切换、载文主链路、分片推进、快捷键、设置

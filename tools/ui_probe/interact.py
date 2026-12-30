@@ -199,6 +199,29 @@ class Driver:
         )
         return obj, describe_node(obj, path if path else "context")
 
+    def locate_clickable_until(
+        self, selector: Selector, timeout_ms: int = 0
+    ) -> tuple[QObject, dict]:
+        """定位点击目标，并等它可见 + 使能（ADR-1125）。
+
+        ``locate_until`` 只等节点存在：条件可见控件（信任行随摘要
+        回包才出现一类）在回包落地前就已存在于对象树，慢机器上
+        click 拿到的是不可见节点，直接报「目标不可见」假失败
+        （2026-12-30 macOS CI 实测：同 head 另一事件全绿）。
+        timeout_ms 是定位 + 等可见的总预算；每轮重新定位，节点
+        被重建也不拿旧引用。超时仍不可见/禁用时照常返回，由
+        click 的落点核实报出具体原因（ADR-727 口径不变）。
+        """
+        deadline = time.monotonic() + max(0, timeout_ms) / 1000.0
+        while True:
+            remaining_ms = max(0, int((deadline - time.monotonic()) * 1000))
+            obj, info = self.locate_until(selector, remaining_ms)
+            if not isinstance(obj, QQuickItem) or (obj.isVisible() and obj.isEnabled()):
+                return obj, info
+            if time.monotonic() >= deadline:
+                return obj, info
+            self.pump(50)
+
     # ---------- 交互 ----------
 
     def scroll_into_view(self, obj: QQuickItem, margin: float = 8.0) -> bool:
@@ -326,7 +349,12 @@ class Driver:
     def click(
         self, selector: Selector, timeout_ms: int = 0, allow_unreachable: bool = False
     ) -> dict:
-        obj, info = self.locate_until(selector, timeout_ms)
+        # ADR-1125：非豁免点击先等目标可见 + 使能（预算内轮询），
+        # 豁免点击（allow_unreachable）保持一次性定位口径。
+        if allow_unreachable:
+            obj, info = self.locate_until(selector, timeout_ms)
+        else:
+            obj, info = self.locate_clickable_until(selector, timeout_ms)
         target: QObject = self.window if self.window is not None else obj
         if isinstance(obj, QQuickItem):
             self.scroll_into_view(obj)

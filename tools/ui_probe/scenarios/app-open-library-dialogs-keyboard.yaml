@@ -103,9 +103,12 @@ steps:
       expect: {visible: true}
     timeout_ms: 8000
 
-  - name: 等打开时的摘要刷新落定
+  - name: 等摘要回包落地（信任行随 pending 摘要出现，固定等待在慢机器上不够，ADR-1125）
     action: wait
-    ms: 1000
+    until:
+      find: {objectName: trustConfirmButton}
+      expect: {visible: true}
+    timeout_ms: 15000
 
   - name: J5 Tab 走查起点：信任按钮获焦
     action: call
@@ -210,9 +213,12 @@ steps:
       find: {objectName: repoConfigDeleteButton}
       expect: {visible: true}
     timeout_ms: 8000
-  - name: 等打开时的摘要刷新落定
+  - name: 等摘要回包落地（信任行随 pending 摘要出现，固定等待在慢机器上不够，ADR-1125）
     action: wait
-    ms: 1000
+    until:
+      find: {objectName: trustConfirmButton}
+      expect: {visible: true}
+    timeout_ms: 15000
 
   - name: J2：pending 态点「信任」即确认（pending + 已固定公钥 → verified），焦点回落到启用开关
     action: click
@@ -270,8 +276,12 @@ steps:
       find: {objectName: repoConfigDeleteButton}
       expect: {visible: true}
     timeout_ms: 8000
-  - action: wait
-    ms: 1000
+  - name: 等摘要回包落地（钉扎区随可钉摘要出现，ADR-1125）
+    action: wait
+    until:
+      find: {objectName: pinRefField}
+      expect: {visible: true}
+    timeout_ms: 15000
 
   - name: 钉扎到 v1.2.3（真实提交，等回包后清除按钮出现）
     action: type
