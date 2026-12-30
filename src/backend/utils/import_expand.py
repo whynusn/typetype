@@ -2705,6 +2705,14 @@ FSG_SUFFIXES = (".fsg",)
 # name.lower().endswith；形不
 # 符整份拒绝，不调外部工具。
 ARPA_SUFFIXES = (".arpa",)
+# MLF 后缀（ADR-1122）：
+# .mlf 是 HTK 主标注文件
+# （#!MLF!# 头、引号标注
+# 文件名、标注行、「.」
+# 收尾）。判定一律
+# name.lower().endswith；形不
+# 符整份拒绝，不调外部工具。
+MLF_SUFFIXES = (".mlf",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4418,6 +4426,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_arpa(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(MLF_SUFFIXES):
+                # ADR-1122：夹内 MLF
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_mlf(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -99118,6 +99133,174 @@ def _expand_arpa(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "arpa", _arpa_lines(document))
 
 
+# ---- MLF 展开（ADR-1122） ----
+_MAX_MLF_LINES = 100_000
+_MAX_MLF_TEXT_CHARS = 16_000_000
+_MLF_TIME_RE = re.compile(r"0|[1-9][0-9]*")
+_MLF_SCORE_RE = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?")
+
+
+def _mlf_parse(text: str) -> list[str]:
+    """MLF 文本 → 单元行（坏抛 ValueError）。"""
+    rows = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line:
+            rows.append(line)
+    if len(rows) < 4:
+        raise ValueError("short")
+    if rows[0] != "#!MLF!#":
+        raise ValueError("header")
+    units = []
+    seen_names = set()
+    pos = 1
+    while pos < len(rows):
+        header = rows[pos]
+        pos += 1
+        if len(header) < 3 or not header.startswith('"'):
+            raise ValueError("entry header")
+        if not header.endswith('"'):
+            raise ValueError("entry header")
+        name = header[1:-1]
+        if not name or '"' in name or not name.isprintable():
+            raise ValueError("entry name")
+        if any(ch.isspace() for ch in name):
+            raise ValueError("entry name")
+        if name in seen_names:
+            raise ValueError("duplicate entry")
+        seen_names.add(name)
+        units.append(f"标注文件 {name}")
+        labels = 0
+        prev_end = 0
+        timed = None
+        while True:
+            if pos >= len(rows):
+                raise ValueError("unterminated entry")
+            row = rows[pos]
+            pos += 1
+            if row == ".":
+                break
+            parts = row.split()
+            if len(parts) == 1:
+                if timed:
+                    raise ValueError("mixed labels")
+                timed = False
+                label = parts[0]
+                if label.startswith('"') or not label.isprintable():
+                    raise ValueError("label")
+                units.append(f"标注: {label}")
+            elif len(parts) in (3, 4):
+                if timed is False:
+                    raise ValueError("mixed labels")
+                timed = True
+                start_s, end_s, label = parts[0], parts[1], parts[2]
+                if _MLF_TIME_RE.fullmatch(start_s) is None:
+                    raise ValueError("start")
+                if _MLF_TIME_RE.fullmatch(end_s) is None:
+                    raise ValueError("end")
+                start, end = int(start_s), int(end_s)
+                if end <= start or start < prev_end:
+                    raise ValueError("time order")
+                prev_end = end
+                if label.startswith('"') or not label.isprintable():
+                    raise ValueError("label")
+                if len(parts) == 4:
+                    score = parts[3]
+                    if _MLF_SCORE_RE.fullmatch(score) is None:
+                        raise ValueError("score")
+                    if not -100000.0 <= float(score) <= 0.0:
+                        raise ValueError("score range")
+                    units.append(
+                        f"标注（{start_s}–{end_s}，对数似然 {score}）: {label}"
+                    )
+                else:
+                    units.append(f"标注（{start_s}–{end_s}）: {label}")
+            else:
+                raise ValueError("label shape")
+            labels += 1
+        if labels == 0:
+            raise ValueError("empty entry")
+    if not seen_names:
+        raise ValueError("no entry")
+    return units
+
+
+def _mlf_lines(document: Path) -> list[str]:
+    """一份 HTK 主标注文件 → 单元行（坏回空）。
+
+    .mlf 是 HTK 语音识别工
+    具的主标注文件（Master
+    Label File）：首行
+    #!MLF!#，其后逐条是引
+    号包住的标注文件名
+    （如 "*/sample.lab"）、
+    若干标注行、单独一行
+    「.」收尾；标注行或为
+    单个标签，或为「起 止
+    标签 [对数似然]」（时
+    间为 100 纳秒单位的非
+    负整数、止大于起、同条
+    内不重叠，对数似然在
+    [-100000, 0] 内），同
+    条内两种形态不许混、标
+    注文件名不许重复。逐件
+    带中文类别标签渲染，只
+    渲染不做识别。编码走
+    decode_local_text 单
+    点；文件封顶 64MiB，
+    行/字数封顶同 ARPA。未
+    知形态整份拒绝；不调外
+    部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count("\n") > _MAX_MLF_LINES:
+        return []
+    if len(text) > _MAX_MLF_TEXT_CHARS:
+        return []
+    try:
+        units = _mlf_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"HTK 主标注文件 {document.stem}", *units]
+    if len(lines) > _MAX_MLF_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_MLF_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_mlf(document: Path) -> list[tuple[str, str]]:
+    """展开 HTK 主标注文件 → [(text, URL)]。
+
+    与 ARPA 同缓存口径
+    （ADR-1122）：标注抽成
+    单个纯文本 .txt 进
+    typetype-import-mlf
+    缓存；坏文件/形态对不
+    上回 []，调用方按空包
+    承接。只读本地文件，不
+    调外部工具。行/字数封
+    顶同 ARPA。
+    """
+    if not document.name.lower().endswith(MLF_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-mlf")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "mlf", _mlf_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -101644,6 +101827,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_arpa(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(MLF_SUFFIXES):
+            # ADR-1122：MLF 抽成单个
+            # 文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_mlf(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
