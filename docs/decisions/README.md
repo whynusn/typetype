@@ -1137,6 +1137,7 @@
 | 1118 | [Citrus .citrus 导入](./1118-citrus-import.md) | 2026-12-30 | accepted |
 | 1119 | [JSGF .jsgf 导入](./1119-jsgf-import.md) | 2026-12-30 | accepted |
 | 1120 | [FSG .fsg 导入](./1120-fsg-import.md) | 2026-12-30 | accepted |
+| 1121 | [ARPA .arpa 导入](./1121-arpa-import.md) | 2026-12-30 | accepted |
 
 ---
 

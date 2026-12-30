@@ -2696,6 +2696,15 @@ JSGF_SUFFIXES = (".jsgf",)
 # name.lower().endswith；形不
 # 符整份拒绝，不调外部工具。
 FSG_SUFFIXES = (".fsg",)
+# ARPA 后缀（ADR-1121）：
+# .arpa 是 SRILM/CMU Sphinx
+# 共用的 n 元语言模型文本
+# 格式（\data\ 声明计数、
+# 各阶 -grams 节、\end\）。
+# 判定一律
+# name.lower().endswith；形不
+# 符整份拒绝，不调外部工具。
+ARPA_SUFFIXES = (".arpa",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4402,6 +4411,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_fsg(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(ARPA_SUFFIXES):
+                # ADR-1121：夹内 ARPA
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_arpa(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -98935,6 +98951,173 @@ def _expand_fsg(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "fsg", _fsg_lines(document))
 
 
+# ---- ARPA 展开（ADR-1121） ----
+_MAX_ARPA_LINES = 100_000
+_MAX_ARPA_TEXT_CHARS = 16_000_000
+_MAX_ARPA_ORDER = 10
+_ARPA_COUNT_RE = re.compile(r"[1-9][0-9]*")
+_ARPA_LOG_RE = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?")
+_ARPA_DECL_RE = re.compile(r"ngram ([1-9][0-9]*)=([1-9][0-9]*)")
+
+
+def _arpa_log(token: str, low: float, high: float) -> None:
+    if _ARPA_LOG_RE.fullmatch(token) is None:
+        raise ValueError(token)
+    value = float(token)
+    if not low <= value <= high:
+        raise ValueError(token)
+
+
+def _arpa_parse(text: str) -> list[str]:
+    """ARPA 文本 → 单元行（坏抛 ValueError）。"""
+    slash = chr(92)
+    rows = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line:
+            rows.append(line)
+    if len(rows) < 5:
+        raise ValueError("short")
+    if rows[0] != slash + "data" + slash:
+        raise ValueError("data")
+    if rows[-1] != slash + "end" + slash:
+        raise ValueError("end")
+    pos = 1
+    counts = []
+    while pos < len(rows):
+        match = _ARPA_DECL_RE.fullmatch(rows[pos])
+        if match is None:
+            break
+        order = int(match.group(1))
+        count = int(match.group(2))
+        if order != len(counts) + 1 or order > _MAX_ARPA_ORDER:
+            raise ValueError("decl order")
+        if count > _MAX_ARPA_LINES:
+            raise ValueError("decl count")
+        counts.append(count)
+        pos += 1
+    if not counts:
+        raise ValueError("no decl")
+    units = []
+    for index, count in enumerate(counts, start=1):
+        units.append(f"{index} 元组数 {count}")
+    vocab = set()
+    for index, count in enumerate(counts, start=1):
+        header = f"{slash}{index}-grams:"
+        if pos >= len(rows) or rows[pos] != header:
+            raise ValueError("section header")
+        pos += 1
+        seen = set()
+        for _ in range(count):
+            if pos >= len(rows):
+                raise ValueError("section short")
+            parts = rows[pos].split()
+            pos += 1
+            if len(parts) not in (index + 1, index + 2):
+                raise ValueError("entry shape")
+            _arpa_log(parts[0], -100.0, 0.0)
+            words = parts[1 : index + 1]
+            for word in words:
+                if not word.isprintable() or word.startswith(slash):
+                    raise ValueError("word")
+            if index == 1:
+                vocab.add(words[0])
+            elif any(word not in vocab for word in words):
+                raise ValueError("word outside vocab")
+            key = tuple(words)
+            if key in seen:
+                raise ValueError("duplicate ngram")
+            seen.add(key)
+            shown = " ".join(words)
+            if len(parts) == index + 2:
+                _arpa_log(parts[-1], -100.0, 100.0)
+                units.append(
+                    f"{index} 元组（概率对数 {parts[0]}，回退 {parts[-1]}）: {shown}"
+                )
+            else:
+                units.append(f"{index} 元组（概率对数 {parts[0]}）: {shown}")
+    if pos != len(rows) - 1:
+        raise ValueError("trailing")
+    return units
+
+
+def _arpa_lines(document: Path) -> list[str]:
+    """一份 ARPA 语言模型 → 单元行（坏回空）。
+
+    .arpa 是 SRILM/CMU
+    Sphinx 等语音识别工具
+    共用的 n 元语言模型文
+    本格式：首行 \\data\\，
+    其后 ngram K=条数 依次
+    声明 1..N 阶（N 不超过
+    10），再按阶出现
+    \\K-grams: 节，每节条
+    目数须与声明一致；条目
+    是「概率对数 K 个词
+    [回退权重]」，概率对
+    数在 [-100, 0] 内、回
+    退在 [-100, 100] 内，
+    高阶词须出自 1 元词
+    表、同节 n 元组不许重
+    复，末行 \\end\\ 收尾
+    其后无内容。逐件带中文
+    类别标签渲染，只渲染不
+    做识别。编码走
+    decode_local_text 单
+    点；文件封顶 64MiB，
+    行/字数封顶同 FSG。未
+    知形态整份拒绝；不调外
+    部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count("\n") > _MAX_ARPA_LINES:
+        return []
+    if len(text) > _MAX_ARPA_TEXT_CHARS:
+        return []
+    try:
+        units = _arpa_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"ARPA 语言模型 {document.stem}", *units]
+    if len(lines) > _MAX_ARPA_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_ARPA_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_arpa(document: Path) -> list[tuple[str, str]]:
+    """展开 ARPA 语言模型 → [(text, URL)]。
+
+    与 FSG 同缓存口径
+    （ADR-1121）：语言模型
+    抽成单个纯文本 .txt 进
+    typetype-import-arpa
+    缓存；坏文件/计数对不
+    上回 []，调用方按空包
+    承接。只读本地文件，不
+    调外部工具。行/字数封
+    顶同 FSG。
+    """
+    if not document.name.lower().endswith(ARPA_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-arpa")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "arpa", _arpa_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -101451,6 +101634,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_fsg(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(ARPA_SUFFIXES):
+            # ADR-1121：ARPA 抽成单个
+            # 文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_arpa(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
