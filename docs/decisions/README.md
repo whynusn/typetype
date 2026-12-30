@@ -1143,6 +1143,7 @@
 | 1124 | [STM .stm 导入](./1124-stm-import.md) | 2026-12-30 | accepted |
 | 1125 | [场景 click 等可见 + 弹窗摘要条件等待](./1125-click-waits-visible.md) | 2026-12-31 | accepted |
 | 1126 | [RTTM .rttm 导入](./1126-rttm-import.md) | 2026-12-31 | accepted |
+| 1127 | [UEM .uem 导入](./1127-uem-import.md) | 2026-12-31 | accepted |
 
 ---
 

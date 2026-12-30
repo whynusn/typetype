@@ -2741,6 +2741,14 @@ STM_SUFFIXES = (".stm",)
 # name.lower().endswith；形不
 # 符整份拒绝，不调外部工具。
 RTTM_SUFFIXES = (".rttm",)
+# UEM 后缀（ADR-1127）：
+# .uem 是 NIST 评分区间图
+# （录音 声道 起始秒 结束
+# 秒，;; 注释，组内不重叠）。
+# 判定一律
+# name.lower().endswith；形不
+# 符整份拒绝，不调外部工具。
+UEM_SUFFIXES = (".uem",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4482,6 +4490,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_rttm(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(UEM_SUFFIXES):
+                # ADR-1127：夹内 UEM
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_uem(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -99851,6 +99866,127 @@ def _expand_rttm(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "rttm", _rttm_lines(document))
 
 
+# ---- UEM 展开（ADR-1127） ----
+_MAX_UEM_LINES = 100_000
+_MAX_UEM_TEXT_CHARS = 16_000_000
+_UEM_TIME_RE = re.compile(r"(?:0|[1-9][0-9]*)(?:[.][0-9]+)?")
+_UEM_CHANNELS = ("1", "2")
+
+
+def _uem_parse(text: str) -> list[str]:
+    """UEM 文本 → 单元行（坏抛 ValueError）。"""
+    units = []
+    prev_group = None
+    prev_end = Decimal(0)
+    regions = 0
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(";;"):
+            continue
+        parts = line.split()
+        if len(parts) != 4:
+            raise ValueError("record shape")
+        rec, channel, start_s, end_s = parts
+        if channel not in _UEM_CHANNELS:
+            raise ValueError("channel")
+        if not rec.isprintable() or "/" in rec or chr(92) in rec:
+            raise ValueError("identifier")
+        group = (rec, channel)
+        if prev_group is not None and group < prev_group:
+            raise ValueError("group order")
+        if group != prev_group:
+            units.append(f"录音 {rec} 声道 {channel}")
+            prev_group = group
+            prev_end = Decimal(0)
+        if _UEM_TIME_RE.fullmatch(start_s) is None:
+            raise ValueError("start")
+        if _UEM_TIME_RE.fullmatch(end_s) is None:
+            raise ValueError("end")
+        start, end = Decimal(start_s), Decimal(end_s)
+        if end <= start or end > 1_000_000_000:
+            raise ValueError("time range")
+        if start < prev_end:
+            raise ValueError("region overlap")
+        prev_end = end
+        duration = format((end - start).normalize(), "f")
+        units.append(f"区间（{start_s}–{end_s} 秒，时长 {duration} 秒）")
+        regions += 1
+    if regions == 0:
+        raise ValueError("no region")
+    return units
+
+
+def _uem_lines(document: Path) -> list[str]:
+    """一份 NIST UEM 评分区间 → 单元行（坏回空）。
+
+    .uem 是 NIST 评分的
+    Un-partitioned
+    Evaluation Map：逐行
+    「录音 声道 起始秒 结
+    束秒」圈出参与评分的
+    时间区间，声道 1/2，
+    ;; 注释与空行忽略，文
+    件按录音/声道 ASCII
+    序、组内区间互不重叠
+    （相接允许）；时长由
+    结束-起始 Decimal 精
+    确算出。只渲染不做评
+    分。编码走
+    decode_local_text 单
+    点；文件封顶 64MiB，
+    行/字数封顶同 RTTM。
+    未知形态整份拒绝；不
+    调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_UEM_LINES:
+        return []
+    if len(text) > _MAX_UEM_TEXT_CHARS:
+        return []
+    try:
+        units = _uem_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"NIST UEM 评分区间 {document.stem}", *units]
+    if len(lines) > _MAX_UEM_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_UEM_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_uem(document: Path) -> list[tuple[str, str]]:
+    """展开 NIST UEM 评分区间 → [(text, URL)]。
+
+    与 RTTM 同缓存口径
+    （ADR-1127）：区间抽
+    成单个纯文本 .txt 进
+    typetype-import-uem
+    缓存；坏文件/形态对不
+    上回 []，调用方按空包
+    承接。只读本地文件，
+    不调外部工具。行/字数
+    封顶同 RTTM。
+    """
+    if not document.name.lower().endswith(UEM_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-uem")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "uem", _uem_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -102417,6 +102553,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_rttm(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(UEM_SUFFIXES):
+            # ADR-1127：UEM 抽成单个
+            # 文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_uem(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
