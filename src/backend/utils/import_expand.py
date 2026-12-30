@@ -2611,6 +2611,12 @@ BNFC_SUFFIXES = (".cf",)
 # 判定一律 name.lower().endswith；形
 # 不符整份拒绝，不调外部工具。
 SDF3_SUFFIXES = (".sdf3",)
+# Rascal 后缀（ADR-1109）：.rsc 是
+# Rascal 语言工作台的文法模块
+# （module/import/syntax 定义）。
+# 判定一律 name.lower().endswith；形
+# 不符整份拒绝，不调外部工具。
+RASCAL_SUFFIXES = (".rsc",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4233,6 +4239,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_sdf3(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(RASCAL_SUFFIXES):
+                # ADR-1109：夹内 Rascal
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_rascal(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -92633,6 +92646,418 @@ def _expand_sdf3(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "sdf3", _sdf3_lines(document))
 
 
+# ---- Rascal 展开（ADR-1109） ----
+_MAX_RASCAL_LINES = 100_000
+_MAX_RASCAL_TEXT_CHARS = 16_000_000
+_RASCAL_ASSOC = frozenset({"left", "right", "assoc", "non-assoc"})
+_RASCAL_KINDS = {
+    "syntax": "语法",
+    "lexical": "词法",
+    "layout": "布局",
+    "keyword": "关键词",
+}
+
+
+def _rascal_lines(document: Path) -> list[str]:
+    """一份 Rascal 文法模块 → 单元行（坏回空）。
+
+    .rsc 是 Rascal 语言工作台
+    的模块文件；本展开只认文
+    法模块：module 模块（须在
+    首、至多一处）、import/
+    extend 导入、[start]
+    syntax/lexical/layout/
+    keyword 定义（名字不许重
+    复，备选以 | 或优先级 >
+    分隔，备选可带 left/right
+    等结合性与小写标签，符号
+    认非终结符、字符串、字符
+    类、{符号 分隔}* 列表、
+    (…) 分组、?/*/+ 后缀、
+    !>>/!<< 跟随限制与 \\
+    关键词排除）。无 import/
+    extend 时引用名字须已定
+    义，有导入时未定义引用可
+    来自导入模块。函数/data
+    等非文法声明与未闭合整份
+    拒绝。编码走
+    decode_local_text 单点；
+    文件封顶 64MiB，行/字数
+    封顶同 SDF3。不调外部工
+    具、不执行任何声明。"""
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    try:
+        units = _rascal_parse(text)
+    except ValueError:
+        return []
+    if not units:
+        return []
+    lines = [f"Rascal 语法 {document.stem}", *units]
+    if len(lines) > _MAX_RASCAL_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_RASCAL_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _rascal_tokenize(text: str) -> list[tuple[str, str]]:
+    tokens: list[tuple[str, str]] = []
+    index = 0
+    size = len(text)
+    while index < size:
+        char = text[index]
+        if char.isspace():
+            index += 1
+            continue
+        if text.startswith("//", index):
+            end = text.find("\n", index)
+            index = size if end < 0 else end
+            continue
+        if text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            if end < 0:
+                raise ValueError("bad rascal shape")
+            index = end + 2
+            continue
+        matched = False
+        for literal in ("!>>", "!<<", "::", ">>", "<<"):
+            if text.startswith(literal, index):
+                tokens.append(("punct", literal))
+                index += len(literal)
+                matched = True
+                break
+        if matched:
+            continue
+        if char == '"':
+            cursor = index + 1
+            while cursor < size:
+                if text[cursor] == "\\":
+                    cursor += 2
+                    continue
+                if text[cursor] == '"':
+                    break
+                if text[cursor] == "\n":
+                    raise ValueError("bad rascal shape")
+                cursor += 1
+            if cursor >= size:
+                raise ValueError("bad rascal shape")
+            tokens.append(("string", text[index : cursor + 1]))
+            index = cursor + 1
+            continue
+        if char == "[":
+            cursor = index + 1
+            if cursor < size and text[cursor] == "^":
+                cursor += 1
+            if cursor < size and text[cursor] == "]":
+                cursor += 1
+            while cursor < size:
+                if text[cursor] == "\\":
+                    cursor += 2
+                    continue
+                if text[cursor] == "]":
+                    break
+                if text[cursor] == "\n":
+                    raise ValueError("bad rascal shape")
+                cursor += 1
+            if cursor >= size or cursor == index + 1:
+                raise ValueError("bad rascal shape")
+            tokens.append(("class", text[index : cursor + 1]))
+            index = cursor + 1
+            continue
+        if char.isalpha() or char == "_":
+            cursor = index
+            while cursor < size and (text[cursor].isalnum() or text[cursor] == "_"):
+                cursor += 1
+            # 连字符只在 non-assoc 这类固定
+            # 词里出现：后接字母时并入。
+            while (
+                cursor + 1 < size and text[cursor] == "-" and text[cursor + 1].isalpha()
+            ):
+                cursor += 1
+                while cursor < size and (text[cursor].isalnum() or text[cursor] == "_"):
+                    cursor += 1
+            tokens.append(("ident", text[index:cursor]))
+            index = cursor
+            continue
+        if char.isdigit():
+            cursor = index
+            while cursor < size and text[cursor].isdigit():
+                cursor += 1
+            tokens.append(("number", text[index:cursor]))
+            index = cursor
+            continue
+        if char in "=;|>:,{}()*+?!\\@-":
+            tokens.append(("punct", char))
+            index += 1
+            continue
+        raise ValueError("bad rascal shape")
+    return tokens
+
+
+class _RascalParser:
+    def __init__(self, tokens: list[tuple[str, str]]) -> None:
+        self.tokens = tokens
+        self.pos = 0
+        self.units: list[str] = []
+        self.defined: set[str] = set()
+        self.imports: set[str] = set()
+        self.refs: list[str] = []
+        self.definitions = 0
+
+    def fail(self) -> None:
+        raise ValueError("bad rascal shape")
+
+    def peek(self, offset: int = 0) -> tuple[str, str]:
+        index = self.pos + offset
+        if index < len(self.tokens):
+            return self.tokens[index]
+        return ("eof", "")
+
+    def take(self) -> tuple[str, str]:
+        token = self.peek()
+        if token[0] == "eof":
+            self.fail()
+        self.pos += 1
+        return token
+
+    def expect_punct(self, value: str) -> None:
+        if self.take() != ("punct", value):
+            self.fail()
+
+    def take_name(self) -> str:
+        kind, value = self.take()
+        if kind != "ident" or not value[0].isupper() or "-" in value:
+            self.fail()
+        return value
+
+    def take_path(self) -> str:
+        parts = []
+        while True:
+            kind, value = self.take()
+            if kind != "ident" or "-" in value:
+                self.fail()
+            parts.append(value)
+            if self.peek() == ("punct", "::"):
+                self.pos += 1
+                continue
+            return "::".join(parts)
+
+
+def _rascal_parse_symbol(parser: _RascalParser) -> str:
+    kind, value = parser.peek()
+    if kind == "ident":
+        if not value[0].isupper() or "-" in value:
+            parser.fail()
+        parser.pos += 1
+        parser.refs.append(value)
+        piece = value
+    elif kind == "string":
+        parser.pos += 1
+        piece = value
+    elif kind == "class":
+        parser.pos += 1
+        piece = value
+        while parser.peek() == ("punct", "-"):
+            parser.pos += 1
+            nxt = parser.take()
+            if nxt[0] != "class":
+                parser.fail()
+            piece += " - " + nxt[1]
+    elif (kind, value) == ("punct", "{"):
+        parser.pos += 1
+        inner = _rascal_parse_symbol(parser)
+        sep = parser.take()
+        if sep[0] == "string":
+            sep_text = sep[1]
+        elif sep[0] == "ident" and sep[1][0].isupper() and "-" not in sep[1]:
+            parser.refs.append(sep[1])
+            sep_text = sep[1]
+        else:
+            parser.fail()
+        parser.expect_punct("}")
+        piece = "{" + inner + " " + sep_text + "}"
+    elif (kind, value) == ("punct", "("):
+        parser.pos += 1
+        inner = _rascal_parse_alternatives(parser, set())
+        parser.expect_punct(")")
+        piece = "(" + inner + ")"
+    else:
+        parser.fail()
+    if parser.peek()[0] == "punct" and parser.peek()[1] in ("*", "+", "?"):
+        piece += parser.take()[1]
+        if parser.peek()[0] == "punct" and parser.peek()[1] in ("*", "+", "?"):
+            parser.fail()
+    while parser.peek()[0] == "punct" and parser.peek()[1] in (
+        "!>>",
+        "!<<",
+        ">>",
+        "<<",
+        "\\",
+    ):
+        op = parser.take()[1]
+        nxt = parser.take()
+        if nxt[0] == "ident":
+            if not nxt[1][0].isupper() or "-" in nxt[1]:
+                parser.fail()
+            parser.refs.append(nxt[1])
+        elif nxt[0] not in ("string", "class"):
+            parser.fail()
+        piece += f" {op} {nxt[1]}"
+    return piece
+
+
+def _rascal_parse_alternative(parser: _RascalParser, labels: set[str]) -> str:
+    prefix = ""
+    kind, value = parser.peek()
+    if kind == "ident" and value in _RASCAL_ASSOC:
+        parser.pos += 1
+        prefix = value + " "
+        if parser.peek() == ("punct", "("):
+            parser.pos += 1
+            inner = _rascal_parse_alternatives(parser, labels)
+            parser.expect_punct(")")
+            return prefix + "(" + inner + ")"
+    kind, value = parser.peek()
+    if kind == "ident" and value[0].islower() and parser.peek(1) == ("punct", ":"):
+        if value in labels:
+            parser.fail()
+        labels.add(value)
+        parser.pos += 2
+        prefix += value + ": "
+    pieces = []
+    while True:
+        kind, value = parser.peek()
+        if kind == "eof" or (kind, value) in (
+            ("punct", "|"),
+            ("punct", ">"),
+            ("punct", ";"),
+            ("punct", ")"),
+        ):
+            break
+        pieces.append(_rascal_parse_symbol(parser))
+    if not pieces:
+        parser.fail()
+    return prefix + " ".join(pieces)
+
+
+def _rascal_parse_alternatives(parser: _RascalParser, labels: set[str]) -> str:
+    parts = [_rascal_parse_alternative(parser, labels)]
+    separators = []
+    while parser.peek() in (("punct", "|"), ("punct", ">")):
+        separators.append(parser.take()[1])
+        parts.append(_rascal_parse_alternative(parser, labels))
+    rendered = parts[0]
+    for separator, part in zip(separators, parts[1:], strict=True):
+        rendered += f" {separator} {part}"
+    return rendered
+
+
+def _rascal_parse_tags(parser: _RascalParser) -> str:
+    tags = []
+    while parser.peek() == ("punct", "@"):
+        parser.pos += 1
+        kind, value = parser.take()
+        if kind != "ident":
+            parser.fail()
+        tag = "@" + value
+        if parser.peek() == ("punct", "{"):
+            depth = 0
+            pieces = []
+            while True:
+                token = parser.take()
+                if token == ("punct", "{"):
+                    depth += 1
+                elif token == ("punct", "}"):
+                    depth -= 1
+                    if depth == 0:
+                        pieces.append(token[1])
+                        break
+                pieces.append(token[1])
+            tag += " ".join(pieces)
+        tags.append(tag)
+    return " ".join(tags)
+
+
+def _rascal_parse(text: str) -> list[str]:
+    parser = _RascalParser(_rascal_tokenize(text))
+    if parser.take() != ("ident", "module"):
+        parser.fail()
+    module = parser.take_path()
+    parser.expect_punct(";")
+    parser.units.append(f"模块 module {module}")
+    while parser.peek()[0] != "eof":
+        tags = _rascal_parse_tags(parser)
+        kind, value = parser.peek()
+        if kind == "ident" and value in ("import", "extend"):
+            parser.pos += 1
+            path = parser.take_path()
+            parser.expect_punct(";")
+            key = f"{value} {path}"
+            if key in parser.imports:
+                parser.fail()
+            parser.imports.add(key)
+            label = "导入" if value == "import" else "扩展"
+            parser.units.append(f"{label} {value} {path}")
+            continue
+        start = False
+        if (kind, value) == ("ident", "start"):
+            parser.pos += 1
+            start = True
+            kind, value = parser.peek()
+        if kind != "ident" or value not in _RASCAL_KINDS:
+            parser.fail()
+        if start and value != "syntax":
+            parser.fail()
+        parser.pos += 1
+        name = parser.take_name()
+        if name in parser.defined:
+            parser.fail()
+        parser.defined.add(name)
+        parser.expect_punct("=")
+        body = _rascal_parse_alternatives(parser, set())
+        parser.expect_punct(";")
+        parser.definitions += 1
+        head = ("start " if start else "") + value
+        label = ("起始" if start else "") + _RASCAL_KINDS[value]
+        prefix = (tags + " ") if tags else ""
+        parser.units.append(f"{label} {prefix}{head} {name} = {body}")
+    if not parser.definitions:
+        parser.fail()
+    if not parser.imports:
+        for ref in parser.refs:
+            if ref not in parser.defined:
+                parser.fail()
+    return parser.units
+
+
+def _expand_rascal(document: Path) -> list[tuple[str, str]]:
+    """展开 Rascal 文法 → [(text, URL)]。
+
+    与 SDF3 同缓存口径
+    （ADR-1109）：文法抽成单个
+    纯文本 .txt 进
+    typetype-import-rascal 缓
+    存；坏文件/无定义回 []，
+    调用方按空包承接。只读本地
+    文件，不调外部工具。行/字
+    数封顶同 SDF3。"""
+    if not document.name.lower().endswith(RASCAL_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-rascal")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "rascal", _rascal_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -95029,6 +95454,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_sdf3(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(RASCAL_SUFFIXES):
+            # ADR-1109：Rascal 抽成单个
+            # 文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_rascal(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
