@@ -2731,6 +2731,16 @@ CTM_SUFFIXES = (".ctm",)
 # name.lower().endswith；形不
 # 符整份拒绝，不调外部工具。
 STM_SUFFIXES = (".stm",)
+# RTTM 后缀（ADR-1126）：
+# .rttm 是 NIST Rich
+# Transcription 时间标记
+# （SPEAKER 录音 声道 起始
+# 时长 <NA> <NA> 说话人
+# [置信度] [前视]，;; 注释）。
+# 判定一律
+# name.lower().endswith；形不
+# 符整份拒绝，不调外部工具。
+RTTM_SUFFIXES = (".rttm",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4465,6 +4475,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_stm(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(RTTM_SUFFIXES):
+                # ADR-1126：夹内 RTTM
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_rttm(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -99682,6 +99699,158 @@ def _expand_stm(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "stm", _stm_lines(document))
 
 
+# ---- RTTM 展开（ADR-1126） ----
+_MAX_RTTM_LINES = 100_000
+_MAX_RTTM_TEXT_CHARS = 16_000_000
+_RTTM_TIME_RE = re.compile(r"(?:0|[1-9][0-9]*)(?:\.[0-9]+)?")
+_RTTM_CHANNELS = ("1", "2")
+_RTTM_NA = "<NA>"
+
+
+def _rttm_parse(text: str) -> list[str]:
+    """RTTM 文本 → 单元行（坏抛 ValueError）。"""
+    units = []
+    prev_group = None
+    prev_onset = Decimal(0)
+    segments = 0
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(";;"):
+            continue
+        parts = line.split()
+        if len(parts) not in (9, 10):
+            raise ValueError("record shape")
+        kind, rec, channel, onset_s, dur_s = parts[:5]
+        ortho, spk_type, speaker, conf_s = parts[5:9]
+        lookahead_s = parts[9] if len(parts) == 10 else _RTTM_NA
+        if kind != "SPEAKER":
+            raise ValueError("record type")
+        if channel not in _RTTM_CHANNELS:
+            raise ValueError("channel")
+        for ident in (rec, speaker):
+            if (
+                ident == _RTTM_NA
+                or not ident.isprintable()
+                or "/" in ident
+                or "\\" in ident
+            ):
+                raise ValueError("identifier")
+        if ortho != _RTTM_NA or spk_type != _RTTM_NA:
+            raise ValueError("na fields")
+        group = (rec, channel)
+        if prev_group is not None and group < prev_group:
+            raise ValueError("group order")
+        if group != prev_group:
+            units.append(f"录音 {rec} 声道 {channel}")
+            prev_group = group
+            prev_onset = Decimal(0)
+        if _RTTM_TIME_RE.fullmatch(onset_s) is None:
+            raise ValueError("onset")
+        if _RTTM_TIME_RE.fullmatch(dur_s) is None:
+            raise ValueError("duration")
+        onset, duration = Decimal(onset_s), Decimal(dur_s)
+        if duration <= 0 or onset > 1_000_000_000 or duration > 1_000_000_000:
+            raise ValueError("time range")
+        if onset < prev_onset:
+            raise ValueError("time order")
+        prev_onset = onset
+        confidence = None
+        if conf_s != _RTTM_NA:
+            if _RTTM_TIME_RE.fullmatch(conf_s) is None:
+                raise ValueError("confidence")
+            if Decimal(conf_s) > 1:
+                raise ValueError("confidence range")
+            confidence = conf_s
+        if lookahead_s != _RTTM_NA:
+            if _RTTM_TIME_RE.fullmatch(lookahead_s) is None:
+                raise ValueError("lookahead")
+            if Decimal(lookahead_s) > 1_000_000_000:
+                raise ValueError("lookahead range")
+        end = format((onset + duration).normalize(), "f")
+        head = f"分段（{onset_s}–{end} 秒，说话人 {speaker}"
+        if confidence is not None:
+            head += f"，置信度 {confidence}"
+        units.append(f"{head}）")
+        segments += 1
+    if segments == 0:
+        raise ValueError("no segment")
+    return units
+
+
+def _rttm_lines(document: Path) -> list[str]:
+    """一份 NIST RTTM 说话人分段 → 单元行（坏回空）。
+
+    .rttm 是 NIST Rich
+    Transcription 的时间标
+    记格式，说话人日志
+    （diarization）常用其
+    SPEAKER 记录：逐行
+    「SPEAKER 录音 声道
+    起始秒 时长秒 <NA>
+    <NA> 说话人 [置信度]
+    [前视秒]」，声道 1/2，
+    ;; 注释与空行忽略，文
+    件按录音/声道 ASCII
+    序、组内按起始时间排
+    序（重叠分段允许）；结
+    束秒由起始+时长
+    Decimal 精确算出。只
+    渲染不做评分。编码走
+    decode_local_text 单
+    点；文件封顶 64MiB，
+    行/字数封顶同 STM。未
+    知形态整份拒绝；不调外
+    部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count("\n") > _MAX_RTTM_LINES:
+        return []
+    if len(text) > _MAX_RTTM_TEXT_CHARS:
+        return []
+    try:
+        units = _rttm_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"NIST RTTM 说话人分段 {document.stem}", *units]
+    if len(lines) > _MAX_RTTM_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_RTTM_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_rttm(document: Path) -> list[tuple[str, str]]:
+    """展开 NIST RTTM 说话人分段 → [(text, URL)]。
+
+    与 STM 同缓存口径
+    （ADR-1126）：分段抽成
+    单个纯文本 .txt 进
+    typetype-import-rttm
+    缓存；坏文件/形态对不
+    上回 []，调用方按空包
+    承接。只读本地文件，不
+    调外部工具。行/字数封
+    顶同 STM。
+    """
+    if not document.name.lower().endswith(RTTM_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-rttm")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "rttm", _rttm_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -102238,6 +102407,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_stm(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(RTTM_SUFFIXES):
+            # ADR-1126：RTTM 抽成单个
+            # 文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_rttm(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
