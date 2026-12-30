@@ -2645,6 +2645,13 @@ LEZER_SUFFIXES = (".grammar",)
 # name.lower().endswith；形不
 # 符整份拒绝，不调外部工具。
 LEMON_SUFFIXES = (".lemon",)
+# Pegen 后缀（ADR-1114）：.gram
+# 是 CPython 的 pegen PEG 解析器
+# 生成器文法（规则: 分支）。
+# 判定一律
+# name.lower().endswith；形不
+# 符整份拒绝，不调外部工具。
+PEGEN_SUFFIXES = (".gram",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4302,6 +4309,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_lemon(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(PEGEN_SUFFIXES):
+                # ADR-1114：夹内 Pegen
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_pegen(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -95629,6 +95643,498 @@ def _expand_lemon(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "lemon", _lemon_lines(document))
 
 
+# ---- Pegen 展开（ADR-1114） ----
+_MAX_PEGEN_LINES = 100_000
+_MAX_PEGEN_TEXT_CHARS = 16_000_000
+_MAX_PEGEN_DEPTH = 100
+_PEGEN_META_LABELS = {
+    "header": "头部代码",
+    "subheader": "子头部代码",
+    "trailer": "尾部代码",
+}
+
+
+def _pegen_lines(document: Path) -> list[str]:
+    """一份 Pegen 文法 → 单元行（坏回空）。
+
+    .gram 是 CPython 的 pegen
+    PEG 解析器生成器文法文件：
+    至少一条规则（小写规则名
+    [返回类型] [(memo)] : 分
+    支序列，分支以 | 分隔、首
+    分支可另起一行以 | 开头，
+    分支是条目序列加可选
+    { 动作 }；条目含规则/大写
+    记号引用、'字面量'、命名
+    a=条目 与 a[类型]=条目、
+    ( 分组 )、[ 可选 ]、量词
+    ?/*/+、分隔收集
+    ','.条目+、正/负前瞻
+    &条目/!条目、急切 &&条目、
+    截断 ~），元指令含
+    @header/@subheader/
+    @trailer 代码串与
+    @include '相对路径.gram'。
+    # 注释。逐件带中文类别标
+    签渲染，动作与元指令代码
+    只标存在不渲染正文、不执
+    行、不跟随 @include，只渲
+    染不验证引用目标存在。编
+    码走 decode_local_text 单
+    点；文件封顶 64MiB，行/字
+    数封顶同 Lemon。规则名、
+    单例元指令、@include 路
+    径、同一分支内命名变量不
+    许重复，未知元指令/形态、
+    空分支、未闭合整份拒绝；
+    不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count("\n") > _MAX_PEGEN_LINES:
+        return []
+    if len(text) > _MAX_PEGEN_TEXT_CHARS:
+        return []
+    try:
+        units = _pegen_parse(_PegenScanner(text))
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"Pegen 文法 {document.stem}", *units]
+    if len(lines) > _MAX_PEGEN_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_PEGEN_TEXT_CHARS:
+        return []
+    return lines
+
+
+class _PegenScanner:
+    """Pegen 文法的字符级扫描器。"""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.size = len(text)
+        self.pos = 0
+        self.units: list[str] = []
+        self.metas: set[str] = set()
+        self.includes: set[str] = set()
+        self.rule_names: set[str] = set()
+        self.rule_count = 0
+        self.depth = 0
+
+    def fail(self) -> None:
+        raise ValueError("pegen")
+
+    def skip_space(self) -> None:
+        while self.pos < self.size:
+            char = self.text[self.pos]
+            if char in " \t\r\n\v\f\ufeff":
+                self.pos += 1
+                continue
+            if char == "#":
+                end = self.text.find("\n", self.pos)
+                self.pos = self.size if end < 0 else end
+                continue
+            break
+
+    def peek(self) -> str:
+        self.skip_space()
+        if self.pos >= self.size:
+            return ""
+        return self.text[self.pos]
+
+    def starts(self, token: str) -> bool:
+        self.skip_space()
+        return self.text.startswith(token, self.pos)
+
+    def expect(self, token: str) -> None:
+        if not self.starts(token):
+            self.fail()
+        self.pos += len(token)
+
+    def ident(self) -> str:
+        self.skip_space()
+        start = self.pos
+        if start >= self.size or not (
+            self.text[start].isalpha() or self.text[start] == "_"
+        ):
+            self.fail()
+        self.pos += 1
+        while self.pos < self.size and (
+            self.text[self.pos].isalnum() or self.text[self.pos] == "_"
+        ):
+            self.pos += 1
+        name = self.text[start : self.pos]
+        if not name.isascii():
+            self.fail()
+        return name
+
+    def string(self, *, triple: bool = False) -> tuple[str, str]:
+        self.skip_space()
+        if self.pos >= self.size or self.text[self.pos] not in "'\"":
+            self.fail()
+        quote = self.text[self.pos]
+        if triple and self.text.startswith(quote * 3, self.pos):
+            end = self.text.find(quote * 3, self.pos + 3)
+            if end < 0:
+                self.fail()
+            content = self.text[self.pos + 3 : end]
+            raw = self.text[self.pos : end + 3]
+            self.pos = end + 3
+            return raw, content
+        start = self.pos
+        self.pos += 1
+        content = []
+        while self.pos < self.size:
+            char = self.text[self.pos]
+            if char == quote:
+                self.pos += 1
+                return self.text[start : self.pos], "".join(content)
+            if char == "\n":
+                self.fail()
+            if char == "\\":
+                if self.pos + 1 >= self.size:
+                    self.fail()
+                content.append(self.text[self.pos + 1])
+                self.pos += 2
+                continue
+            content.append(char)
+            self.pos += 1
+        self.fail()
+        return "", ""
+
+    def action(self) -> None:
+        self.expect("{")
+        depth = 1
+        seen = False
+        while self.pos < self.size:
+            char = self.text[self.pos]
+            if char in "'\"":
+                self.string(triple=True)
+                seen = True
+                continue
+            if self.text.startswith("//", self.pos):
+                end = self.text.find("\n", self.pos)
+                self.pos = self.size if end < 0 else end
+                continue
+            if self.text.startswith("/*", self.pos):
+                end = self.text.find("*/", self.pos + 2)
+                if end < 0:
+                    self.fail()
+                self.pos = end + 2
+                continue
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    self.pos += 1
+                    if not seen:
+                        self.fail()
+                    return
+            elif not char.isspace():
+                seen = True
+            self.pos += 1
+        self.fail()
+
+    def type_block(self) -> str:
+        self.expect("[")
+        start = self.pos
+        depth = 1
+        while self.pos < self.size:
+            char = self.text[self.pos]
+            if char == "[":
+                depth += 1
+            elif char == "]":
+                depth -= 1
+                if depth == 0:
+                    inner = self.text[start : self.pos]
+                    self.pos += 1
+                    return self._check_type(inner)
+            elif char == "\n":
+                self.fail()
+            self.pos += 1
+        self.fail()
+        return ""
+
+    def _check_type(self, inner: str) -> str:
+        compact = " ".join(inner.split())
+        if not compact or not any(char.isalpha() or char == "_" for char in compact):
+            self.fail()
+        if any(
+            char not in "abcdefghijklmnopqrstuvwxyz"
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_*,[].| "
+            for char in compact
+        ):
+            self.fail()
+        if ",," in compact.replace(" ", "") or "[]" in compact.replace(" ", ""):
+            self.fail()
+        if compact[0] in ",.|" or compact[-1] in ",|":
+            self.fail()
+        return compact
+
+
+def _pegen_is_rule_name(name: str) -> bool:
+    return name == name.lower() and not name[0].isdigit()
+
+
+def _pegen_is_token_name(name: str) -> bool:
+    return name == name.upper() and any(char.isalpha() for char in name)
+
+
+def _pegen_at_column_zero(scanner: _PegenScanner) -> bool:
+    line_start = scanner.text.rfind("\n", 0, scanner.pos) + 1
+    return scanner.pos == line_start
+
+
+def _pegen_at_rule_header(scanner: _PegenScanner) -> bool:
+    saved = scanner.pos
+    try:
+        name = scanner.ident()
+        if not _pegen_is_rule_name(name):
+            return False
+        if scanner.peek() == "[":
+            scanner.type_block()
+        if scanner.peek() == "(":
+            scanner.expect("(")
+            if scanner.ident() != "memo":
+                return False
+            scanner.expect(")")
+        return scanner.peek() == ":"
+    except ValueError:
+        return False
+    finally:
+        scanner.pos = saved
+
+
+def _pegen_atom(scanner: _PegenScanner, variables: set[str]) -> tuple[str, bool]:
+    """单个原子 → (渲染, 可带量词)。"""
+    char = scanner.peek()
+    if char in "'\"":
+        raw, content = scanner.string()
+        if not content:
+            scanner.fail()
+        if scanner.peek() == ".":
+            scanner.expect(".")
+            inner, _ = _pegen_atom(scanner, variables)
+            scanner.expect("+")
+            return f"{raw}.{inner}+", False
+        return raw, True
+    if char == "(":
+        scanner.expect("(")
+        scanner.depth += 1
+        if scanner.depth > _MAX_PEGEN_DEPTH:
+            scanner.fail()
+        inner = _pegen_alts(scanner, variables, top=False)
+        scanner.depth -= 1
+        scanner.expect(")")
+        return f"({' | '.join(inner)})", True
+    if char == "[":
+        scanner.expect("[")
+        scanner.depth += 1
+        if scanner.depth > _MAX_PEGEN_DEPTH:
+            scanner.fail()
+        inner = _pegen_alts(scanner, variables, top=False)
+        scanner.depth -= 1
+        scanner.expect("]")
+        return f"[{' | '.join(inner)}]", False
+    name = scanner.ident()
+    if not (_pegen_is_rule_name(name) or _pegen_is_token_name(name)):
+        scanner.fail()
+    return name, True
+
+
+def _pegen_item(scanner: _PegenScanner, variables: set[str]) -> str:
+    if scanner.starts("&&"):
+        scanner.expect("&&")
+        inner, _ = _pegen_atom(scanner, variables)
+        return f"&&{inner}"
+    char = scanner.peek()
+    if char in "&!":
+        scanner.expect(char)
+        inner, _ = _pegen_atom(scanner, variables)
+        return f"{char}{inner}"
+    if char == "~":
+        scanner.expect("~")
+        return "~"
+    saved = scanner.pos
+    try:
+        name = scanner.ident()
+    except ValueError:
+        name = ""
+    if name and _pegen_is_rule_name(name):
+        type_text = ""
+        if scanner.peek() == "[":
+            type_text = scanner.type_block()
+        if scanner.peek() == "=":
+            scanner.expect("=")
+            if name in variables:
+                scanner.fail()
+            variables.add(name)
+            inner, quantifiable = _pegen_atom(scanner, variables)
+            rendered = (
+                f"{name}[{type_text}]={inner}" if type_text else f"{name}={inner}"
+            )
+            if quantifiable and scanner.peek() in "?*+":
+                rendered += scanner.peek()
+                scanner.pos += 1
+            return rendered
+        scanner.pos = saved
+    elif name:
+        scanner.pos = saved
+    inner, quantifiable = _pegen_atom(scanner, variables)
+    if quantifiable and scanner.peek() in "?*+":
+        inner += scanner.peek()
+        scanner.pos += 1
+    return inner
+
+
+def _pegen_alts(
+    scanner: _PegenScanner, variables: set[str] | None, *, top: bool
+) -> list[str]:
+    alternatives = []
+    branch_variables: set[str] = set()
+    while True:
+        alt_variables: set[str] = set() if top else set(variables or ())
+        items = []
+        action = False
+        while True:
+            char = scanner.peek()
+            if not char or char in "|)]":
+                break
+            if top and (char == "@" or _pegen_at_rule_header(scanner)):
+                break
+            if top and char != "{" and _pegen_at_column_zero(scanner):
+                # 规则以换行收尾：续行条目须缩进，
+                # 列首裸词不是下一条规则即整份拒绝。
+                scanner.fail()
+            if char == "{":
+                if not items or action:
+                    scanner.fail()
+                scanner.action()
+                action = True
+                char = scanner.peek()
+                if (
+                    char
+                    and char not in "|)]"
+                    and not (top and (char == "@" or _pegen_at_rule_header(scanner)))
+                ):
+                    scanner.fail()
+                break
+            items.append(_pegen_item(scanner, alt_variables))
+        if not items or items == ["~"]:
+            scanner.fail()
+        rendered = " ".join(items)
+        if action:
+            rendered += "（动作）"
+        alternatives.append(rendered)
+        branch_variables |= alt_variables
+        if scanner.peek() == "|":
+            scanner.expect("|")
+            continue
+        if variables is not None:
+            variables |= branch_variables
+        return alternatives
+
+
+def _pegen_meta(scanner: _PegenScanner) -> None:
+    scanner.expect("@")
+    name = scanner.ident()
+    if name == "include":
+        _, content = scanner.string()
+        parts = content.split("/")
+        if (
+            not content.lower().endswith(".gram")
+            or content.startswith("/")
+            or "\\" in content
+            or any(part in ("", ".", "..") for part in parts)
+            or any(char.isspace() for char in content)
+        ):
+            scanner.fail()
+        if content in scanner.includes:
+            scanner.fail()
+        scanner.includes.add(content)
+        scanner.units.append(f"包含文法 {content}")
+        return
+    if name not in _PEGEN_META_LABELS:
+        scanner.fail()
+    if name in scanner.metas:
+        scanner.fail()
+    scanner.metas.add(name)
+    _, content = scanner.string(triple=True)
+    if not content.strip():
+        scanner.fail()
+    scanner.units.append(_PEGEN_META_LABELS[name])
+
+
+def _pegen_rule(scanner: _PegenScanner) -> None:
+    name = scanner.ident()
+    if not _pegen_is_rule_name(name) or name in scanner.rule_names:
+        scanner.fail()
+    scanner.rule_names.add(name)
+    type_text = ""
+    if scanner.peek() == "[":
+        type_text = scanner.type_block()
+    memo = False
+    if scanner.peek() == "(":
+        scanner.expect("(")
+        if scanner.ident() != "memo":
+            scanner.fail()
+        scanner.expect(")")
+        memo = True
+    scanner.expect(":")
+    if scanner.peek() == "|":
+        scanner.expect("|")
+    alternatives = _pegen_alts(scanner, None, top=True)
+    head = f"规则 {name}"
+    if type_text:
+        head += f"[{type_text}]"
+    if memo:
+        head += " (memo)"
+    scanner.units.append(f"{head}: {' | '.join(alternatives)}")
+    scanner.rule_count += 1
+
+
+def _pegen_parse(scanner: _PegenScanner) -> list[str]:
+    while scanner.peek():
+        if scanner.peek() == "@":
+            _pegen_meta(scanner)
+        else:
+            _pegen_rule(scanner)
+    if scanner.rule_count == 0:
+        scanner.fail()
+    return scanner.units
+
+
+def _expand_pegen(document: Path) -> list[tuple[str, str]]:
+    """展开 Pegen 文法 → [(text, URL)]。
+
+    与 Lemon 同缓存口径
+    （ADR-1114）：文法抽成单个
+    纯文本 .txt 进
+    typetype-import-pegen 缓
+    存；坏文件/无规则回 []，调
+    用方按空包承接。只读本地文
+    件，不调外部工具。行/字数
+    封顶同 Lemon。
+    """
+    if not document.name.lower().endswith(PEGEN_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-pegen")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "pegen", _pegen_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -98075,6 +98581,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_lemon(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(PEGEN_SUFFIXES):
+            # ADR-1114：Pegen 抽成单个
+            # 文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_pegen(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
