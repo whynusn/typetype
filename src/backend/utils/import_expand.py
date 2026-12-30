@@ -2659,6 +2659,12 @@ PEGEN_SUFFIXES = (".gram",)
 # name.lower().endswith；形不
 # 符整份拒绝，不调外部工具。
 MARPA_SUFFIXES = (".slif",)
+# Pegex 后缀（ADR-1116）：.pgx
+# 是 Pegex 文法（元数据段 +
+# 规则段）。判定一律
+# name.lower().endswith；形不
+# 符整份拒绝，不调外部工具。
+PEGEX_SUFFIXES = (".pgx",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4330,6 +4336,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_marpa(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(PEGEX_SUFFIXES):
+                # ADR-1116：夹内 Pegex
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_pegex(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -96791,6 +96804,519 @@ def _expand_marpa(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "marpa", _marpa_lines(document))
 
 
+# ---- Pegex 展开（ADR-1116） ----
+_MAX_PEGEX_LINES = 100_000
+_MAX_PEGEX_TEXT_CHARS = 16_000_000
+_PEGEX_META_LABELS = {
+    "grammar": "文法名",
+    "version": "版本",
+    "include": "包含",
+}
+
+
+def _pegex_lines(document: Path) -> list[str]:
+    """一份 Pegex 文法 → 单元行（坏回空）。
+
+    .pgx 是 Pegex 的文法文件：
+    先是元数据段（%键 值，如
+    %grammar/%version/
+    %include，include 可重复、
+    其余键不许重复），后是规
+    则段（名字 : 表达式，至
+    少一条，规则名不许重复）。
+    表达式按 OR（|，最松）、
+    AND（并置）、ALT（% 与
+    %% 分隔符，最紧）三级运
+    算符组合，条目是规则引用
+    （裸名或 <名字>）、正则
+    /.../（含转义、字符类、
+    '字面量'、<引用> 与 # 注
+    释，空白折叠）、错误消息
+    `...` 或括号组；引用与正
+    则可带紧贴前缀修饰符（=
+    正断言、! 负断言、. 跳过、
+    - 展平、+ 包裹，断言与捕
+    获修饰各至多一个），组只
+    许 . 修饰，错误消息不许
+    修饰；量词 ?/*/+ 紧贴条
+    目，编号量词（8、2+、
+    2-3）只许紧贴 <名字> 与
+    组；ALT 右侧是分隔条目
+    （不许量词/断言/错误消
+    息）或裸 + / -（空白）。
+    规则以 ; 或下一条规则开
+    头或文件尾结束，同一行多
+    条规则须以 ; 分隔。# 注
+    释。逐件带中文类别标签渲
+    染，只渲染不验证引用目标
+    存在、不执行解析。编码走
+    decode_local_text 单点；
+    文件封顶 64MiB，行/字数
+    封顶同 Marpa。未知形态、
+    空表达式/分支/组、未闭合
+    整份拒绝；不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count("\n") > _MAX_PEGEX_LINES:
+        return []
+    if len(text) > _MAX_PEGEX_TEXT_CHARS:
+        return []
+    try:
+        units = _pegex_parse(_PegexScanner(text))
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"Pegex 文法 {document.stem}", *units]
+    if len(lines) > _MAX_PEGEX_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_PEGEX_TEXT_CHARS:
+        return []
+    return lines
+
+
+class _PegexScanner:
+    """Pegex 文法的字符级扫描器。"""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.size = len(text)
+        self.pos = 0
+        self.units: list[str] = []
+        self.meta_keys: set[str] = set()
+        self.rule_names: set[str] = set()
+        self.rule_count = 0
+
+    def fail(self) -> None:
+        raise ValueError("pegex")
+
+    def skip_space(self) -> None:
+        while self.pos < self.size:
+            char = self.text[self.pos]
+            if char in " \t\r\n\v\f\ufeff":
+                self.pos += 1
+                continue
+            if char == "#":
+                end = self.text.find("\n", self.pos)
+                self.pos = self.size if end < 0 else end
+                continue
+            break
+
+    def peek(self) -> str:
+        self.skip_space()
+        if self.pos >= self.size:
+            return ""
+        return self.text[self.pos]
+
+    def expect(self, token: str) -> None:
+        if self.peek() != token:
+            self.fail()
+        self.pos += len(token)
+
+    def ident(self) -> str:
+        self.skip_space()
+        start = self.pos
+        if start >= self.size or not (
+            self.text[start].isalpha() or self.text[start] == "_"
+        ):
+            self.fail()
+        self.pos += 1
+        while self.pos < self.size and (
+            self.text[self.pos].isalnum() or self.text[self.pos] == "_"
+        ):
+            self.pos += 1
+        name = self.text[start : self.pos]
+        if not name.isascii():
+            self.fail()
+        return name
+
+    def at_rule_start(self) -> bool:
+        # 当前位置是下一条规则的开头
+        # （名字 + 单个冒号）；引用后
+        # 跟冒号不是合法条目形态，
+        # 故此判定不会误吞表达式。
+        saved = self.pos
+        try:
+            self.ident()
+            if self.peek() != ":":
+                return False
+            following = self.pos + 1
+            return following >= self.size or self.text[following] != ":"
+        except ValueError:
+            return False
+        finally:
+            self.pos = saved
+
+
+def _pegex_meta(scanner: _PegexScanner) -> None:
+    scanner.expect("%")
+    # 键须紧贴 %（%grammar 形），
+    # 不跳空白。
+    start = scanner.pos
+    if start >= scanner.size or not scanner.text[start].islower():
+        scanner.fail()
+    while scanner.pos < scanner.size and (
+        scanner.text[scanner.pos].islower()
+        or scanner.text[scanner.pos].isdigit()
+        or scanner.text[scanner.pos] in "_-"
+    ):
+        scanner.pos += 1
+    key = scanner.text[start : scanner.pos]
+    if key != "include":
+        if key in scanner.meta_keys:
+            scanner.fail()
+        scanner.meta_keys.add(key)
+    if scanner.pos >= scanner.size or scanner.text[scanner.pos] not in " \t":
+        scanner.fail()
+    end = scanner.text.find("\n", scanner.pos)
+    if end < 0:
+        end = scanner.size
+    value = scanner.text[scanner.pos : end]
+    comment = value.find(" #")
+    if comment >= 0:
+        value = value[:comment]
+    value = " ".join(value.split())
+    if not value:
+        scanner.fail()
+    scanner.pos = end
+    label = _PEGEX_META_LABELS.get(key)
+    if label is None:
+        scanner.units.append(f"元数据 %{key} {value}")
+    else:
+        scanner.units.append(f"{label} {value}")
+
+
+def _pegex_regex(scanner: _PegexScanner) -> str:
+    scanner.expect("/")
+    parts: list[str] = []
+    depth = 0
+    while scanner.pos < scanner.size:
+        char = scanner.text[scanner.pos]
+        if char == "\\":
+            if scanner.pos + 1 >= scanner.size:
+                scanner.fail()
+            parts.append(scanner.text[scanner.pos : scanner.pos + 2])
+            scanner.pos += 2
+            continue
+        if char == "#":
+            end = scanner.text.find("\n", scanner.pos)
+            scanner.pos = scanner.size if end < 0 else end
+            parts.append(" ")
+            continue
+        if char == "[":
+            start = scanner.pos
+            scanner.pos += 1
+            if scanner.pos < scanner.size and scanner.text[scanner.pos] == "^":
+                scanner.pos += 1
+            if scanner.pos < scanner.size and scanner.text[scanner.pos] == "]":
+                scanner.pos += 1
+            while scanner.pos < scanner.size:
+                inner = scanner.text[scanner.pos]
+                if inner == "\\":
+                    scanner.pos += 2
+                    continue
+                scanner.pos += 1
+                if inner == "]":
+                    break
+            else:
+                scanner.fail()
+            if scanner.pos > scanner.size:
+                scanner.fail()
+            parts.append(scanner.text[start : scanner.pos])
+            continue
+        if char == "'":
+            end = scanner.text.find("'", scanner.pos + 1)
+            if end < 0 or "\n" in scanner.text[scanner.pos : end]:
+                scanner.fail()
+            if end == scanner.pos + 1:
+                scanner.fail()
+            parts.append(scanner.text[scanner.pos : end + 1])
+            scanner.pos = end + 1
+            continue
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth < 0:
+                scanner.fail()
+        elif char == "/":
+            scanner.pos += 1
+            if depth != 0:
+                scanner.fail()
+            body = _pegex_collapse("".join(parts))
+            if not body:
+                scanner.fail()
+            return f"/{body}/"
+        parts.append(char)
+        scanner.pos += 1
+    scanner.fail()
+    return ""
+
+
+def _pegex_collapse(body: str) -> str:
+    # 折叠正则内空白（/x 口径），
+    # 但 '字面量'、字符类与转义
+    # 内的空白原样保留。
+    out: list[str] = []
+    pos = 0
+    pending_space = False
+    while pos < len(body):
+        char = body[pos]
+        if char in " \t\r\n\v\f":
+            pending_space = bool(out)
+            pos += 1
+            continue
+        if pending_space:
+            out.append(" ")
+            pending_space = False
+        if char == "\\" and pos + 1 < len(body):
+            out.append(body[pos : pos + 2])
+            pos += 2
+            continue
+        if char == "'":
+            end = body.find("'", pos + 1)
+            out.append(body[pos : end + 1])
+            pos = end + 1
+            continue
+        if char == "[":
+            end = pos + 1
+            if end < len(body) and body[end] == "^":
+                end += 1
+            if end < len(body) and body[end] == "]":
+                end += 1
+            while end < len(body):
+                if body[end] == "\\":
+                    end += 2
+                    continue
+                end += 1
+                if body[end - 1] == "]":
+                    break
+            out.append(body[pos:end])
+            pos = end
+            continue
+        out.append(char)
+        pos += 1
+    return "".join(out)
+
+
+def _pegex_error(scanner: _PegexScanner) -> str:
+    scanner.expect("`")
+    end = scanner.text.find("`", scanner.pos)
+    if end < 0:
+        scanner.fail()
+    message = scanner.text[scanner.pos : end]
+    if "\n" in message or not message.strip():
+        scanner.fail()
+    scanner.pos = end + 1
+    return f"`{message.strip()}`"
+
+
+def _pegex_quantifier(scanner: _PegexScanner, numbered: bool) -> str:
+    # 量词须紧贴条目（不跳空白）。
+    if scanner.pos >= scanner.size:
+        return ""
+    char = scanner.text[scanner.pos]
+    if char in "?*+":
+        scanner.pos += 1
+        return char
+    if not numbered or not char.isdigit():
+        return ""
+    start = scanner.pos
+    while scanner.pos < scanner.size and scanner.text[scanner.pos].isdigit():
+        scanner.pos += 1
+    low = int(scanner.text[start : scanner.pos])
+    if low > 100_000:
+        scanner.fail()
+    if scanner.pos < scanner.size and scanner.text[scanner.pos] == "+":
+        scanner.pos += 1
+        return scanner.text[start : scanner.pos]
+    if scanner.pos < scanner.size and scanner.text[scanner.pos] == "-":
+        scanner.pos += 1
+        high_start = scanner.pos
+        while scanner.pos < scanner.size and scanner.text[scanner.pos].isdigit():
+            scanner.pos += 1
+        if scanner.pos == high_start:
+            scanner.fail()
+        high = int(scanner.text[high_start : scanner.pos])
+        if high > 100_000 or high < low or high == 0:
+            scanner.fail()
+        return scanner.text[start : scanner.pos]
+    if low == 0:
+        scanner.fail()
+    return scanner.text[start : scanner.pos]
+
+
+def _pegex_item(scanner: _PegexScanner) -> tuple[str, bool, bool]:
+    # 回 (渲染, 有量词, 有断言)。
+    scanner.skip_space()
+    modifiers = ""
+    while scanner.pos < scanner.size and scanner.text[scanner.pos] in "=!.-+":
+        modifiers += scanner.text[scanner.pos]
+        scanner.pos += 1
+    if modifiers:
+        assertions = [c for c in modifiers if c in "=!"]
+        captures = [c for c in modifiers if c in ".-+"]
+        if len(assertions) > 1 or len(captures) > 1:
+            scanner.fail()
+        # 修饰符须紧贴条目。
+        if scanner.pos >= scanner.size or scanner.text[scanner.pos] in (" \t\r\n\v\f"):
+            scanner.fail()
+    char = scanner.peek() if not modifiers else scanner.text[scanner.pos]
+    numbered = False
+    if char == "(":
+        if modifiers not in ("", "."):
+            scanner.fail()
+        scanner.expect("(")
+        inner = _pegex_or(scanner, nested=True)
+        scanner.expect(")")
+        atom = f"({inner})"
+        numbered = True
+    elif char == "<":
+        scanner.expect("<")
+        name = scanner.ident()
+        scanner.expect(">")
+        atom = f"<{name}>"
+        numbered = True
+    elif char == "/":
+        atom = _pegex_regex(scanner)
+    elif char == "`":
+        if modifiers:
+            scanner.fail()
+        atom = _pegex_error(scanner)
+    else:
+        atom = scanner.ident()
+    quantifier = _pegex_quantifier(scanner, numbered)
+    rendered = modifiers + atom + quantifier
+    return rendered, bool(quantifier), any(c in "=!" for c in modifiers)
+
+
+def _pegex_separator(scanner: _PegexScanner) -> str:
+    scanner.skip_space()
+    # 裸 + / - 是空白分隔符，
+    # 须与后文隔开（+名字 是
+    # 包裹修饰的引用，不是它）。
+    if scanner.pos < scanner.size and scanner.text[scanner.pos] in "+-":
+        following = scanner.pos + 1
+        if following >= scanner.size or scanner.text[following] in (" \t\r\n\v\f;|)%"):
+            token = scanner.text[scanner.pos]
+            scanner.pos += 1
+            return token
+    rendered, quantified, asserted = _pegex_item(scanner)
+    if quantified or asserted or rendered.startswith("`"):
+        scanner.fail()
+    return rendered
+
+
+def _pegex_alt(scanner: _PegexScanner) -> str:
+    rendered, _quantified, _asserted = _pegex_item(scanner)
+    # ALT 运算符须与左条目同行；
+    # 跨行空白留给规则边界判定，
+    # 否则下一条规则会被误吞。
+    saved = scanner.pos
+    while scanner.pos < scanner.size and scanner.text[scanner.pos] in " \t":
+        scanner.pos += 1
+    if scanner.pos < scanner.size and scanner.text[scanner.pos] == "%":
+        if rendered.startswith("`"):
+            scanner.fail()
+        if scanner.text.startswith("%%", scanner.pos):
+            operator = "%%"
+            scanner.pos += 2
+        else:
+            operator = "%"
+            scanner.pos += 1
+        separator = _pegex_separator(scanner)
+        return f"{rendered} {operator} {separator}"
+    scanner.pos = saved
+    return rendered
+
+
+def _pegex_and(scanner: _PegexScanner, nested: bool) -> str:
+    items = [_pegex_alt(scanner)]
+    while True:
+        saved = scanner.pos
+        char = scanner.peek()
+        if not char or char in "|;)":
+            break
+        if char == "%":
+            scanner.fail()
+        # 下一条规则须另起一行，
+        # 同一行多条规则须以 ; 分隔。
+        if (
+            not nested
+            and "\n" in scanner.text[saved : scanner.pos]
+            and scanner.at_rule_start()
+        ):
+            break
+        items.append(_pegex_alt(scanner))
+    return " ".join(items)
+
+
+def _pegex_or(scanner: _PegexScanner, nested: bool) -> str:
+    branches = [_pegex_and(scanner, nested)]
+    while scanner.peek() == "|":
+        scanner.expect("|")
+        branches.append(_pegex_and(scanner, nested))
+    return " | ".join(branches)
+
+
+def _pegex_rule(scanner: _PegexScanner) -> None:
+    name = scanner.ident()
+    if name in scanner.rule_names:
+        scanner.fail()
+    scanner.rule_names.add(name)
+    scanner.expect(":")
+    body = _pegex_or(scanner, nested=False)
+    if scanner.peek() == ";":
+        scanner.expect(";")
+    scanner.units.append(f"规则 {name}: {body}")
+    scanner.rule_count += 1
+
+
+def _pegex_parse(scanner: _PegexScanner) -> list[str]:
+    while True:
+        char = scanner.peek()
+        if not char:
+            break
+        if char == "%":
+            if scanner.rule_count:
+                scanner.fail()
+            _pegex_meta(scanner)
+            continue
+        _pegex_rule(scanner)
+    if scanner.rule_count == 0:
+        scanner.fail()
+    return scanner.units
+
+
+def _expand_pegex(document: Path) -> list[tuple[str, str]]:
+    """展开 Pegex 文法 → [(text, URL)]。
+
+    与 Marpa 同缓存口径
+    （ADR-1116）：文法抽成单个
+    纯文本 .txt 进
+    typetype-import-pegex 缓
+    存；坏文件/无规则回 []，调
+    用方按空包承接。只读本地文
+    件，不调外部工具。行/字数
+    封顶同 Marpa。
+    """
+    if not document.name.lower().endswith(PEGEX_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-pegex")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "pegex", _pegex_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -99257,6 +99783,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_marpa(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(PEGEX_SUFFIXES):
+            # ADR-1116：Pegex 抽成单个
+            # 文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_pegex(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

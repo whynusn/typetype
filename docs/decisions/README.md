@@ -1132,6 +1132,7 @@
 | 1113 | [Lemon .lemon 导入](./1113-lemon-import.md) | 2026-12-30 | accepted |
 | 1114 | [Pegen .gram 导入](./1114-pegen-import.md) | 2026-12-30 | accepted |
 | 1115 | [Marpa .slif 导入](./1115-marpa-import.md) | 2026-12-30 | accepted |
+| 1116 | [Pegex .pgx 导入](./1116-pegex-import.md) | 2026-12-30 | accepted |
 
 ---
 
