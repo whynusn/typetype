@@ -2617,6 +2617,13 @@ SDF3_SUFFIXES = (".sdf3",)
 # 判定一律 name.lower().endswith；形
 # 不符整份拒绝，不调外部工具。
 RASCAL_SUFFIXES = (".rsc",)
+# Alex 后缀（ADR-1110）：.x 是
+# Haskell 词法分析器生成器
+# Alex 的词法规格（宏/tokens
+# 规则段）。判定一律
+# name.lower().endswith；形不
+# 符整份拒绝，不调外部工具。
+ALEX_SUFFIXES = (".x",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4246,6 +4253,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_rascal(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(ALEX_SUFFIXES):
+                # ADR-1110：夹内 Alex
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_alex(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -93058,6 +93072,585 @@ def _expand_rascal(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "rascal", _rascal_lines(document))
 
 
+# ---- Alex 展开（ADR-1110） ----
+_MAX_ALEX_LINES = 100_000
+_MAX_ALEX_TEXT_CHARS = 16_000_000
+_ALEX_ESCAPES = frozenset("ntrfvab\\\"'.*+?|()[]{}$@^#~/-=<>!&%;:,_ ")
+_ALEX_DIRECTIVES = {"wrapper": "包装", "encoding": "编码"}
+
+
+def _alex_lines(document: Path) -> list[str]:
+    """一份 Alex 词法规格 → 单元行（坏回空）。
+
+    .x 是 Haskell 词法分析器
+    生成器 Alex 的规格：可选
+    { 头代码 }、%wrapper /
+    %encoding 指令（各至多一
+    处）、$名 = 字符集 与
+    @名 = 正则 两类宏（名字不
+    许重复、引用须先定义，
+    $white 为预定义）、
+    tokens :- 规则段（规则可
+    带 <起始码>、^ 行首锚，
+    正则认字符串、字符集、
+    $/@ 宏引用、. 、裸词、
+    转义、连接、| 选择、
+    */+/?/{n,m} 后缀、# 差
+    集与 ~ 补集，动作 { 代码 }
+    或 ; 跳过）、可选
+    { 尾代码 }。未知指令、
+    未定义引用、未闭合整份拒
+    绝。编码走
+    decode_local_text 单点；
+    文件封顶 64MiB，行/字数
+    封顶同 Rascal。不调外部
+    工具、不执行任何代码。"""
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    try:
+        units = _alex_parse(_AlexScanner(text))
+    except ValueError:
+        return []
+    if not units:
+        return []
+    lines = [f"Alex 词法 {document.stem}", *units]
+    if len(lines) > _MAX_ALEX_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_ALEX_TEXT_CHARS:
+        return []
+    return lines
+
+
+class _AlexScanner:
+    """Alex 规格的字符级扫描器。
+
+    规格段与 Haskell 代码块
+    交错，代码块按大括号平
+    衡整段跳过（认字符串、
+    字符、-- 与 {- -} 注释，
+    注释可嵌套）；规格段认
+    -- 行注释。"""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.pos = 0
+        self.size = len(text)
+        self.units: list[str] = []
+        self.sets: set[str] = {"white"}
+        self.regexes: set[str] = set()
+        self.directives: set[str] = set()
+        self.rules = 0
+
+    def fail(self) -> None:
+        raise ValueError("bad alex shape")
+
+    def peek(self, offset: int = 0) -> str:
+        index = self.pos + offset
+        if index < self.size:
+            return self.text[index]
+        return ""
+
+    def skip_space(self) -> None:
+        while self.pos < self.size:
+            char = self.text[self.pos]
+            if char.isspace():
+                self.pos += 1
+                continue
+            if self.text.startswith("--", self.pos):
+                end = self.text.find("\n", self.pos)
+                self.pos = self.size if end < 0 else end
+                continue
+            if self.text.startswith("{-", self.pos):
+                self._skip_block_comment()
+                continue
+            return
+
+    def _skip_block_comment(self) -> None:
+        depth = 0
+        while self.pos < self.size:
+            if self.text.startswith("{-", self.pos):
+                depth += 1
+                self.pos += 2
+                continue
+            if self.text.startswith("-}", self.pos):
+                depth -= 1
+                self.pos += 2
+                if depth == 0:
+                    return
+                continue
+            self.pos += 1
+        self.fail()
+
+    def at_eof(self) -> bool:
+        self.skip_space()
+        return self.pos >= self.size
+
+    def take_word(self) -> str:
+        self.skip_space()
+        start = self.pos
+        while self.pos < self.size and (
+            self.text[self.pos].isalnum() or self.text[self.pos] in "_'"
+        ):
+            self.pos += 1
+        if self.pos == start:
+            self.fail()
+        return self.text[start : self.pos]
+
+    def take_name(self) -> str:
+        name = self.take_word()
+        if not name[0].isalpha() or name.endswith("'"):
+            self.fail()
+        return name
+
+    def expect(self, literal: str) -> None:
+        self.skip_space()
+        if not self.text.startswith(literal, self.pos):
+            self.fail()
+        self.pos += len(literal)
+
+    def take_string(self) -> str:
+        self.skip_space()
+        if self.peek() != '"':
+            self.fail()
+        start = self.pos
+        self.pos += 1
+        while self.pos < self.size:
+            char = self.text[self.pos]
+            if char == "\\":
+                self.pos += 2
+                continue
+            if char == '"':
+                self.pos += 1
+                return self.text[start : self.pos]
+            if char == "\n":
+                self.fail()
+            self.pos += 1
+        self.fail()
+
+    def take_code_block(self) -> None:
+        """跳过 { Haskell 代码 }，空块拒绝。"""
+        self.skip_space()
+        if self.peek() != "{":
+            self.fail()
+        self.pos += 1
+        depth = 1
+        seen = False
+        while self.pos < self.size:
+            if self.text.startswith("--", self.pos):
+                end = self.text.find("\n", self.pos)
+                self.pos = self.size if end < 0 else end
+                continue
+            if self.text.startswith("{-", self.pos):
+                self._skip_block_comment()
+                continue
+            char = self.text[self.pos]
+            if char == '"':
+                self.take_string()
+                seen = True
+                continue
+            if char == "'" and self._char_literal_ahead():
+                self._skip_char_literal()
+                seen = True
+                continue
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    self.pos += 1
+                    if not seen:
+                        self.fail()
+                    return
+            elif not char.isspace():
+                seen = True
+            self.pos += 1
+        self.fail()
+
+    def _char_literal_ahead(self) -> bool:
+        # 'x' / '\n' 形才算字符字面
+        # 量；标识符尾的 '（x'）不
+        # 在此出现（前一字符已消费
+        # 为词的一部分时不会走到）。
+        index = self.pos + 1
+        if index >= self.size:
+            return False
+        if self.text[index] == "\\":
+            index += 2
+        else:
+            index += 1
+        return index < self.size and self.text[index] == "'"
+
+    def _skip_char_literal(self) -> None:
+        self.pos += 1
+        if self.peek() == "\\":
+            self.pos += 2
+        else:
+            self.pos += 1
+        if self.peek() != "'":
+            self.fail()
+        self.pos += 1
+
+
+def _alex_parse_set(scanner: _AlexScanner) -> str:
+    """字符集表达式：[..] / $宏 / 范围 / 单字。"""
+    scanner.skip_space()
+    char = scanner.peek()
+    if char == "~":
+        scanner.pos += 1
+        return "~" + _alex_parse_set_atom(scanner)
+    piece = _alex_parse_set_atom(scanner)
+    scanner.skip_space()
+    while scanner.peek() == "#":
+        scanner.pos += 1
+        piece += " # " + _alex_parse_set_atom(scanner)
+        scanner.skip_space()
+    return piece
+
+
+def _alex_parse_set_atom(scanner: _AlexScanner) -> str:
+    scanner.skip_space()
+    char = scanner.peek()
+    if char == "[":
+        return _alex_parse_bracket_set(scanner)
+    if char == "$":
+        scanner.pos += 1
+        name = scanner.take_name()
+        if name not in scanner.sets:
+            scanner.fail()
+        return "$" + name
+    first = _alex_take_set_char(scanner)
+    if scanner.peek() == "-" and scanner.peek(1) not in ("", "]", "\n"):
+        scanner.pos += 1
+        last = _alex_take_set_char(scanner)
+        if len(first) == 1 and len(last) == 1 and ord(first) > ord(last):
+            scanner.fail()
+        return first + "-" + last
+    return first
+
+
+def _alex_take_set_char(scanner: _AlexScanner) -> str:
+    char = scanner.peek()
+    if not char or char in "[]{}()|*+?; \t\r\n":
+        scanner.fail()
+    if char == "\\":
+        escape = scanner.peek(1)
+        if escape not in _ALEX_ESCAPES:
+            scanner.fail()
+        scanner.pos += 2
+        return "\\" + escape
+    scanner.pos += 1
+    return char
+
+
+def _alex_parse_bracket_set(scanner: _AlexScanner) -> str:
+    scanner.expect("[")
+    pieces = []
+    while True:
+        char = scanner.peek()
+        if not char or char == "\n":
+            scanner.fail()
+        if char == "]":
+            scanner.pos += 1
+            break
+        if char == "$":
+            scanner.pos += 1
+            name = scanner.take_name()
+            if name not in scanner.sets:
+                scanner.fail()
+            pieces.append("$" + name)
+            continue
+        pieces.append(_alex_parse_set_atom(scanner))
+    if not pieces:
+        scanner.fail()
+    return "[" + "".join(pieces) + "]"
+
+
+def _alex_parse_regex(scanner: _AlexScanner, top: bool) -> str:
+    parts = [_alex_parse_concat(scanner, top)]
+    while True:
+        scanner.skip_space()
+        if scanner.peek() != "|":
+            break
+        scanner.pos += 1
+        parts.append(_alex_parse_concat(scanner, top))
+    return " | ".join(parts)
+
+
+def _alex_at_definition(scanner: _AlexScanner) -> bool:
+    """当前位置是否为下一定义/规则段的开头。
+
+    @宏正则与后续定义靠空白
+    分隔、连接本身也靠空白，
+    须向前看：$名 = / @名 = /
+    tokens :- 是定义开头，不
+    是正则的继续。"""
+    text, size = scanner.text, scanner.size
+    index = scanner.pos
+    if index < size and text[index] in "$@":
+        index += 1
+        start = index
+        while index < size and (text[index].isalnum() or text[index] in "_'"):
+            index += 1
+        if index == start:
+            return False
+        while index < size and text[index] in " \t":
+            index += 1
+        return index < size and text[index] == "="
+    if text.startswith("tokens", index):
+        index += len("tokens")
+        if index < size and (text[index].isalnum() or text[index] in "_'"):
+            return False
+        while index < size and text[index].isspace():
+            index += 1
+        return text.startswith(":-", index)
+    return False
+
+
+def _alex_parse_concat(scanner: _AlexScanner, top: bool) -> str:
+    pieces = []
+    while True:
+        scanner.skip_space()
+        char = scanner.peek()
+        if not char or char in "|){};":
+            break
+        if char in "{%":  # 动作块 / 下一指令
+            if pieces:
+                break
+            scanner.fail()
+        if pieces and _alex_at_definition(scanner):
+            break
+        pieces.append(_alex_parse_repeat(scanner, top))
+    if not pieces:
+        scanner.fail()
+    return " ".join(pieces)
+
+
+def _alex_parse_repeat(scanner: _AlexScanner, top: bool) -> str:
+    piece = _alex_parse_atom(scanner, top)
+    scanner.skip_space()
+    char = scanner.peek()
+    if char in ("*", "+", "?"):
+        scanner.pos += 1
+        piece += char
+        scanner.skip_space()
+        if scanner.peek() in ("*", "+", "?"):
+            scanner.fail()
+    elif char == "{" and scanner.peek(1).isdigit():
+        # {n,m} 界限与 { 动作 } 靠
+        # 紧跟的数字区分。
+        piece += _alex_parse_bounds(scanner)
+    return piece
+
+
+def _alex_parse_bounds(scanner: _AlexScanner) -> str:
+    scanner.expect("{")
+    scanner.skip_space()
+    low = _alex_take_number(scanner)
+    scanner.skip_space()
+    high = None
+    if scanner.peek() == ",":
+        scanner.pos += 1
+        scanner.skip_space()
+        if scanner.peek().isdigit():
+            high = _alex_take_number(scanner)
+    else:
+        high = low
+    scanner.expect("}")
+    if high is not None and int(high) < int(low):
+        scanner.fail()
+    if high is None:
+        return "{" + low + ",}"
+    if high == low:
+        return "{" + low + "}"
+    return "{" + low + "," + high + "}"
+
+
+def _alex_take_number(scanner: _AlexScanner) -> str:
+    start = scanner.pos
+    while scanner.peek().isdigit():
+        scanner.pos += 1
+    if scanner.pos == start:
+        scanner.fail()
+    return scanner.text[start : scanner.pos]
+
+
+def _alex_parse_atom(scanner: _AlexScanner, top: bool) -> str:
+    scanner.skip_space()
+    char = scanner.peek()
+    if char == "(":
+        scanner.pos += 1
+        inner = _alex_parse_regex(scanner, False)
+        scanner.expect(")")
+        return "(" + inner + ")"
+    if char == '"':
+        return scanner.take_string()
+    if char == "[":
+        return _alex_parse_bracket_set(scanner)
+    if char == "~":
+        scanner.pos += 1
+        return "~" + _alex_parse_set_atom(scanner)
+    if char == ".":
+        scanner.pos += 1
+        return "."
+    if char == "$":
+        scanner.pos += 1
+        name = scanner.take_name()
+        if name not in scanner.sets:
+            scanner.fail()
+        # $宏后跟 # 差集：$white # \n
+        scanner.skip_space()
+        piece = "$" + name
+        while scanner.peek() == "#":
+            scanner.pos += 1
+            piece += " # " + _alex_parse_set_atom(scanner)
+            scanner.skip_space()
+        return piece
+    if char == "@":
+        scanner.pos += 1
+        name = scanner.take_name()
+        if name not in scanner.regexes:
+            scanner.fail()
+        return "@" + name
+    if char == "\\":
+        escape = scanner.peek(1)
+        if escape not in _ALEX_ESCAPES:
+            scanner.fail()
+        scanner.pos += 2
+        return "\\" + escape
+    if char.isalnum() or char == "_":
+        return scanner.take_word()
+    scanner.fail()
+
+
+def _alex_parse(scanner: _AlexScanner) -> list[str]:
+    if not scanner.at_eof() and scanner.peek() == "{":
+        scanner.take_code_block()
+        scanner.units.append("头代码 { 代码 }")
+    while True:
+        if scanner.at_eof():
+            scanner.fail()
+        char = scanner.peek()
+        if char == "%":
+            scanner.pos += 1
+            name = scanner.take_name()
+            if name not in _ALEX_DIRECTIVES or name in scanner.directives:
+                scanner.fail()
+            scanner.directives.add(name)
+            value = scanner.take_string()
+            label = _ALEX_DIRECTIVES[name]
+            scanner.units.append(f"{label} %{name} {value}")
+            continue
+        if char == "$":
+            scanner.pos += 1
+            name = scanner.take_name()
+            if name in scanner.sets:
+                scanner.fail()
+            scanner.expect("=")
+            body = _alex_parse_set(scanner)
+            scanner.sets.add(name)
+            scanner.units.append(f"字符集 ${name} = {body}")
+            continue
+        if char == "@":
+            scanner.pos += 1
+            name = scanner.take_name()
+            if name in scanner.regexes:
+                scanner.fail()
+            scanner.expect("=")
+            body = _alex_parse_regex(scanner, False)
+            scanner.regexes.add(name)
+            scanner.units.append(f"正则 @{name} = {body}")
+            continue
+        break
+    if scanner.take_word() != "tokens":
+        scanner.fail()
+    scanner.expect(":-")
+    while not scanner.at_eof():
+        if scanner.peek() == "{":
+            # 尾代码：规则段之后至多
+            # 一份，且须在文件末尾。
+            if scanner.rules == 0:
+                scanner.fail()
+            scanner.take_code_block()
+            scanner.units.append("尾代码 { 代码 }")
+            if not scanner.at_eof():
+                scanner.fail()
+            break
+        _alex_parse_rule(scanner)
+    if scanner.rules == 0:
+        scanner.fail()
+    return scanner.units
+
+
+def _alex_parse_rule(scanner: _AlexScanner) -> None:
+    prefix = ""
+    scanner.skip_space()
+    if scanner.peek() == "<":
+        scanner.pos += 1
+        codes = []
+        while True:
+            scanner.skip_space()
+            if scanner.peek().isdigit():
+                code = _alex_take_number(scanner)
+                if code != "0":
+                    scanner.fail()
+            else:
+                code = scanner.take_name()
+            if code in codes:
+                scanner.fail()
+            codes.append(code)
+            scanner.skip_space()
+            if scanner.peek() == ",":
+                scanner.pos += 1
+                continue
+            break
+        scanner.expect(">")
+        prefix = "<" + ", ".join(codes) + "> "
+    scanner.skip_space()
+    anchor = ""
+    if scanner.peek() == "^":
+        scanner.pos += 1
+        anchor = "^"
+    body = _alex_parse_regex(scanner, True)
+    scanner.skip_space()
+    if scanner.peek() == ";":
+        scanner.pos += 1
+        action = ";"
+    elif scanner.peek() == "{":
+        scanner.take_code_block()
+        action = "{ 代码 }"
+    else:
+        scanner.fail()
+    scanner.rules += 1
+    scanner.units.append(f"规则 {prefix}{anchor}{body} {action}")
+
+
+def _expand_alex(document: Path) -> list[tuple[str, str]]:
+    """展开 Alex 词法规格 → [(text, URL)]。
+
+    与 Rascal 同缓存口径
+    （ADR-1110）：词法规格抽
+    成单个纯文本 .txt 进
+    typetype-import-alex 缓
+    存；坏文件/无规则回 []，
+    调用方按空包承接。只读本
+    地文件，不调外部工具。行
+    /字数封顶同 Rascal。"""
+    if not document.name.lower().endswith(ALEX_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-alex")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "alex", _alex_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -95464,6 +96057,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_rascal(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(ALEX_SUFFIXES):
+            # ADR-1110：Alex 抽成单个
+            # 文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_alex(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

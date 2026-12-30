@@ -1126,6 +1126,7 @@
 | 1107 | [BNFC .cf 导入](./1107-bnfc-import.md) | 2026-12-30 | accepted |
 | 1108 | [SDF3 .sdf3 导入](./1108-sdf3-import.md) | 2026-12-30 | accepted |
 | 1109 | [Rascal .rsc 导入](./1109-rascal-import.md) | 2026-12-30 | accepted |
+| 1110 | [Alex .x 导入](./1110-alex-import.md) | 2026-12-30 | accepted |
 
 ---
 
