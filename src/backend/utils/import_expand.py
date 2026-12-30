@@ -2679,6 +2679,14 @@ TREETOP_SUFFIXES = (".treetop",)
 # name.lower().endswith；形不
 # 符整份拒绝，不调外部工具。
 CITRUS_SUFFIXES = (".citrus",)
+# JSGF 后缀（ADR-1119）：
+# .jsgf 是 Java Speech API
+# 的 JSGF 语音识别文法
+# （#JSGF 头行/grammar/
+# public 规则）。判定一律
+# name.lower().endswith；形不
+# 符整份拒绝，不调外部工具。
+JSGF_SUFFIXES = (".jsgf",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4371,6 +4379,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_citrus(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(JSGF_SUFFIXES):
+                # ADR-1119：夹内 JSGF
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_jsgf(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -98310,6 +98325,420 @@ def _expand_citrus(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "citrus", _citrus_lines(document))
 
 
+# ---- JSGF 展开（ADR-1119） ----
+_MAX_JSGF_LINES = 100_000
+_MAX_JSGF_TEXT_CHARS = 16_000_000
+_JSGF_RESERVED = {"grammar", "import", "public", "NULL", "VOID"}
+
+
+def _jsgf_lines(document: Path) -> list[str]:
+    """一份 JSGF 文法 → 单元行（坏回空）。
+
+    .jsgf 是 Java Speech API
+    的 JSGF 语音识别文法：文
+    件以头行 #JSGF V1.0 开头
+    （可带字符集与区域，如
+    UTF-8 en-US，头前只许注
+    释），其后恰好一个
+    grammar 限定名声明；再
+    是 import 导入（限定名
+    或 .* 通配，不许重复）；
+    最后是规则（至少一条且
+    至少一条 public 公开规
+    则作入口，规则名
+    [A-Za-z_][A-Za-z0-9_-]*
+    不许重复，保留字
+    grammar/import/public/
+    NULL/VOID 不许作规则名
+    或裸词元）。规则体是选
+    择（| 分隔分支，分支不
+    许为空）与并置序列；条
+    目可带权重 /数值/（非
+    负小数、至多一个）、后
+    缀量词 * +（至多一个、
+    可选组不许带）与标签
+    { ... }（非空、不许嵌
+    套花括号）。原子是词元
+    （裸词可含连字符/撇号/
+    点但须以字母数字收尾、
+    或双引号引用串非空含转
+    义）、规则引用 <名字>
+    （可带限定名前缀，特殊
+    引用 <NULL>/<VOID> 放
+    行）、括号组与可选组
+    [...]。// 与 /* */ 注
+    释。逐件带中文类别标签
+    渲染，只渲染不验证引用
+    目标存在、不做识别。编
+    码走 decode_local_text
+    单点；文件封顶 64MiB，
+    行/字数封顶同 Citrus。
+    未知形态、空表达式/分
+    支/组、未闭合整份拒绝；
+    不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count("\n") > _MAX_JSGF_LINES:
+        return []
+    if len(text) > _MAX_JSGF_TEXT_CHARS:
+        return []
+    try:
+        units = _jsgf_parse(_JsgfScanner(text))
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"JSGF 文法 {document.stem}", *units]
+    if len(lines) > _MAX_JSGF_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_JSGF_TEXT_CHARS:
+        return []
+    return lines
+
+
+class _JsgfScanner:
+    """JSGF 文法的字符级扫描器。"""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.size = len(text)
+        self.pos = 0
+        self.units: list[str] = []
+        self.imports: set[str] = set()
+        self.rule_names: set[str] = set()
+        self.public_count = 0
+
+    def fail(self) -> None:
+        raise ValueError("jsgf")
+
+    def skip_space(self) -> None:
+        while self.pos < self.size:
+            char = self.text[self.pos]
+            if char in " \t\r\n\v\f\ufeff":
+                self.pos += 1
+                continue
+            if self.text[self.pos : self.pos + 2] == "//":
+                end = self.text.find("\n", self.pos)
+                self.pos = self.size if end < 0 else end
+                continue
+            if self.text[self.pos : self.pos + 2] == "/*":
+                end = self.text.find("*/", self.pos + 2)
+                if end < 0:
+                    self.fail()
+                self.pos = end + 2
+                continue
+            break
+
+    def peek(self) -> str:
+        self.skip_space()
+        if self.pos >= self.size:
+            return ""
+        return self.text[self.pos]
+
+    def expect(self, char: str) -> None:
+        if self.peek() != char:
+            self.fail()
+        self.pos += 1
+
+    def word(self) -> str:
+        self.skip_space()
+        start = self.pos
+        if start >= self.size or not (
+            self.text[start].isalpha() or self.text[start] == "_"
+        ):
+            self.fail()
+        self.pos += 1
+        while self.pos < self.size and (
+            self.text[self.pos].isalnum() or self.text[self.pos] == "_"
+        ):
+            self.pos += 1
+        name = self.text[start : self.pos]
+        if not name.isascii():
+            self.fail()
+        return name
+
+    def peek_word(self) -> str:
+        saved = self.pos
+        try:
+            return self.word()
+        except ValueError:
+            return ""
+        finally:
+            self.pos = saved
+
+    def rule_name(self) -> str:
+        self.skip_space()
+        start = self.pos
+        if start >= self.size or not (
+            self.text[start].isalpha() or self.text[start] == "_"
+        ):
+            self.fail()
+        self.pos += 1
+        while self.pos < self.size and (
+            self.text[self.pos].isalnum() or self.text[self.pos] in "_-"
+        ):
+            self.pos += 1
+        name = self.text[start : self.pos]
+        if not name.isascii() or name.endswith("-"):
+            self.fail()
+        return name
+
+    def qualified(self, allow_star: bool = False) -> str:
+        parts = [self.rule_name()]
+        while self.peek() == ".":
+            self.pos += 1
+            self.skip_space()
+            if allow_star and self.pos < self.size and self.text[self.pos] == "*":
+                self.pos += 1
+                parts.append("*")
+                break
+            parts.append(self.rule_name())
+        for part in parts[:-1]:
+            if "-" in part:
+                self.fail()
+        if parts[-1] in _JSGF_RESERVED and len(parts) > 1:
+            self.fail()
+        return ".".join(parts)
+
+    def header(self) -> None:
+        self.skip_space()
+        if self.text[self.pos : self.pos + 5] != "#JSGF":
+            self.fail()
+        self.pos += 5
+        if self.pos >= self.size or self.text[self.pos] not in " \t":
+            self.fail()
+        self.skip_space()
+        if self.text[self.pos : self.pos + 4] != "V1.0":
+            self.fail()
+        self.pos += 4
+        extras: list[str] = []
+        while True:
+            self.skip_space()
+            if self.pos < self.size and self.text[self.pos] == ";":
+                self.pos += 1
+                break
+            start = self.pos
+            while self.pos < self.size and (
+                self.text[self.pos].isalnum() or self.text[self.pos] in "_-"
+            ):
+                self.pos += 1
+            token = self.text[start : self.pos]
+            if not token or not token.isascii() or len(extras) >= 2:
+                self.fail()
+            extras.append(token)
+        self.units.append("JSGF 版本 V1.0")
+        if extras:
+            if not extras[0][0].isalnum():
+                self.fail()
+            self.units.append(f"字符集 {extras[0]}")
+        if len(extras) == 2:
+            if not extras[1][0].isalpha():
+                self.fail()
+            self.units.append(f"区域 {extras[1]}")
+
+    def token(self) -> str:
+        self.skip_space()
+        if self.pos < self.size and self.text[self.pos] == '"':
+            start = self.pos
+            self.pos += 1
+            content: list[str] = []
+            while self.pos < self.size:
+                char = self.text[self.pos]
+                if char == '"':
+                    self.pos += 1
+                    if not "".join(content).strip():
+                        self.fail()
+                    return self.text[start : self.pos]
+                if char == "\n":
+                    self.fail()
+                if char == "\\":
+                    if self.pos + 1 >= self.size:
+                        self.fail()
+                    content.append(self.text[self.pos + 1])
+                    self.pos += 2
+                    continue
+                content.append(char)
+                self.pos += 1
+            self.fail()
+        start = self.pos
+        if start >= self.size or not (
+            self.text[start].isalnum() or self.text[start] == "_"
+        ):
+            self.fail()
+        self.pos += 1
+        while self.pos < self.size and (
+            self.text[self.pos].isalnum() or self.text[self.pos] in "_-'."
+        ):
+            self.pos += 1
+        name = self.text[start : self.pos]
+        if not (name[-1].isalnum() or name[-1] == "_"):
+            self.fail()
+        if ".." in name or name in _JSGF_RESERVED:
+            self.fail()
+        return name
+
+    def weight(self) -> str:
+        self.expect("/")
+        start = self.pos
+        while self.pos < self.size and (
+            self.text[self.pos].isdigit() or self.text[self.pos] == "."
+        ):
+            self.pos += 1
+        raw = self.text[start : self.pos]
+        if raw.count(".") > 1 or not any(char.isdigit() for char in raw):
+            self.fail()
+        self.expect("/")
+        return f"/{raw}/"
+
+    def tag(self) -> str:
+        self.expect("{")
+        end = self.text.find("}", self.pos)
+        if end < 0:
+            self.fail()
+        content = self.text[self.pos : end]
+        if "{" in content or not content.strip():
+            self.fail()
+        self.pos = end + 1
+        return "{" + " ".join(content.split()) + "}"
+
+
+def _jsgf_atom(scanner: _JsgfScanner) -> tuple[str, bool]:
+    char = scanner.peek()
+    if char == "(":
+        scanner.pos += 1
+        inner = _jsgf_choice(scanner)
+        scanner.expect(")")
+        return f"({inner})", False
+    if char == "[":
+        scanner.pos += 1
+        inner = _jsgf_choice(scanner)
+        scanner.expect("]")
+        return f"[{inner}]", True
+    if char == "<":
+        scanner.pos += 1
+        name = scanner.qualified()
+        scanner.expect(">")
+        return f"<{name}>", False
+    return scanner.token(), False
+
+
+def _jsgf_item(scanner: _JsgfScanner) -> str:
+    rendered = ""
+    if scanner.peek() == "/":
+        rendered += scanner.weight() + " "
+    atom, optional = _jsgf_atom(scanner)
+    rendered += atom
+    char = scanner.peek()
+    if char in "*+":
+        if optional:
+            scanner.fail()
+        rendered += char
+        scanner.pos += 1
+    while scanner.peek() == "{":
+        rendered += " " + scanner.tag()
+    return rendered
+
+
+def _jsgf_sequence(scanner: _JsgfScanner) -> str:
+    items = []
+    while True:
+        char = scanner.peek()
+        if not char or char in "|)];":
+            break
+        items.append(_jsgf_item(scanner))
+    if not items:
+        scanner.fail()
+    return " ".join(items)
+
+
+def _jsgf_choice(scanner: _JsgfScanner) -> str:
+    branches = [_jsgf_sequence(scanner)]
+    while scanner.peek() == "|":
+        scanner.pos += 1
+        branches.append(_jsgf_sequence(scanner))
+    return " | ".join(branches)
+
+
+def _jsgf_rule(scanner: _JsgfScanner) -> None:
+    public = False
+    if scanner.peek_word() == "public":
+        scanner.word()
+        public = True
+    scanner.expect("<")
+    name = scanner.rule_name()
+    if name in _JSGF_RESERVED or name in scanner.rule_names:
+        scanner.fail()
+    scanner.rule_names.add(name)
+    scanner.expect(">")
+    scanner.expect("=")
+    body = _jsgf_choice(scanner)
+    scanner.expect(";")
+    if public:
+        scanner.public_count += 1
+        scanner.units.append(f"公开规则 <{name}>: {body}")
+    else:
+        scanner.units.append(f"规则 <{name}>: {body}")
+
+
+def _jsgf_parse(scanner: _JsgfScanner) -> list[str]:
+    scanner.header()
+    if scanner.word() != "grammar":
+        scanner.fail()
+    name = scanner.qualified()
+    if "-" in name or name in _JSGF_RESERVED:
+        scanner.fail()
+    scanner.expect(";")
+    scanner.units.append(f"文法名 {name}")
+    while scanner.peek_word() == "import":
+        scanner.word()
+        scanner.expect("<")
+        imported = scanner.qualified(allow_star=True)
+        if imported in _JSGF_RESERVED or imported in scanner.imports:
+            scanner.fail()
+        scanner.imports.add(imported)
+        scanner.expect(">")
+        scanner.expect(";")
+        scanner.units.append(f"导入 <{imported}>")
+    while True:
+        scanner.skip_space()
+        if scanner.pos >= scanner.size:
+            break
+        _jsgf_rule(scanner)
+    if not scanner.rule_names or scanner.public_count == 0:
+        scanner.fail()
+    return scanner.units
+
+
+def _expand_jsgf(document: Path) -> list[tuple[str, str]]:
+    """展开 JSGF 文法 → [(text, URL)]。
+
+    与 Citrus 同缓存口径
+    （ADR-1119）：文法抽成单
+    个纯文本 .txt 进
+    typetype-import-jsgf 缓
+    存；坏文件/无公开规则回
+    []，调用方按空包承接。
+    只读本地文件，不调外部
+    工具。行/字数封顶同
+    Citrus。
+    """
+    if not document.name.lower().endswith(JSGF_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-jsgf")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "jsgf", _jsgf_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -100806,6 +101235,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_citrus(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(JSGF_SUFFIXES):
+            # ADR-1119：JSGF 抽成单个
+            # 文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_jsgf(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

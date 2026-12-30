@@ -279,6 +279,7 @@ from .import_expand import (
     PEGEX_SUFFIXES,
     TREETOP_SUFFIXES,
     CITRUS_SUFFIXES,
+    JSGF_SUFFIXES,
     PEST_SUFFIXES,
     MCRL2_SUFFIXES,
     PRISM_SUFFIXES,
@@ -669,7 +670,8 @@ def usage_text(version: str) -> str:
         "  Marpa .slif 抽文法规则为文本（至多 20 个）、\n"
         "  Pegex .pgx 抽文法规则为文本（至多 20 个）、\n"
         "  Treetop .treetop 抽文法规则为文本（至多 20 个）、\n"
-        "  Citrus .citrus 抽文法规则为文本（至多 20 个）\n"
+        "  Citrus .citrus 抽文法规则为文本（至多 20 个）、\n"
+        "  JSGF .jsgf 抽文法规则为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -3921,6 +3923,20 @@ def _open_arg_kind(
                 "规则的文件读不出文字）"
             )
         return "citrus", None
+    if lowered.endswith(JSGF_SUFFIXES):
+        # ADR-1119：JSGF 与 Citrus
+        # 同口径预扫分类单点，无可抽
+        # 文字/坏文件明说退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"JSGF里没有可导入的文本: {_echo(arg)}"
+                "（抽文法规则，损坏或没有"
+                "公开规则的文件读不出文字）"
+            )
+        return "jsgf", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -4306,6 +4322,7 @@ def evaluate_cli_args(
                 "pegex",
                 "treetop",
                 "citrus",
+                "jsgf",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -4777,6 +4794,8 @@ def evaluate_cli_args(
                 if kind == "treetop"
                 else "Citrus"
                 if kind == "citrus"
+                else "JSGF"
+                if kind == "jsgf"
                 else _KIND_LABELS[kind]
             )
             return _error(
