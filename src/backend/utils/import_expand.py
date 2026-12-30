@@ -2605,6 +2605,12 @@ LALRPOP_SUFFIXES = (".lalrpop",)
 # name.lower().endswith；形不符
 # 整份拒绝，不调外部工具。
 BNFC_SUFFIXES = (".cf",)
+# SDF3 后缀（ADR-1108）：.sdf3 是
+# Spoofax 的 SDF3 语法定义（module/
+# imports/sorts/产生式/限制/优先级）。
+# 判定一律 name.lower().endswith；形
+# 不符整份拒绝，不调外部工具。
+SDF3_SUFFIXES = (".sdf3",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4220,6 +4226,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_bnfc(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(SDF3_SUFFIXES):
+                # ADR-1108：夹内 SDF3
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_sdf3(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -92024,6 +92037,602 @@ def _expand_bnfc(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "bnfc", _bnfc_lines(document))
 
 
+# ---- SDF3 展开（ADR-1108） ----
+_MAX_SDF3_LINES = 100_000
+_MAX_SDF3_TEXT_CHARS = 16_000_000
+_SDF3_SECTION_HEADS = frozenset(
+    {
+        "imports",
+        "sorts",
+        "syntax",
+        "context-free",
+        "lexical",
+    }
+)
+_SDF3_BUILTIN_SORTS = frozenset({"LAYOUT", "EOF"})
+_SDF3_ASSOC = frozenset({"left", "right", "non-assoc"})
+
+
+def _sdf3_lines(document: Path) -> list[str]:
+    """一份 SDF3 语法定义 → 单元行（坏回空）。
+
+    .sdf3 是 Spoofax 的 SDF3
+    语法定义：module 模块、
+    imports 导入、sorts 类别
+    声明、context-free
+    start-symbols 起始符号、
+    context-free/lexical/
+    syntax 产生式（Sort.Cons
+    = 模板或符号序列，可带
+    {left} 等属性）、lexical/
+    context-free restrictions
+    跟随限制、context-free
+    priorities 优先级链。
+    module 须在首且至多一处，
+    构造子 Sort.Cons 不许重
+    复，类别声明不许重复，
+    导入不许重复；无 imports
+    时引用类别/构造子须已定
+    义（声明、产生式左部或内
+    置 LAYOUT/EOF），有
+    imports 时未定义引用可来
+    自导入模块、不硬拒。未知
+    段落与未闭合整份拒绝。编
+    码走 decode_local_text
+    单点；文件封顶 64MiB，
+    行/字数封顶同 BNFC。不调
+    外部工具、不执行任何属
+    性。"""
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    try:
+        units = _sdf3_parse(text)
+    except ValueError:
+        return []
+    if not units:
+        return []
+    lines = [f"SDF3 语法 {document.stem}", *units]
+    if len(lines) > _MAX_SDF3_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_SDF3_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _sdf3_tokenize(text: str) -> list[tuple[str, str]]:
+    tokens: list[tuple[str, str]] = []
+    index = 0
+    size = len(text)
+    while index < size:
+        char = text[index]
+        if char.isspace():
+            index += 1
+            continue
+        if text.startswith("//", index):
+            end = text.find("\n", index)
+            index = size if end < 0 else end
+            continue
+        if text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            if end < 0:
+                raise ValueError("bad sdf3 shape")
+            index = end + 2
+            continue
+        if text.startswith("-/-", index):
+            tokens.append(("follow", "-/-"))
+            index += 3
+            continue
+        if text.startswith("<<", index):
+            end = text.find(">>", index + 2)
+            if end < 0:
+                raise ValueError("bad sdf3 shape")
+            tokens.append(("template", text[index : end + 2]))
+            index = end + 2
+            continue
+        if char == '"':
+            cursor = index + 1
+            while cursor < size:
+                if text[cursor] == "\\":
+                    cursor += 2
+                    continue
+                if text[cursor] == '"':
+                    break
+                if text[cursor] == "\n":
+                    raise ValueError("bad sdf3 shape")
+                cursor += 1
+            if cursor >= size:
+                raise ValueError("bad sdf3 shape")
+            tokens.append(("string", text[index : cursor + 1]))
+            index = cursor + 1
+            continue
+        if char == "[":
+            cursor = index + 1
+            if cursor < size and text[cursor] == "^":
+                cursor += 1
+            if cursor < size and text[cursor] == "]":
+                cursor += 1
+            while cursor < size:
+                if text[cursor] == "\\":
+                    cursor += 2
+                    continue
+                if text[cursor] == "]":
+                    break
+                if text[cursor] == "\n":
+                    raise ValueError("bad sdf3 shape")
+                cursor += 1
+            if cursor >= size or cursor == index + 1:
+                raise ValueError("bad sdf3 shape")
+            tokens.append(("class", text[index : cursor + 1]))
+            index = cursor + 1
+            continue
+        if char.isalpha() or char == "_":
+            cursor = index
+            while cursor < size and (text[cursor].isalnum() or text[cursor] == "_"):
+                cursor += 1
+            # 连字符只在 context-free / start-symbols /
+            # non-assoc 这类固定词里出现：后接字母且
+            # 不是 -/- 时并入同一个词。
+            while (
+                cursor + 1 < size and text[cursor] == "-" and text[cursor + 1].isalpha()
+            ):
+                cursor += 1
+                while cursor < size and (text[cursor].isalnum() or text[cursor] == "_"):
+                    cursor += 1
+            tokens.append(("ident", text[index:cursor]))
+            index = cursor
+            continue
+        if char.isdigit():
+            cursor = index
+            while cursor < size and text[cursor].isdigit():
+                cursor += 1
+            tokens.append(("number", text[index:cursor]))
+            index = cursor
+            continue
+        if char in "=.,/{}()*+?|>:;~\\":
+            tokens.append(("punct", char))
+            index += 1
+            continue
+        raise ValueError("bad sdf3 shape")
+    return tokens
+
+
+class _Sdf3Parser:
+    def __init__(self, tokens: list[tuple[str, str]]) -> None:
+        self.tokens = tokens
+        self.pos = 0
+        self.units: list[str] = []
+        self.declared: set[str] = set()
+        self.lhs_sorts: set[str] = set()
+        self.constructors: set[str] = set()
+        self.imports: set[str] = set()
+        self.refs: list[str] = []
+        self.ctor_refs: list[str] = []
+        self.productions = 0
+
+    def fail(self) -> None:
+        raise ValueError("bad sdf3 shape")
+
+    def peek(self, offset: int = 0) -> tuple[str, str]:
+        index = self.pos + offset
+        if index < len(self.tokens):
+            return self.tokens[index]
+        return ("eof", "")
+
+    def take(self) -> tuple[str, str]:
+        token = self.peek()
+        if token[0] == "eof":
+            self.fail()
+        self.pos += 1
+        return token
+
+    def expect_punct(self, value: str) -> None:
+        if self.take() != ("punct", value):
+            self.fail()
+
+    def at_section(self) -> bool:
+        kind, value = self.peek()
+        if kind != "ident":
+            return False
+        if value in ("imports", "sorts", "syntax"):
+            return True
+        if value in ("context-free", "lexical"):
+            nxt = self.peek(1)
+            return nxt[0] == "ident" and nxt[1] in (
+                "syntax",
+                "start-symbols",
+                "restrictions",
+                "priorities",
+            )
+        return False
+
+    def take_sort(self) -> str:
+        kind, value = self.take()
+        if kind != "ident" or not value[0].isupper() or "-" in value:
+            self.fail()
+        return value
+
+    def take_path(self) -> str:
+        parts = []
+        while True:
+            kind, value = self.take()
+            if kind != "ident" or "-" in value:
+                self.fail()
+            parts.append(value)
+            if self.peek() == ("punct", "/"):
+                self.pos += 1
+                continue
+            return "/".join(parts)
+
+
+def _sdf3_template_refs(template: str) -> list[str]:
+    # 模板 <<Exp> + <Exp>>：首个占位符的
+    # < 与模板开头的 << 重叠，逐个 < 扫。
+    refs = []
+    index = 0
+    while index < len(template):
+        if template[index] != "<":
+            index += 1
+            continue
+        cursor = index + 1
+        if cursor < len(template) and template[cursor] == "{":
+            cursor += 1
+        start = cursor
+        while cursor < len(template) and (
+            template[cursor].isalnum() or template[cursor] == "_"
+        ):
+            cursor += 1
+        word = template[start:cursor]
+        if not word or not word[0].isupper():
+            index += 1
+            continue
+        close = template.find(">", cursor)
+        if close < 0:
+            raise ValueError("bad sdf3 shape")
+        refs.append(word)
+        index = close + 1
+    return refs
+
+
+def _sdf3_parse_rhs(parser: _Sdf3Parser) -> str:
+    parts: list[str] = []
+    while True:
+        kind, value = parser.peek()
+        if kind == "eof" or parser.at_section():
+            break
+        if kind == "ident":
+            # 下一条产生式 Sort(.Cons)? = 开头即停。
+            if parser.peek(1) == ("punct", "="):
+                break
+            if (
+                parser.peek(1) == ("punct", ".")
+                and parser.peek(2)[0] == "ident"
+                and parser.peek(3) == ("punct", "=")
+            ):
+                break
+            if not value[0].isupper() or "-" in value:
+                parser.fail()
+            parser.pos += 1
+            parser.refs.append(value)
+            piece = value
+        elif kind in ("string", "class"):
+            parser.pos += 1
+            piece = value
+        elif kind == "template":
+            parser.pos += 1
+            parser.refs.extend(_sdf3_template_refs(value))
+            piece = value
+        elif (kind, value) == ("punct", "~"):
+            parser.pos += 1
+            nxt = parser.take()
+            if nxt[0] != "class":
+                parser.fail()
+            piece = "~" + nxt[1]
+        elif (kind, value) == ("punct", "\\"):
+            if not parts:
+                parser.fail()
+            parser.pos += 1
+            nxt = parser.take()
+            if nxt[0] != "class":
+                parser.fail()
+            parts.append("\\ " + nxt[1])
+            continue
+        elif (kind, value) == ("punct", "("):
+            parser.pos += 1
+            inner = _sdf3_parse_rhs(parser)
+            if not inner:
+                parser.fail()
+            parser.expect_punct(")")
+            piece = f"({inner})"
+        elif (kind, value) == ("punct", "{"):
+            # {Sort ","}* 列表符号；否则是属性，交回上层。
+            scan = parser.pos + 1
+            depth = 1
+            while scan < len(parser.tokens) and depth:
+                if parser.tokens[scan] == ("punct", "{"):
+                    depth += 1
+                elif parser.tokens[scan] == ("punct", "}"):
+                    depth -= 1
+                scan += 1
+            after = parser.tokens[scan] if scan < len(parser.tokens) else ("eof", "")
+            if after not in (("punct", "*"), ("punct", "+")):
+                break
+            parser.pos += 1
+            sort = parser.take_sort()
+            parser.refs.append(sort)
+            sep = parser.take()
+            if sep[0] != "string":
+                parser.fail()
+            parser.expect_punct("}")
+            postfix = parser.take()[1]
+            piece = "{" + sort + " " + sep[1] + "}" + postfix
+        elif (kind, value) == ("punct", "|"):
+            if not parts:
+                parser.fail()
+            parser.pos += 1
+            parts.append("|")
+            continue
+        else:
+            break
+        if parser.peek()[0] == "punct" and parser.peek()[1] in ("*", "+", "?"):
+            piece += parser.take()[1]
+            if parser.peek()[0] == "punct" and parser.peek()[1] in ("*", "+", "?"):
+                parser.fail()
+        parts.append(piece)
+    if parts and parts[-1] == "|":
+        parser.fail()
+    return " ".join(parts)
+
+
+def _sdf3_parse_attrs(parser: _Sdf3Parser) -> str:
+    if parser.peek() != ("punct", "{"):
+        return ""
+    parser.pos += 1
+    attrs = []
+    while True:
+        kind, value = parser.take()
+        if kind != "ident":
+            parser.fail()
+        attr = value
+        if parser.peek() == ("punct", "("):
+            parser.pos += 1
+            arg = parser.take()
+            if arg[0] not in ("string", "number", "ident"):
+                parser.fail()
+            parser.expect_punct(")")
+            attr += f"({arg[1]})"
+        attrs.append(attr)
+        nxt = parser.take()
+        if nxt == ("punct", "}"):
+            break
+        if nxt != ("punct", ","):
+            parser.fail()
+    return " {" + ", ".join(attrs) + "}"
+
+
+def _sdf3_parse_productions(parser: _Sdf3Parser, label: str) -> None:
+    count = 0
+    while parser.peek()[0] != "eof" and not parser.at_section():
+        sort = parser.take_sort()
+        lhs = sort
+        if parser.peek() == ("punct", "."):
+            parser.pos += 1
+            kind, cons = parser.take()
+            if kind != "ident" or not cons[0].isupper() or "-" in cons:
+                parser.fail()
+            lhs = f"{sort}.{cons}"
+            if lhs in parser.constructors:
+                parser.fail()
+            parser.constructors.add(lhs)
+        parser.expect_punct("=")
+        rhs = _sdf3_parse_rhs(parser)
+        if not rhs:
+            parser.fail()
+        attrs = _sdf3_parse_attrs(parser)
+        parser.lhs_sorts.add(sort)
+        parser.productions += 1
+        count += 1
+        parser.units.append(f"{label} {lhs} = {rhs}{attrs}")
+    if not count:
+        parser.fail()
+
+
+def _sdf3_parse_restrictions(parser: _Sdf3Parser, label: str) -> None:
+    count = 0
+    while parser.peek()[0] != "eof" and not parser.at_section():
+        sort = parser.take_sort()
+        parser.refs.append(sort)
+        pieces = [sort]
+        while parser.peek()[0] == "follow":
+            parser.pos += 1
+            kind, value = parser.take()
+            if kind == "ident":
+                if not value[0].isupper() or "-" in value:
+                    parser.fail()
+                parser.refs.append(value)
+            elif kind not in ("string", "class"):
+                parser.fail()
+            pieces.append("-/- " + value)
+        if len(pieces) < 2:
+            parser.fail()
+        count += 1
+        parser.units.append(f"{label} " + " ".join(pieces))
+    if not count:
+        parser.fail()
+
+
+def _sdf3_parse_priorities(parser: _Sdf3Parser) -> None:
+    count = 0
+    while parser.peek()[0] != "eof" and not parser.at_section():
+        elements = []
+        while True:
+            if parser.peek() == ("punct", "{"):
+                parser.pos += 1
+                kind, assoc = parser.take()
+                if kind != "ident" or assoc not in _SDF3_ASSOC:
+                    parser.fail()
+                parser.expect_punct(":")
+                refs = []
+                while True:
+                    sort = parser.take_sort()
+                    parser.expect_punct(".")
+                    kind, cons = parser.take()
+                    if kind != "ident" or not cons[0].isupper():
+                        parser.fail()
+                    refs.append(f"{sort}.{cons}")
+                    parser.ctor_refs.append(refs[-1])
+                    parser.refs.append(sort)
+                    if parser.peek() == ("punct", ","):
+                        parser.pos += 1
+                        continue
+                    break
+                parser.expect_punct("}")
+                elements.append("{" + assoc + ": " + ", ".join(refs) + "}")
+            else:
+                sort = parser.take_sort()
+                parser.expect_punct(".")
+                kind, cons = parser.take()
+                if kind != "ident" or not cons[0].isupper():
+                    parser.fail()
+                elements.append(f"{sort}.{cons}")
+                parser.ctor_refs.append(elements[-1])
+                parser.refs.append(sort)
+            if parser.peek() == ("punct", ">"):
+                parser.pos += 1
+                continue
+            break
+        if len(elements) < 2 and not elements[0].startswith("{"):
+            parser.fail()
+        count += 1
+        parser.units.append("优先级 " + " > ".join(elements))
+    if not count:
+        parser.fail()
+
+
+def _sdf3_parse(text: str) -> list[str]:
+    parser = _Sdf3Parser(_sdf3_tokenize(text))
+    if parser.take() != ("ident", "module"):
+        parser.fail()
+    module = parser.take_path()
+    parser.units.append(f"模块 module {module}")
+    while parser.peek()[0] != "eof":
+        if parser.peek() == ("ident", "imports"):
+            parser.pos += 1
+            count = 0
+            while parser.peek()[0] == "ident" and not (
+                parser.at_section() and parser.peek(1) != ("punct", "/")
+            ):
+                path = parser.take_path()
+                if path in parser.imports:
+                    parser.fail()
+                parser.imports.add(path)
+                parser.units.append(f"导入 imports {path}")
+                count += 1
+            if not count:
+                parser.fail()
+        elif parser.peek() == ("ident", "sorts"):
+            parser.pos += 1
+            names = []
+            while (
+                parser.peek()[0] == "ident"
+                and parser.peek()[1][0].isupper()
+                and not parser.at_section()
+            ):
+                name = parser.take_sort()
+                if name in parser.declared:
+                    parser.fail()
+                parser.declared.add(name)
+                names.append(name)
+            if not names:
+                parser.fail()
+            parser.units.append("类别 sorts " + " ".join(names))
+        elif parser.peek() in (
+            ("ident", "context-free"),
+            ("ident", "lexical"),
+        ) and parser.peek(1) == ("ident", "start-symbols"):
+            scope = parser.take()[1]
+            parser.pos += 1
+            names = []
+            while (
+                parser.peek()[0] == "ident"
+                and parser.peek()[1][0].isupper()
+                and not parser.at_section()
+            ):
+                name = parser.take_sort()
+                parser.refs.append(name)
+                names.append(name)
+            if not names:
+                parser.fail()
+            parser.units.append(f"起始符号 {scope} start-symbols " + " ".join(names))
+        elif parser.peek() == ("ident", "context-free") and parser.peek(1) == (
+            "ident",
+            "syntax",
+        ):
+            parser.pos += 2
+            _sdf3_parse_productions(parser, "产生式")
+        elif parser.peek() == ("ident", "lexical") and parser.peek(1) == (
+            "ident",
+            "syntax",
+        ):
+            parser.pos += 2
+            _sdf3_parse_productions(parser, "词法产生式")
+        elif parser.peek() == ("ident", "syntax"):
+            parser.pos += 1
+            _sdf3_parse_productions(parser, "产生式")
+        elif parser.peek() in (
+            ("ident", "context-free"),
+            ("ident", "lexical"),
+        ) and parser.peek(1) == ("ident", "restrictions"):
+            scope = parser.take()[1]
+            parser.pos += 1
+            _sdf3_parse_restrictions(parser, f"限制 {scope} restrictions")
+        elif parser.peek() == ("ident", "context-free") and parser.peek(1) == (
+            "ident",
+            "priorities",
+        ):
+            parser.pos += 2
+            _sdf3_parse_priorities(parser)
+        else:
+            parser.fail()
+    if not parser.productions:
+        parser.fail()
+    if not parser.imports:
+        defined = parser.declared | parser.lhs_sorts | _SDF3_BUILTIN_SORTS
+        for ref in parser.refs:
+            if ref not in defined:
+                parser.fail()
+        for ref in parser.ctor_refs:
+            if ref not in parser.constructors:
+                parser.fail()
+    return parser.units
+
+
+def _expand_sdf3(document: Path) -> list[tuple[str, str]]:
+    """展开 SDF3 语法 → [(text, URL)]。
+
+    与 BNFC 同缓存口径
+    （ADR-1108）：语法抽成单个
+    纯文本 .txt 进
+    typetype-import-sdf3 缓
+    存；坏文件/无产生式回 []，
+    调用方按空包承接。只读本地
+    文件，不调外部工具。行/字
+    数封顶同 BNFC。"""
+    if not document.name.lower().endswith(SDF3_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-sdf3")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "sdf3", _sdf3_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -94410,6 +95019,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_bnfc(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(SDF3_SUFFIXES):
+            # ADR-1108：SDF3 抽成单个
+            # 文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_sdf3(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

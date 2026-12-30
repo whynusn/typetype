@@ -1124,6 +1124,7 @@
 | 1105 | [SableCC .sablecc 导入](./1105-sablecc-import.md) | 2026-12-30 | accepted |
 | 1106 | [LALRPOP .lalrpop 导入](./1106-lalrpop-import.md) | 2026-12-30 | accepted |
 | 1107 | [BNFC .cf 导入](./1107-bnfc-import.md) | 2026-12-30 | accepted |
+| 1108 | [SDF3 .sdf3 导入](./1108-sdf3-import.md) | 2026-12-30 | accepted |
 
 ---
 
