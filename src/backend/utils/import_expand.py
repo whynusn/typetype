@@ -2624,6 +2624,13 @@ RASCAL_SUFFIXES = (".rsc",)
 # name.lower().endswith；形不
 # 符整份拒绝，不调外部工具。
 ALEX_SUFFIXES = (".x",)
+# JJTree 后缀（ADR-1111）：.jjt
+# 是 JavaCC 树构建预处理器
+# JJTree 的文法（节点标注）。
+# 判定一律
+# name.lower().endswith；形不
+# 符整份拒绝，不调外部工具。
+JJTREE_SUFFIXES = (".jjt",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4260,6 +4267,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_alex(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(JJTREE_SUFFIXES):
+                # ADR-1111：夹内 JJTree
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_jjtree(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -93651,6 +93665,792 @@ def _expand_alex(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "alex", _alex_lines(document))
 
 
+# ---- JJTree 展开（ADR-1111） ----
+_MAX_JJTREE_LINES = 100_000
+_MAX_JJTREE_TEXT_CHARS = 16_000_000
+_JJTREE_OPTIONS = {
+    **_JAVACC_OPTIONS,
+    "MULTI": "bool",
+    "NODE_DEFAULT_VOID": "bool",
+    "NODE_FACTORY": "string",
+    "NODE_PACKAGE": "string",
+    "NODE_PREFIX": "string",
+    "NODE_SCOPE_HOOK": "bool",
+    "NODE_USES_PARSER": "bool",
+    "TRACK_TOKENS": "bool",
+    "VISITOR": "bool",
+    "VISITOR_DATA_TYPE": "string",
+    "VISITOR_EXCEPTION": "string",
+    "VISITOR_RETURN_TYPE": "string",
+}
+_JJTREE_MODIFIERS = frozenset(
+    {"public", "private", "protected", "static", "final", "abstract"}
+)
+
+
+def _jjtree_lines(document: Path) -> list[str]:
+    """一份 JJTree 文法 → 单元行（坏回空）。
+
+    .jjt 是 JavaCC 的树构建预处理
+    器 JJTree 的文法文件：可选
+    options（JavaCC 选项加
+    MULTI/NODE_*/VISITOR 等
+    JJTree 选项，名不分大小写、
+    不许重复、值按选项分
+    bool/int/字符串），随后
+    PARSER_BEGIN(名) 与
+    PARSER_END(名) 之间是 Java
+    编译单元（须含同名 class，
+    只扫描不执行），其后至少一
+    条 BNF 产生式：词法产生式
+    （可选 <状态列表|*> +
+    TOKEN/SPECIAL_TOKEN/SKIP/
+    MORE + 可选 [IGNORE_CASE]，
+    规格为正则 + 可选 Java 动作
+    + 可选 : 状态转移）、BNF 产
+    生式（[修饰] 返回类型 名(参
+    数) [throws …] [节点标注]
+    : 声明块 { 展开 }）、
+    JAVACODE 产生式与至多一份
+    TOKEN_MGR_DECLS。节点标注
+    是 JJTree 独有：产生式头或
+    展开单元后 #void / #节点名
+    / #(Java 条件) /
+    #节点名(Java 条件)，条件只
+    占位不渲染。展开含
+    LOOKAHEAD、Java 动作块、
+    [...] 可选组、分组后缀
+    +/*/?、[类型] 变量 = 单元
+    赋值、非终结调用与词法引
+    用；正则含字符串、<EOF>、
+    <标签> 引用、<[#]标签: 复
+    杂正则>、字符列表 ~[...] 与
+    分组。// 与 /* */ 注释。逐
+    声明带中文类别标签渲染、备
+    选逐行，Java 代码只标存在
+    不渲染正文、不执行，只渲染
+    不验证引用目标存在。编码走
+    decode_local_text 单点；文
+    件封顶 64MiB，行/字数封顶
+    同 Alex。选项/非终结/词法
+    标签不许重复，名称不许用
+    JavaCC 保留字或 Java 关键
+    字，空字符串、坏转义、字符
+    范围倒置、未闭合整份拒绝；
+    不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count("\n") > _MAX_JJTREE_LINES:
+        return []
+    if len(text) > _MAX_JJTREE_TEXT_CHARS:
+        return []
+    try:
+        units = _jjtree_parse(_JjtreeScanner(text))
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"JJTree 文法 {document.stem}", *units]
+    if len(lines) > _MAX_JJTREE_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_JJTREE_TEXT_CHARS:
+        return []
+    return lines
+
+
+class _JjtreeScanner:
+    """JJTree 文法的字符级扫描器。"""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.size = len(text)
+        self.pos = 0
+        self.units: list[str] = []
+        self.labels: set[str] = set()
+        self.nonterminals: set[str] = set()
+        self.bnf_count = 0
+        self.saw_token_mgr = False
+
+    def fail(self) -> None:
+        raise ValueError("jjtree")
+
+    def skip_space(self) -> None:
+        while self.pos < self.size:
+            char = self.text[self.pos]
+            if char in " \t\r\n\v\f\ufeff":
+                self.pos += 1
+            elif self.text.startswith("//", self.pos):
+                end = self.text.find("\n", self.pos)
+                self.pos = self.size if end < 0 else end
+            elif self.text.startswith("/*", self.pos):
+                end = self.text.find("*/", self.pos + 2)
+                if end < 0:
+                    self.fail()
+                self.pos = end + 2
+            else:
+                return
+
+    def peek(self) -> str:
+        self.skip_space()
+        return self.text[self.pos] if self.pos < self.size else ""
+
+    def parse_id(self) -> str:
+        self.skip_space()
+        start = self.pos
+        if start >= self.size or not (
+            self.text[start] in "_$" or self.text[start].isalpha()
+        ):
+            self.fail()
+        self.pos += 1
+        while self.pos < self.size and (
+            self.text[self.pos] in "_$" or self.text[self.pos].isalnum()
+        ):
+            self.pos += 1
+        return self.text[start : self.pos]
+
+    def try_id(self) -> str:
+        self.skip_space()
+        if self.pos >= self.size or not (
+            self.text[self.pos] in "_$" or self.text[self.pos].isalpha()
+        ):
+            return ""
+        return self.parse_id()
+
+    def peek_id(self) -> str:
+        save = self.pos
+        word = self.try_id()
+        self.pos = save
+        return word
+
+    def check_name(self, name: str) -> str:
+        if name in _JAVACC_RESERVED or name in _JAVA_KEYWORDS:
+            self.fail()
+        return name
+
+    def expect(self, char: str) -> None:
+        if self.peek() != char:
+            self.fail()
+        self.pos += 1
+
+    def accept(self, char: str) -> bool:
+        if self.peek() == char:
+            self.pos += 1
+            return True
+        return False
+
+    def decode_escape(self) -> str:
+        # cursor 在反斜杠处；返回解码后单字。
+        rest = self.text[self.pos + 1 : self.pos + 2]
+        simple = {
+            "b": "\b",
+            "t": "\t",
+            "n": "\n",
+            "f": "\f",
+            "r": "\r",
+            '"': '"',
+            "'": "'",
+            "\\": "\\",
+        }
+        if rest in simple:
+            self.pos += 2
+            return simple[rest]
+        if rest == "u":
+            end = self.pos + 1
+            while end < self.size and self.text[end] == "u":
+                end += 1
+            digits = self.text[end : end + 4]
+            if len(digits) != 4 or any(
+                c not in "0123456789abcdefABCDEF" for c in digits
+            ):
+                self.fail()
+            self.pos = end + 4
+            return chr(int(digits, 16))
+        if rest and rest in "01234567":
+            step = 1
+            limit = 3 if rest in "0123" else 2
+            while (
+                step < limit
+                and self.pos + 1 + step < self.size
+                and self.text[self.pos + 1 + step] in "01234567"
+            ):
+                step += 1
+            value = int(self.text[self.pos + 1 : self.pos + 1 + step], 8)
+            self.pos += 1 + step
+            return chr(value)
+        self.fail()
+        return ""
+
+    def parse_string(self, allow_empty: bool = False) -> tuple[str, str]:
+        self.skip_space()
+        if self.pos >= self.size or self.text[self.pos] != '"':
+            self.fail()
+        start = self.pos
+        self.pos += 1
+        decoded: list[str] = []
+        while True:
+            if self.pos >= self.size:
+                self.fail()
+            char = self.text[self.pos]
+            if char == '"':
+                self.pos += 1
+                break
+            if char in "\r\n":
+                self.fail()
+            if char == "\\":
+                decoded.append(self.decode_escape())
+            else:
+                decoded.append(char)
+                self.pos += 1
+        value = "".join(decoded)
+        if not value and not allow_empty:
+            self.fail()
+        return self.text[start : self.pos], value
+
+    def skip_quoted(self) -> None:
+        # 跳过 Java 字符串/字符/文本块，只扫描不求值。
+        quote = self.text[self.pos]
+        if self.text.startswith('"""', self.pos):
+            end = self.text.find('"""', self.pos + 3)
+            if end < 0:
+                self.fail()
+            self.pos = end + 3
+            return
+        self.pos += 1
+        while True:
+            if self.pos >= self.size:
+                self.fail()
+            char = self.text[self.pos]
+            if char == "\\":
+                self.pos += 2
+                continue
+            if char in "\r\n":
+                self.fail()
+            self.pos += 1
+            if char == quote:
+                return
+
+    def take_balanced(self, opening: str, closing: str) -> str:
+        # 取一对括号内原文（去首尾空白），嵌套同类括号计数，
+        # 字符串/字符/注释内的括号不计数。
+        self.expect(opening)
+        start = self.pos
+        depth = 1
+        while self.pos < self.size:
+            char = self.text[self.pos]
+            if char in "\"'":
+                self.skip_quoted()
+                continue
+            if self.text.startswith("//", self.pos):
+                end = self.text.find("\n", self.pos)
+                self.pos = self.size if end < 0 else end
+                continue
+            if self.text.startswith("/*", self.pos):
+                end = self.text.find("*/", self.pos + 2)
+                if end < 0:
+                    self.fail()
+                self.pos = end + 2
+                continue
+            if char == opening:
+                depth += 1
+            elif char == closing:
+                depth -= 1
+                if depth == 0:
+                    inner = self.text[start : self.pos]
+                    self.pos += 1
+                    return inner.strip()
+            self.pos += 1
+        self.fail()
+        return ""
+
+    def take_java_block(self, allow_empty: bool = False) -> str:
+        inner = self.take_balanced("{", "}")
+        if not inner and not allow_empty:
+            self.fail()
+        return "{ Java 代码 }"
+
+    def parse_node_descriptor(self) -> str:
+        # #void / #名 / #(条件) / #名(条件)；条件只占位。
+        self.expect("#")
+        if self.peek() == "(":
+            inner = self.take_balanced("(", ")")
+            if not inner:
+                self.fail()
+            return "#( Java 条件 )"
+        name = self.parse_id()
+        if name != "void":
+            self.check_name(name)
+        rendered = f"#{name}"
+        if self.peek() == "(":
+            inner = self.take_balanced("(", ")")
+            if not inner:
+                self.fail()
+            rendered += "( Java 条件 )"
+        return rendered
+
+    def maybe_node_descriptor(self) -> str:
+        if self.peek() == "#":
+            return " " + self.parse_node_descriptor()
+        return ""
+
+
+def _jjtree_parse_char_list(scanner: _JjtreeScanner) -> str:
+    scanner.expect("[")
+    items: list[str] = []
+    if scanner.accept("]"):
+        return "[]"
+    while True:
+        _rendered, low = scanner.parse_string()
+        if len(low) != 1:
+            scanner.fail()
+        item = _rendered
+        if scanner.accept("-"):
+            rendered_high, high = scanner.parse_string()
+            if len(high) != 1 or ord(high) < ord(low):
+                scanner.fail()
+            item += "-" + rendered_high
+        items.append(item)
+        if scanner.accept(","):
+            continue
+        break
+    scanner.expect("]")
+    return "[" + ", ".join(items) + "]"
+
+
+def _jjtree_parse_angle(scanner: _JjtreeScanner) -> str:
+    # <EOF> / <标签> / <"字面"> / <[#]标签: 正则> / <正则>
+    scanner.expect("<")
+    char = scanner.peek()
+    if char == '"':
+        rendered, _value = scanner.parse_string()
+        scanner.expect(">")
+        return f"<{rendered}>"
+    if char == "#":
+        scanner.pos += 1
+        label = scanner.check_name(scanner.parse_id())
+        if label in scanner.labels:
+            scanner.fail()
+        scanner.labels.add(label)
+        scanner.expect(":")
+        body = _jjtree_parse_regex(scanner)
+        scanner.expect(">")
+        return f"<#{label}: {body}>"
+    if char.isalpha() or char in "_$":
+        save = scanner.pos
+        word = scanner.parse_id()
+        if scanner.peek() == ":":
+            label = scanner.check_name(word)
+            if label in scanner.labels:
+                scanner.fail()
+            scanner.labels.add(label)
+            scanner.pos += 1
+            body = _jjtree_parse_regex(scanner)
+            scanner.expect(">")
+            return f"<{label}: {body}>"
+        scanner.pos = save
+        word = scanner.parse_id()
+        if word != "EOF":
+            scanner.check_name(word)
+        scanner.expect(">")
+        return f"<{word}>"
+    body = _jjtree_parse_regex(scanner)
+    scanner.expect(">")
+    return f"<{body}>"
+
+
+def _jjtree_parse_regex_atom(scanner: _JjtreeScanner) -> str:
+    char = scanner.peek()
+    if char == '"':
+        rendered, _value = scanner.parse_string()
+        return rendered
+    if char == "~":
+        scanner.pos += 1
+        inner = _jjtree_parse_regex_atom(scanner)
+        return "~" + inner
+    if char == "[":
+        return _jjtree_parse_char_list(scanner)
+    if char == "<":
+        return _jjtree_parse_angle(scanner)
+    if char == "(":
+        scanner.pos += 1
+        body = _jjtree_parse_regex(scanner)
+        scanner.expect(")")
+        return f"( {body} )"
+    scanner.fail()
+    return ""
+
+
+def _jjtree_parse_regex_unit(scanner: _JjtreeScanner) -> str:
+    unit = _jjtree_parse_regex_atom(scanner)
+    char = scanner.peek()
+    if char in "+*?" and char:
+        scanner.pos += 1
+        unit += char
+        if scanner.peek() in "+*?":
+            scanner.fail()
+    return unit
+
+
+def _jjtree_parse_regex_concat(scanner: _JjtreeScanner) -> str:
+    units: list[str] = []
+    while scanner.peek() in ('"', "[", "<", "(", "~"):
+        units.append(_jjtree_parse_regex_unit(scanner))
+    if not units:
+        scanner.fail()
+    return " ".join(units)
+
+
+def _jjtree_parse_regex(scanner: _JjtreeScanner) -> str:
+    parts = [_jjtree_parse_regex_concat(scanner)]
+    while scanner.accept("|"):
+        parts.append(_jjtree_parse_regex_concat(scanner))
+    return " | ".join(parts)
+
+
+def _jjtree_parse_expansion_unit(scanner: _JjtreeScanner) -> str:
+    char = scanner.peek()
+    if char == "{":
+        unit = scanner.take_java_block()
+    elif char == "[":
+        scanner.pos += 1
+        alternatives = _jjtree_parse_expansion_choices(scanner, "]")
+        scanner.expect("]")
+        unit = "[ " + " | ".join(alternatives) + " ]"
+    elif char == "(":
+        scanner.pos += 1
+        alternatives = _jjtree_parse_expansion_choices(scanner, ")")
+        scanner.expect(")")
+        unit = "( " + " | ".join(alternatives) + " )"
+        suffix = scanner.peek()
+        if suffix in "+*?" and suffix:
+            scanner.pos += 1
+            unit += suffix
+            if scanner.peek() in "+*?":
+                scanner.fail()
+    elif char in ('"', "<"):
+        unit = _jjtree_parse_regex_unit(scanner)
+    elif char.isalpha() or char in "_$":
+        unit = _jjtree_parse_named_unit(scanner)
+    else:
+        scanner.fail()
+        unit = ""
+    return unit + scanner.maybe_node_descriptor()
+
+
+def _jjtree_parse_named_unit(scanner: _JjtreeScanner) -> str:
+    word = scanner.peek_id()
+    if word == "LOOKAHEAD":
+        scanner.parse_id()
+        inner = scanner.take_balanced("(", ")")
+        if not inner:
+            scanner.fail()
+        rendered = " ".join(inner.split())
+        return f"LOOKAHEAD({rendered})"
+    if word in _JAVACC_RESERVED:
+        scanner.fail()
+    # 赋值形态：名 = 单元 / 类型 名 = 单元（先探后定）。
+    save = scanner.pos
+    first = scanner.parse_id()
+    if scanner.peek() == "=" and not scanner.text.startswith("==", scanner.pos):
+        scanner.pos += 1
+        return f"{first} = {_jjtree_parse_expansion_unit(scanner)}"
+    second = scanner.peek_id()
+    if second and second not in _JAVA_KEYWORDS:
+        scanner.parse_id()
+        if scanner.peek() == "=" and not scanner.text.startswith("==", scanner.pos):
+            scanner.pos += 1
+            target = _jjtree_parse_expansion_unit(scanner)
+            return f"{first} {second} = {target}"
+    scanner.pos = save
+    name = scanner.check_name(scanner.parse_id())
+    inner = scanner.take_balanced("(", ")")
+    rendered = " ".join(inner.split())
+    return f"{name}({rendered})"
+
+
+def _jjtree_parse_expansion_choices(
+    scanner: _JjtreeScanner, terminator: str
+) -> list[str]:
+    alternatives: list[str] = []
+    while True:
+        units: list[str] = []
+        while scanner.peek() not in ("|", terminator, ""):
+            units.append(_jjtree_parse_expansion_unit(scanner))
+        if not units:
+            scanner.fail()
+        alternatives.append(" ".join(units))
+        if scanner.accept("|"):
+            continue
+        return alternatives
+
+
+def _jjtree_parse_type(scanner: _JjtreeScanner) -> str:
+    # [修饰]* 类型：限定名/基本类型 + 可选泛型 + 数组后缀。
+    parts: list[str] = []
+    while scanner.peek_id() in _JJTREE_MODIFIERS:
+        modifier = scanner.parse_id()
+        if modifier in parts:
+            scanner.fail()
+        parts.append(modifier)
+    name = scanner.parse_id()
+    if name in _JAVACC_RESERVED:
+        scanner.fail()
+    rendered = name
+    while scanner.peek() == ".":
+        scanner.pos += 1
+        rendered += "." + scanner.parse_id()
+    if scanner.peek() == "<":
+        depth = 0
+        start = scanner.pos
+        while scanner.pos < scanner.size:
+            char = scanner.text[scanner.pos]
+            if char == "<":
+                depth += 1
+            elif char == ">":
+                depth -= 1
+                if depth == 0:
+                    scanner.pos += 1
+                    break
+            elif char in "{}();":
+                scanner.fail()
+            scanner.pos += 1
+        else:
+            scanner.fail()
+        generics = " ".join(scanner.text[start : scanner.pos].split())
+        rendered += generics
+    while scanner.peek() == "[":
+        scanner.pos += 1
+        scanner.expect("]")
+        rendered += "[]"
+    if scanner.text.startswith("...", scanner.pos):
+        scanner.pos += 3
+        rendered += "..."
+    parts.append(rendered)
+    return " ".join(parts)
+
+
+def _jjtree_parse_method_head(scanner: _JjtreeScanner) -> tuple[str, str]:
+    return_type = _jjtree_parse_type(scanner)
+    name = scanner.check_name(scanner.parse_id())
+    inner = scanner.take_balanced("(", ")")
+    if any(char in inner for char in "{};"):
+        scanner.fail()
+    params = " ".join(inner.split())
+    head = f"{return_type} {name}({params})"
+    if scanner.peek_id() == "throws":
+        scanner.parse_id()
+        thrown = [_jjtree_parse_type(scanner)]
+        while scanner.accept(","):
+            thrown.append(_jjtree_parse_type(scanner))
+        head += " throws " + ", ".join(thrown)
+    return head, name
+
+
+def _jjtree_parse_lexical(scanner: _JjtreeScanner, word: str) -> None:
+    states: list[str] = []
+    if scanner.peek() == "<" and not word:
+        scanner.pos += 1
+        if scanner.accept("*"):
+            states = ["*"]
+        else:
+            while True:
+                state = scanner.check_name(scanner.parse_id())
+                if state in states:
+                    scanner.fail()
+                states.append(state)
+                if scanner.accept(","):
+                    continue
+                break
+        scanner.expect(">")
+        word = scanner.parse_id()
+    if word not in ("TOKEN", "SPECIAL_TOKEN", "SKIP", "MORE"):
+        scanner.fail()
+    ignore_case = False
+    if scanner.accept("["):
+        if scanner.parse_id() != "IGNORE_CASE":
+            scanner.fail()
+        scanner.expect("]")
+        ignore_case = True
+    scanner.expect(":")
+    scanner.expect("{")
+    specs: list[str] = []
+    while True:
+        spec = _jjtree_parse_regex_concat(scanner)
+        if scanner.peek() == "{":
+            spec += " " + scanner.take_java_block()
+        if scanner.accept(":"):
+            spec += " : " + scanner.check_name(scanner.parse_id())
+        specs.append(spec)
+        if scanner.accept("|"):
+            continue
+        break
+    scanner.expect("}")
+    header = f"词法 {word}"
+    if states:
+        header += " [状态 " + ", ".join(states) + "]"
+    if ignore_case:
+        header += " [忽略大小写]"
+    scanner.units.append(header + ":")
+    scanner.units.extend(f"  规格 {spec}" for spec in specs)
+    scanner.units.append("结束")
+
+
+def _jjtree_parse(scanner: _JjtreeScanner) -> list[str]:
+    if scanner.peek_id() == "options":
+        scanner.parse_id()
+        scanner.expect("{")
+        seen: set[str] = set()
+        while scanner.peek() != "}":
+            if not scanner.peek():
+                scanner.fail()
+            key = scanner.parse_id().upper()
+            if key not in _JJTREE_OPTIONS or key in seen:
+                scanner.fail()
+            seen.add(key)
+            scanner.expect("=")
+            kind = _JJTREE_OPTIONS[key]
+            if kind == "bool":
+                value = scanner.parse_id()
+                if value not in ("true", "false"):
+                    scanner.fail()
+            elif kind == "int":
+                scanner.skip_space()
+                start = scanner.pos
+                while (
+                    scanner.pos < scanner.size and scanner.text[scanner.pos].isdigit()
+                ):
+                    scanner.pos += 1
+                if start == scanner.pos:
+                    scanner.fail()
+                value = scanner.text[start : scanner.pos]
+            else:
+                value = scanner.parse_string(allow_empty=True)[0]
+            scanner.expect(";")
+            scanner.units.append(f"选项 {key}={value}")
+        if not seen:
+            scanner.fail()
+        scanner.expect("}")
+    if scanner.parse_id() != "PARSER_BEGIN":
+        scanner.fail()
+    scanner.expect("(")
+    parser_name = scanner.check_name(scanner.parse_id())
+    scanner.expect(")")
+    saw_class = False
+    depth = 0
+    while True:
+        scanner.skip_space()
+        if scanner.pos >= scanner.size:
+            scanner.fail()
+        char = scanner.text[scanner.pos]
+        if char in "\"'":
+            scanner.skip_quoted()
+            continue
+        if char == "{":
+            depth += 1
+            scanner.pos += 1
+            continue
+        if char == "}":
+            depth -= 1
+            if depth < 0:
+                scanner.fail()
+            scanner.pos += 1
+            continue
+        word = scanner.try_id()
+        if word == "PARSER_END":
+            if depth != 0:
+                scanner.fail()
+            scanner.expect("(")
+            if scanner.parse_id() != parser_name:
+                scanner.fail()
+            scanner.expect(")")
+            break
+        if word == "class":
+            if scanner.try_id() == parser_name:
+                saw_class = True
+            continue
+        if not word:
+            scanner.pos += 1
+    if not saw_class:
+        scanner.fail()
+    scanner.units.append(f"解析器 {parser_name}")
+    while scanner.peek():
+        char = scanner.peek()
+        word = scanner.peek_id()
+        if word == "TOKEN_MGR_DECLS":
+            if scanner.saw_token_mgr:
+                scanner.fail()
+            scanner.saw_token_mgr = True
+            scanner.parse_id()
+            scanner.expect(":")
+            scanner.take_java_block()
+            scanner.units.append("词法管理器声明:")
+            scanner.units.append("结束")
+            continue
+        if word == "JAVACODE":
+            scanner.parse_id()
+            head, name = _jjtree_parse_method_head(scanner)
+            if name in scanner.nonterminals:
+                scanner.fail()
+            scanner.nonterminals.add(name)
+            head += scanner.maybe_node_descriptor()
+            scanner.take_java_block()
+            scanner.units.append(f"Java 代码规则 {head}:")
+            scanner.units.append("结束")
+            continue
+        if word in ("TOKEN", "SPECIAL_TOKEN", "SKIP", "MORE"):
+            scanner.parse_id()
+            _jjtree_parse_lexical(scanner, word)
+            continue
+        if char == "<":
+            _jjtree_parse_lexical(scanner, "")
+            continue
+        head, name = _jjtree_parse_method_head(scanner)
+        if name in scanner.nonterminals:
+            scanner.fail()
+        scanner.nonterminals.add(name)
+        head += scanner.maybe_node_descriptor()
+        scanner.expect(":")
+        scanner.take_java_block(allow_empty=True)
+        scanner.expect("{")
+        alternatives = _jjtree_parse_expansion_choices(scanner, "}")
+        scanner.expect("}")
+        scanner.bnf_count += 1
+        scanner.units.append(f"规则 {head}:")
+        scanner.units.extend(f"  备选 {alt}" for alt in alternatives)
+        scanner.units.append("结束")
+    if not scanner.bnf_count:
+        scanner.fail()
+    return scanner.units
+
+
+def _expand_jjtree(document: Path) -> list[tuple[str, str]]:
+    """展开 JJTree 文法 → [(text, URL)]。
+
+    与 Alex 同缓存口径
+    （ADR-1111）：文法抽成单个
+    纯文本 .txt 进
+    typetype-import-jjtree 缓
+    存；坏文件/无 BNF 规则回
+    []，调用方按空包承接。只读
+    本地文件，不调外部工具。行
+    /字数封顶同 Alex。
+    """
+    if not document.name.lower().endswith(JJTREE_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-jjtree")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "jjtree", _jjtree_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -96067,6 +96867,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_alex(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(JJTREE_SUFFIXES):
+            # ADR-1111：JJTree 抽成单个
+            # 文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_jjtree(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
