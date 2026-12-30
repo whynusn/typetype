@@ -2723,6 +2723,14 @@ MLF_SUFFIXES = (".mlf",)
 # name.lower().endswith；形不
 # 符整份拒绝，不调外部工具。
 CTM_SUFFIXES = (".ctm",)
+# STM 后缀（ADR-1124）：
+# .stm 是 NIST sclite
+# 分段标记转写（录音 声道
+# 说话人 起始 结束 [标签]
+# 转写，;; 注释）。判定一律
+# name.lower().endswith；形不
+# 符整份拒绝，不调外部工具。
+STM_SUFFIXES = (".stm",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4450,6 +4458,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_ctm(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(STM_SUFFIXES):
+                # ADR-1124：夹内 STM
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_stm(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -99500,6 +99515,173 @@ def _expand_ctm(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "ctm", _ctm_lines(document))
 
 
+# ---- STM 展开（ADR-1124） ----
+_MAX_STM_LINES = 100_000
+_MAX_STM_TEXT_CHARS = 16_000_000
+_STM_TIME_RE = re.compile(r"(?:0|[1-9][0-9]*)(?:\.[0-9]+)?")
+_STM_LABEL_RE = re.compile(r"<([A-Za-z0-9_+.-]+(?:,[A-Za-z0-9_+.-]+)*)?>")
+_STM_CHANNELS = ("A", "B", "1", "2")
+_STM_ALT_TAGS = ("<ALT_BEGIN>", "<ALT>", "<ALT_END>")
+
+
+def _stm_parse(text: str) -> list[str]:
+    """STM 文本 → 单元行（坏抛 ValueError）。"""
+    units = []
+    prev_group = None
+    prev_begin = Decimal(0)
+    segments = 0
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(";;"):
+            continue
+        parts = line.split(None, 6)
+        if len(parts) < 6:
+            raise ValueError("record shape")
+        rec, channel, speaker, begin_s, end_s = parts[:5]
+        if channel not in _STM_CHANNELS:
+            raise ValueError("channel")
+        for ident in (rec, speaker):
+            if not ident.isprintable() or "/" in ident or "\\" in ident:
+                raise ValueError("identifier")
+        group = (rec, channel)
+        if prev_group is not None and group < prev_group:
+            raise ValueError("group order")
+        if group != prev_group:
+            units.append(f"录音 {rec} 声道 {channel}")
+            prev_group = group
+            prev_begin = Decimal(0)
+        if _STM_TIME_RE.fullmatch(begin_s) is None:
+            raise ValueError("begin")
+        if _STM_TIME_RE.fullmatch(end_s) is None:
+            raise ValueError("end")
+        begin, end = Decimal(begin_s), Decimal(end_s)
+        if end <= begin or begin > 1_000_000_000 or end > 1_000_000_000:
+            raise ValueError("time range")
+        if begin < prev_begin:
+            raise ValueError("time order")
+        prev_begin = begin
+        labels = None
+        match = None if parts[5] in _STM_ALT_TAGS else _STM_LABEL_RE.fullmatch(parts[5])
+        if (
+            match is None
+            and parts[5].startswith("<")
+            and parts[5].endswith(">")
+            and parts[5] not in _STM_ALT_TAGS
+        ):
+            raise ValueError("labels")
+        if match is not None:
+            if len(parts) < 7:
+                raise ValueError("missing transcript")
+            inner = match.group(1)
+            labels = inner.split(",") if inner else []
+            transcript = parts[6].strip()
+        else:
+            transcript = " ".join(parts[5:]).strip()
+        if not transcript or not all(
+            ch.isprintable() or ch == " " for ch in transcript
+        ):
+            raise ValueError("transcript")
+        in_alt = False
+        alt_count = 0
+        for token in transcript.split():
+            if token == "<ALT_BEGIN>":
+                if in_alt:
+                    raise ValueError("nested alt")
+                in_alt = True
+                alt_count = 1
+            elif token == "<ALT>":
+                if not in_alt:
+                    raise ValueError("alt outside alt")
+                alt_count += 1
+            elif token == "<ALT_END>":
+                if not in_alt or alt_count < 2:
+                    raise ValueError("alt end")
+                in_alt = False
+        if in_alt:
+            raise ValueError("unterminated alt")
+        head = f"分段（{begin_s}–{end_s} 秒，说话人 {speaker}"
+        if labels:
+            head += "，标签 " + "/".join(labels)
+        units.append(f"{head}）: {transcript}")
+        segments += 1
+    if segments == 0:
+        raise ValueError("no segment")
+    return units
+
+
+def _stm_lines(document: Path) -> list[str]:
+    """一份 NIST STM 分段转写 → 单元行（坏回空）。
+
+    .stm 是 NIST sclite 的
+    分段标记转写（Segment
+    Time Mark）：逐行「录音
+    声道 说话人 起始秒 结束
+    秒 [<标签,...>] 转写」，
+    声道 A/B 或 1/2，;; 注
+    释与空行忽略，文件按录
+    音/声道 ASCII 序、组内
+    按起始时间排序；标签集
+    可省、空标签集 <> 不渲
+    染；转写内 ALT 备选扩
+    展至少两条备选、不嵌套
+    且须闭合。逐件带中文类
+    别标签渲染，只渲染不做
+    评分。编码走
+    decode_local_text 单
+    点；文件封顶 64MiB，
+    行/字数封顶同 CTM。未
+    知形态整份拒绝；不调外
+    部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count("\n") > _MAX_STM_LINES:
+        return []
+    if len(text) > _MAX_STM_TEXT_CHARS:
+        return []
+    try:
+        units = _stm_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"NIST STM 分段转写 {document.stem}", *units]
+    if len(lines) > _MAX_STM_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_STM_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_stm(document: Path) -> list[tuple[str, str]]:
+    """展开 NIST STM 分段转写 → [(text, URL)]。
+
+    与 CTM 同缓存口径
+    （ADR-1124）：转写抽成
+    单个纯文本 .txt 进
+    typetype-import-stm
+    缓存；坏文件/形态对不
+    上回 []，调用方按空包
+    承接。只读本地文件，不
+    调外部工具。行/字数封
+    顶同 CTM。
+    """
+    if not document.name.lower().endswith(STM_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-stm")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "stm", _stm_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -102046,6 +102228,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_ctm(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(STM_SUFFIXES):
+            # ADR-1124：STM 抽成单个
+            # 文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_stm(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

@@ -284,6 +284,7 @@ from .import_expand import (
     ARPA_SUFFIXES,
     MLF_SUFFIXES,
     CTM_SUFFIXES,
+    STM_SUFFIXES,
     PEST_SUFFIXES,
     MCRL2_SUFFIXES,
     PRISM_SUFFIXES,
@@ -679,7 +680,8 @@ def usage_text(version: str) -> str:
         "  FSG .fsg 抽文法规则为文本（至多 20 个）、\n"
         "  ARPA .arpa 抽语言模型为文本（至多 20 个）、\n"
         "  MLF .mlf 抽主标注文件为文本（至多 20 个）、\n"
-        "  CTM .ctm 抽时间标记转写为文本（至多 20 个）\n"
+        "  CTM .ctm 抽时间标记转写为文本（至多 20 个）、\n"
+        "  STM .stm 抽分段转写为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -4001,6 +4003,20 @@ def _open_arg_kind(
                 "对不上的文件读不出文字）"
             )
         return "ctm", None
+    if lowered.endswith(STM_SUFFIXES):
+        # ADR-1124：STM 与 CTM
+        # 同口径预扫分类单点，无可抽
+        # 文字/坏文件明说退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"STM里没有可导入的文本: {_echo(arg)}"
+                "（抽分段转写，损坏或形态"
+                "对不上的文件读不出文字）"
+            )
+        return "stm", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -4391,6 +4407,7 @@ def evaluate_cli_args(
                 "arpa",
                 "mlf",
                 "ctm",
+                "stm",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -4872,6 +4889,8 @@ def evaluate_cli_args(
                 if kind == "mlf"
                 else "CTM"
                 if kind == "ctm"
+                else "STM"
+                if kind == "stm"
                 else _KIND_LABELS[kind]
             )
             return _error(

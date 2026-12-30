@@ -1140,6 +1140,7 @@
 | 1121 | [ARPA .arpa 导入](./1121-arpa-import.md) | 2026-12-30 | accepted |
 | 1122 | [MLF .mlf 导入](./1122-mlf-import.md) | 2026-12-30 | accepted |
 | 1123 | [CTM .ctm 导入](./1123-ctm-import.md) | 2026-12-30 | accepted |
+| 1124 | [STM .stm 导入](./1124-stm-import.md) | 2026-12-30 | accepted |
 
 ---
 
