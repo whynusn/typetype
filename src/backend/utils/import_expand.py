@@ -2665,6 +2665,13 @@ MARPA_SUFFIXES = (".slif",)
 # name.lower().endswith；形不
 # 符整份拒绝，不调外部工具。
 PEGEX_SUFFIXES = (".pgx",)
+# Treetop 后缀（ADR-1117）：
+# .treetop 是 Ruby 的 Treetop
+# PEG 文法（grammar/rule/
+# end）。判定一律
+# name.lower().endswith；形不
+# 符整份拒绝，不调外部工具。
+TREETOP_SUFFIXES = (".treetop",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4343,6 +4350,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_pegex(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(TREETOP_SUFFIXES):
+                # ADR-1117：夹内 Treetop
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_treetop(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -97317,6 +97331,425 @@ def _expand_pegex(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "pegex", _pegex_lines(document))
 
 
+# ---- Treetop 展开（ADR-1117） ----
+_MAX_TREETOP_LINES = 100_000
+_MAX_TREETOP_TEXT_CHARS = 16_000_000
+_TREETOP_RESERVED = {"grammar", "module", "rule", "end", "include"}
+
+
+def _treetop_lines(document: Path) -> list[str]:
+    """一份 Treetop 文法 → 单元行（坏回空）。
+
+    .treetop 是 Ruby 的 Treetop
+    PEG 解析器生成器文法：可选
+    module 包裹，内含一个
+    grammar 常量名，文法体是
+    include 包含其他文法与
+    rule 名字 表达式 end 规则
+    （至少一条，规则名不许重
+    复，include 不许重复）。
+    表达式是选择（/ 分隔分
+    支）与并置序列，条目可带
+    标签（名字:）、前缀断言
+    （& 正断言、! 负断言，断
+    言不许再带量词/节点类/代
+    码块，标签不许与断言同
+    现）、量词 ?/*/+（至多一
+    个）、节点类标注 <常量>
+    与 Ruby 代码块 { ... }
+    （花括号配平、串与 # 注释
+    内不计，只标存在不渲染正
+    文）；&{ ... } / !{ ... }
+    是语义谓词。原子是字符串
+    '...' / "..."（非空、含转
+    义、不许裸换行）、字符类
+    [...]（^ 取反、转义、首位
+    ] 字面、[:alpha:] POSIX
+    类、简单区间须正序）、.
+    任意字符、规则引用（小写
+    名，保留字不许作引用）或
+    括号组。# 注释。逐件带中
+    文类别标签渲染，只渲染不
+    验证引用目标存在、不执行
+    解析与代码块。编码走
+    decode_local_text 单点；
+    文件封顶 64MiB，行/字数
+    封顶同 Pegex。未知形态、
+    空表达式/分支/组、未闭合
+    整份拒绝；不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count("\n") > _MAX_TREETOP_LINES:
+        return []
+    if len(text) > _MAX_TREETOP_TEXT_CHARS:
+        return []
+    try:
+        units = _treetop_parse(_TreetopScanner(text))
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"Treetop 文法 {document.stem}", *units]
+    if len(lines) > _MAX_TREETOP_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_TREETOP_TEXT_CHARS:
+        return []
+    return lines
+
+
+class _TreetopScanner:
+    """Treetop 文法的字符级扫描器。"""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.size = len(text)
+        self.pos = 0
+        self.units: list[str] = []
+        self.rule_names: set[str] = set()
+        self.includes: set[str] = set()
+        self.rule_count = 0
+
+    def fail(self) -> None:
+        raise ValueError("treetop")
+
+    def skip_space(self) -> None:
+        while self.pos < self.size:
+            char = self.text[self.pos]
+            if char in " \t\r\n\v\f\ufeff":
+                self.pos += 1
+                continue
+            if char == "#":
+                end = self.text.find("\n", self.pos)
+                self.pos = self.size if end < 0 else end
+                continue
+            break
+
+    def peek(self) -> str:
+        self.skip_space()
+        if self.pos >= self.size:
+            return ""
+        return self.text[self.pos]
+
+    def word(self) -> str:
+        self.skip_space()
+        start = self.pos
+        if start >= self.size or not (
+            self.text[start].isalpha() or self.text[start] == "_"
+        ):
+            self.fail()
+        self.pos += 1
+        while self.pos < self.size and (
+            self.text[self.pos].isalnum() or self.text[self.pos] == "_"
+        ):
+            self.pos += 1
+        name = self.text[start : self.pos]
+        if not name.isascii():
+            self.fail()
+        return name
+
+    def peek_word(self) -> str:
+        saved = self.pos
+        try:
+            return self.word()
+        except ValueError:
+            return ""
+        finally:
+            self.pos = saved
+
+    def expect_word(self, expected: str) -> None:
+        if self.word() != expected:
+            self.fail()
+
+    def constant(self) -> str:
+        name = self.word()
+        if not name[0].isupper():
+            self.fail()
+        parts = [name]
+        while self.text[self.pos : self.pos + 2] == "::":
+            self.pos += 2
+            part = self.word()
+            if not part[0].isupper():
+                self.fail()
+            parts.append(part)
+        return "::".join(parts)
+
+    def string_literal(self) -> str:
+        self.skip_space()
+        quote = self.text[self.pos]
+        start = self.pos
+        self.pos += 1
+        content = 0
+        while self.pos < self.size:
+            char = self.text[self.pos]
+            if char == "\n":
+                self.fail()
+            if char == "\\":
+                if self.pos + 1 >= self.size or self.text[self.pos + 1] == "\n":
+                    self.fail()
+                self.pos += 2
+                content += 1
+                continue
+            if char == quote:
+                self.pos += 1
+                if content == 0:
+                    self.fail()
+                return self.text[start : self.pos]
+            self.pos += 1
+            content += 1
+        self.fail()
+
+    def char_class(self) -> str:
+        start = self.pos
+        self.pos += 1
+        if self.pos < self.size and self.text[self.pos] == "^":
+            self.pos += 1
+        items: list[tuple[str, str]] = []
+        if self.pos < self.size and self.text[self.pos] == "]":
+            items.append(("char", "]"))
+            self.pos += 1
+        while self.pos < self.size:
+            char = self.text[self.pos]
+            if char == "]":
+                self.pos += 1
+                break
+            if char == "\n":
+                self.fail()
+            if char == "\\":
+                if self.pos + 1 >= self.size or self.text[self.pos + 1] == "\n":
+                    self.fail()
+                items.append(("escape", self.text[self.pos + 1]))
+                self.pos += 2
+                continue
+            if char == "[" and self.text[self.pos + 1 : self.pos + 2] == ":":
+                end = self.text.find(":]", self.pos + 2)
+                if end < 0:
+                    self.fail()
+                name = self.text[self.pos + 2 : end]
+                if name.startswith("^"):
+                    name = name[1:]
+                if not name or not name.isalpha() or not name.isascii():
+                    self.fail()
+                items.append(("posix", name))
+                self.pos = end + 2
+                continue
+            items.append(("char", char))
+            self.pos += 1
+        else:
+            self.fail()
+        if not items:
+            self.fail()
+        for index in range(1, len(items) - 1):
+            if (
+                items[index] == ("char", "-")
+                and items[index - 1][0] == "char"
+                and items[index + 1][0] == "char"
+                and items[index - 1][1] > items[index + 1][1]
+            ):
+                self.fail()
+        return self.text[start : self.pos]
+
+    def code_block(self) -> None:
+        self.skip_space()
+        if self.pos >= self.size or self.text[self.pos] != "{":
+            self.fail()
+        depth = 0
+        content = 0
+        while self.pos < self.size:
+            char = self.text[self.pos]
+            if char in "'\"":
+                quote = char
+                self.pos += 1
+                while self.pos < self.size and self.text[self.pos] != quote:
+                    if self.text[self.pos] == "\\":
+                        self.pos += 1
+                    self.pos += 1
+                if self.pos >= self.size:
+                    self.fail()
+                self.pos += 1
+                content += 1
+                continue
+            if char == "#":
+                end = self.text.find("\n", self.pos)
+                self.pos = self.size if end < 0 else end
+                continue
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                self.pos += 1
+                if depth == 0:
+                    if content == 0:
+                        self.fail()
+                    return
+                continue
+            elif not char.isspace():
+                content += 1
+            self.pos += 1
+        self.fail()
+
+
+def _treetop_atom(scanner: _TreetopScanner) -> str:
+    char = scanner.peek()
+    if char in "'\"":
+        return scanner.string_literal()
+    if char == "[":
+        return scanner.char_class()
+    if char == ".":
+        scanner.pos += 1
+        return "."
+    if char == "(":
+        scanner.pos += 1
+        inner = _treetop_choice(scanner)
+        if scanner.peek() != ")":
+            scanner.fail()
+        scanner.pos += 1
+        return f"({inner})"
+    name = scanner.word()
+    if name in _TREETOP_RESERVED or name[0].isupper():
+        scanner.fail()
+    return name
+
+
+def _treetop_item(scanner: _TreetopScanner) -> str:
+    label = ""
+    saved = scanner.pos
+    candidate = scanner.peek_word()
+    if candidate and candidate not in _TREETOP_RESERVED and not candidate[0].isupper():
+        scanner.word()
+        if (
+            scanner.pos < scanner.size
+            and scanner.text[scanner.pos] == ":"
+            and scanner.text[scanner.pos + 1 : scanner.pos + 2] != ":"
+        ):
+            label = candidate
+            scanner.pos += 1
+        else:
+            scanner.pos = saved
+    char = scanner.peek()
+    if char in "&!":
+        if label:
+            scanner.fail()
+        scanner.pos += 1
+        if scanner.pos < scanner.size and scanner.text[scanner.pos] == "{":
+            scanner.code_block()
+            return f"{char}（谓词）"
+        return char + _treetop_atom(scanner)
+    rendered = (f"{label}:" if label else "") + _treetop_atom(scanner)
+    char = scanner.peek()
+    if char in "?*+":
+        rendered += char
+        scanner.pos += 1
+        char = scanner.peek()
+    if char == "<":
+        scanner.pos += 1
+        rendered += f" <{scanner.constant()}>"
+        if scanner.peek() != ">":
+            scanner.fail()
+        scanner.pos += 1
+        char = scanner.peek()
+    if char == "{":
+        scanner.code_block()
+        rendered += "（代码）"
+    return rendered
+
+
+def _treetop_sequence(scanner: _TreetopScanner) -> str:
+    items = []
+    while True:
+        char = scanner.peek()
+        if not char or char in "/)":
+            break
+        if scanner.peek_word() == "end":
+            break
+        items.append(_treetop_item(scanner))
+    if not items:
+        scanner.fail()
+    return " ".join(items)
+
+
+def _treetop_choice(scanner: _TreetopScanner) -> str:
+    branches = [_treetop_sequence(scanner)]
+    while scanner.peek() == "/":
+        scanner.pos += 1
+        branches.append(_treetop_sequence(scanner))
+    return " / ".join(branches)
+
+
+def _treetop_rule(scanner: _TreetopScanner) -> None:
+    scanner.expect_word("rule")
+    name = scanner.word()
+    if name in _TREETOP_RESERVED or name[0].isupper() or name in scanner.rule_names:
+        scanner.fail()
+    scanner.rule_names.add(name)
+    body = _treetop_choice(scanner)
+    scanner.expect_word("end")
+    scanner.rule_count += 1
+    scanner.units.append(f"规则 {name}: {body}")
+
+
+def _treetop_parse(scanner: _TreetopScanner) -> list[str]:
+    in_module = False
+    if scanner.peek_word() == "module":
+        scanner.expect_word("module")
+        scanner.units.append(f"模块名 {scanner.constant()}")
+        in_module = True
+    scanner.expect_word("grammar")
+    scanner.units.append(f"文法名 {scanner.constant()}")
+    while True:
+        word = scanner.peek_word()
+        if word == "rule":
+            _treetop_rule(scanner)
+        elif word == "include":
+            scanner.expect_word("include")
+            name = scanner.constant()
+            if name in scanner.includes:
+                scanner.fail()
+            scanner.includes.add(name)
+            scanner.units.append(f"包含 {name}")
+        elif word == "end":
+            scanner.expect_word("end")
+            break
+        else:
+            scanner.fail()
+    if scanner.rule_count == 0:
+        scanner.fail()
+    if in_module:
+        scanner.expect_word("end")
+    scanner.skip_space()
+    if scanner.pos < scanner.size:
+        scanner.fail()
+    return scanner.units
+
+
+def _expand_treetop(document: Path) -> list[tuple[str, str]]:
+    """展开 Treetop 文法 → [(text, URL)]。
+
+    与 Pegex 同缓存口径
+    （ADR-1117）：文法抽成单个
+    纯文本 .txt 进
+    typetype-import-treetop
+    缓存；坏文件/无规则回
+    []，调用方按空包承接。只
+    读本地文件，不调外部工
+    具。行/字数封顶同 Pegex。
+    """
+    if not document.name.lower().endswith(TREETOP_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-treetop")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "treetop", _treetop_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -99793,6 +100226,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_pegex(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(TREETOP_SUFFIXES):
+            # ADR-1117：Treetop 抽成单个
+            # 文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_treetop(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
