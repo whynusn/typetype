@@ -2687,6 +2687,15 @@ CITRUS_SUFFIXES = (".citrus",)
 # name.lower().endswith；形不
 # 符整份拒绝，不调外部工具。
 JSGF_SUFFIXES = (".jsgf",)
+# FSG 后缀（ADR-1120）：
+# .fsg 是 CMU Sphinx 的
+# 有限状态语音识别文法
+# （FSG_BEGIN/NUM_STATES/
+# TRANSITION/FSG_END）。
+# 判定一律
+# name.lower().endswith；形不
+# 符整份拒绝，不调外部工具。
+FSG_SUFFIXES = (".fsg",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4386,6 +4395,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_jsgf(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(FSG_SUFFIXES):
+                # ADR-1120：夹内 FSG
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_fsg(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -98739,6 +98755,186 @@ def _expand_jsgf(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "jsgf", _jsgf_lines(document))
 
 
+# ---- FSG 展开（ADR-1120） ----
+_MAX_FSG_LINES = 100_000
+_MAX_FSG_TEXT_CHARS = 16_000_000
+_MAX_FSG_STATES = 1_000_000
+_FSG_INT_RE = re.compile(r"0|[1-9][0-9]*")
+_FSG_PROB_RE = re.compile(
+    r"(?:0(?:\.[0-9]+)?|1(?:\.0+)?|\.[0-9]+)"
+    r"(?:[eE][+-]?[0-9]+)?"
+)
+_FSG_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+
+
+def _fsg_int(token: str) -> int:
+    if _FSG_INT_RE.fullmatch(token) is None:
+        raise ValueError(token)
+    return int(token)
+
+
+def _fsg_parse(text: str) -> list[str]:
+    """FSG 文本 → 单元行（坏抛 ValueError）。"""
+    rows = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        rows.append(line.split())
+    if len(rows) < 6:
+        raise ValueError("short")
+    head = rows[0]
+    if head[0] != "FSG_BEGIN" or len(head) > 2:
+        raise ValueError("begin")
+    name = None
+    if len(head) == 2:
+        name = head[1]
+        if _FSG_NAME_RE.fullmatch(name) is None:
+            raise ValueError("name")
+    if rows[-1] != ["FSG_END"]:
+        raise ValueError("end")
+    body = rows[1:-1]
+    if len(body) < 4:
+        raise ValueError("body")
+    if body[0][0] not in ("NUM_STATES", "N") or len(body[0]) != 2:
+        raise ValueError("num_states")
+    num_states = _fsg_int(body[0][1])
+    if not 1 <= num_states <= _MAX_FSG_STATES:
+        raise ValueError("num_states range")
+    if body[1][0] not in ("START_STATE", "S") or len(body[1]) != 2:
+        raise ValueError("start_state")
+    start = _fsg_int(body[1][1])
+    if body[2][0] not in ("FINAL_STATE", "F") or len(body[2]) != 2:
+        raise ValueError("final_state")
+    final = _fsg_int(body[2][1])
+    if start >= num_states or final >= num_states:
+        raise ValueError("state range")
+    units = []
+    if name is not None:
+        units.append(f"文法名 {name}")
+    units.append(f"状态数 {num_states}")
+    units.append(f"起始状态 {start}")
+    units.append(f"终止状态 {final}")
+    seen = set()
+    edges: dict[int, list[int]] = {}
+    word_count = 0
+    for row in body[3:]:
+        if row[0] not in ("TRANSITION", "T") or len(row) not in (4, 5):
+            raise ValueError("transition")
+        source = _fsg_int(row[1])
+        target = _fsg_int(row[2])
+        if source >= num_states or target >= num_states:
+            raise ValueError("transition range")
+        if _FSG_PROB_RE.fullmatch(row[3]) is None:
+            raise ValueError("probability")
+        prob = float(row[3])
+        if not 0.0 < prob <= 1.0:
+            raise ValueError("probability range")
+        word = row[4] if len(row) == 5 else None
+        if word is not None:
+            if word.startswith("#") or not word.isprintable():
+                raise ValueError("word")
+            word_count += 1
+        key = (source, target, word)
+        if key in seen:
+            raise ValueError("duplicate transition")
+        seen.add(key)
+        edges.setdefault(source, []).append(target)
+        shown = word if word is not None else "（空）"
+        units.append(f"转移 {source} → {target}（概率 {row[3]}）: {shown}")
+    if not seen or word_count == 0:
+        raise ValueError("no word transition")
+    reached = {start}
+    stack = [start]
+    while stack:
+        state = stack.pop()
+        for target in edges.get(state, []):
+            if target not in reached:
+                reached.add(target)
+                stack.append(target)
+    if final not in reached:
+        raise ValueError("final unreachable")
+    return units
+
+
+def _fsg_lines(document: Path) -> list[str]:
+    """一份 FSG 文法 → 单元行（坏回空）。
+
+    .fsg 是 CMU Sphinx/
+    PocketSphinx 的有限状
+    态语音识别文法：首行
+    FSG_BEGIN 可带文法名，
+    其后依次 NUM_STATES/
+    START_STATE/FINAL_STATE
+    （或短形 N/S/F）声明状
+    态数与起止状态，再是至
+    少一条 TRANSITION（或
+    短形 T）转移「源 目标
+    概率 [词]」，末行
+    FSG_END，其后不许再有
+    内容。状态号须落在状态
+    数内、概率须在 (0, 1]
+    内、转移不许重复、至少
+    一条带词转移且终止状态
+    须从起始状态可达；无词
+    转移是空转移。# 整行注
+    释。逐件带中文类别标签
+    渲染，只渲染不做识别。
+    编码走 decode_local_text
+    单点；文件封顶 64MiB，
+    行/字数封顶同 JSGF。未
+    知形态整份拒绝；不调外
+    部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count("\n") > _MAX_FSG_LINES:
+        return []
+    if len(text) > _MAX_FSG_TEXT_CHARS:
+        return []
+    try:
+        units = _fsg_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"FSG 文法 {document.stem}", *units]
+    if len(lines) > _MAX_FSG_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_FSG_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_fsg(document: Path) -> list[tuple[str, str]]:
+    """展开 FSG 文法 → [(text, URL)]。
+
+    与 JSGF 同缓存口径
+    （ADR-1120）：文法抽成单
+    个纯文本 .txt 进
+    typetype-import-fsg 缓
+    存；坏文件/终止状态不可
+    达回 []，调用方按空包承
+    接。只读本地文件，不调
+    外部工具。行/字数封顶同
+    JSGF。
+    """
+    if not document.name.lower().endswith(FSG_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-fsg")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "fsg", _fsg_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -101245,6 +101441,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_jsgf(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(FSG_SUFFIXES):
+            # ADR-1120：FSG 抽成单个
+            # 文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_fsg(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

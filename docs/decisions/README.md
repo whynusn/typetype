@@ -1136,6 +1136,7 @@
 | 1117 | [Treetop .treetop 导入](./1117-treetop-import.md) | 2026-12-30 | accepted |
 | 1118 | [Citrus .citrus 导入](./1118-citrus-import.md) | 2026-12-30 | accepted |
 | 1119 | [JSGF .jsgf 导入](./1119-jsgf-import.md) | 2026-12-30 | accepted |
+| 1120 | [FSG .fsg 导入](./1120-fsg-import.md) | 2026-12-30 | accepted |
 
 ---
 
