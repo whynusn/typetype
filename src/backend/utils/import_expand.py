@@ -424,6 +424,7 @@ import tomllib
 import unicodedata
 import zlib
 import zipfile
+from decimal import Decimal
 from html import unescape as _html_unescape
 from html.parser import HTMLParser
 from pathlib import Path
@@ -2713,6 +2714,15 @@ ARPA_SUFFIXES = (".arpa",)
 # name.lower().endswith；形不
 # 符整份拒绝，不调外部工具。
 MLF_SUFFIXES = (".mlf",)
+# CTM 后缀（ADR-1123）：
+# .ctm 是 NIST sclite
+# 时间标记转写（录音 声道
+# 起始 时长 词 [置信度]，
+# ;; 注释、ALT 备选扩展）。
+# 判定一律
+# name.lower().endswith；形不
+# 符整份拒绝，不调外部工具。
+CTM_SUFFIXES = (".ctm",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4433,6 +4443,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_mlf(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(CTM_SUFFIXES):
+                # ADR-1123：夹内 CTM
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_ctm(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -99301,6 +99318,188 @@ def _expand_mlf(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "mlf", _mlf_lines(document))
 
 
+# ---- CTM 展开（ADR-1123） ----
+_MAX_CTM_LINES = 100_000
+_MAX_CTM_TEXT_CHARS = 16_000_000
+_CTM_TIME_RE = re.compile(r"(?:0|[1-9][0-9]*)(?:\.[0-9]+)?")
+_CTM_CONF_RE = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?")
+_CTM_CHANNELS = ("A", "B", "1", "2")
+_CTM_ALT_TAGS = ("<ALT_BEGIN>", "<ALT>", "<ALT_END>")
+
+
+def _ctm_parse(text: str) -> list[str]:
+    """CTM 文本 → 单元行（坏抛 ValueError）。"""
+    units = []
+    prev_group = None
+    prev_end = Decimal(0)
+    in_alt = False
+    alt_count = 0
+    alt_base_end = Decimal(0)
+    alt_cur_end = Decimal(0)
+    alt_max_end = Decimal(0)
+    words = 0
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(";;"):
+            continue
+        parts = line.split()
+        if len(parts) not in (5, 6):
+            raise ValueError("record shape")
+        rec, channel, begin_s, dur_s, word = parts[:5]
+        if channel not in _CTM_CHANNELS:
+            raise ValueError("channel")
+        if not rec.isprintable() or "/" in rec or "\\" in rec:
+            raise ValueError("recording id")
+        group = (rec, channel)
+        if prev_group is not None and group < prev_group:
+            raise ValueError("group order")
+        if group != prev_group:
+            if in_alt:
+                raise ValueError("alt across groups")
+            units.append(f"录音 {rec} 声道 {channel}")
+            prev_group = group
+            prev_end = Decimal(0)
+        if word in _CTM_ALT_TAGS:
+            if len(parts) != 5 or begin_s != "*" or dur_s != "*":
+                raise ValueError("alt tag shape")
+            if word == "<ALT_BEGIN>":
+                if in_alt:
+                    raise ValueError("nested alt")
+                in_alt = True
+                alt_count = 1
+                alt_base_end = prev_end
+                alt_cur_end = prev_end
+                alt_max_end = prev_end
+                units.append("备选转写开始")
+            elif word == "<ALT>":
+                if not in_alt:
+                    raise ValueError("alt outside alt")
+                alt_count += 1
+                alt_max_end = max(alt_max_end, alt_cur_end)
+                alt_cur_end = alt_base_end
+                units.append("备选转写分隔")
+            else:
+                if not in_alt or alt_count < 2:
+                    raise ValueError("alt end")
+                prev_end = max(alt_max_end, alt_cur_end)
+                in_alt = False
+                units.append("备选转写结束")
+            continue
+        if _CTM_TIME_RE.fullmatch(begin_s) is None:
+            raise ValueError("begin")
+        if _CTM_TIME_RE.fullmatch(dur_s) is None:
+            raise ValueError("duration")
+        begin, dur = Decimal(begin_s), Decimal(dur_s)
+        if dur <= 0 or begin > 1_000_000_000 or dur > 1_000_000_000:
+            raise ValueError("time range")
+        limit = alt_cur_end if in_alt else prev_end
+        if begin < limit:
+            raise ValueError("time order")
+        if not word.isprintable():
+            raise ValueError("word")
+        end = begin + dur
+        if in_alt:
+            alt_cur_end = end
+        else:
+            prev_end = end
+        if len(parts) == 6:
+            conf = parts[5]
+            if _CTM_CONF_RE.fullmatch(conf) is None:
+                raise ValueError("confidence")
+            if not -100000.0 <= float(conf) <= 100000.0:
+                raise ValueError("confidence range")
+            units.append(
+                f"词（{begin_s} 秒起，时长 {dur_s} 秒，置信度 {conf}）: {word}"
+            )
+        else:
+            units.append(f"词（{begin_s} 秒起，时长 {dur_s} 秒）: {word}")
+        words += 1
+    if in_alt:
+        raise ValueError("unterminated alt")
+    if words == 0:
+        raise ValueError("no word")
+    return units
+
+
+def _ctm_lines(document: Path) -> list[str]:
+    """一份 NIST CTM 转写 → 单元行（坏回空）。
+
+    .ctm 是 NIST sclite
+    的时间标记转写
+    （Conversation Time
+    Mark）：逐行「录音
+    声道 起始秒 时长秒
+    词 [置信度]」，声道
+    A/B 或 1/2，;; 注释
+    与空行忽略，文件按
+    录音/声道 ASCII 序
+    与起始时间排序、同声
+    道词不重叠；备选转写
+    扩展以 <ALT_BEGIN>/
+    <ALT>/<ALT_END> 三
+    个保留词界定（起止
+    均为 *，至少两条备
+    选，空备选表空词）。
+    逐件带中文类别标签
+    渲染，只渲染不做评
+    分。编码走
+    decode_local_text
+    单点；文件封顶
+    64MiB，行/字数封
+    顶同 MLF。未知形态
+    整份拒绝；不调外部
+    工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count("\n") > _MAX_CTM_LINES:
+        return []
+    if len(text) > _MAX_CTM_TEXT_CHARS:
+        return []
+    try:
+        units = _ctm_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"NIST CTM 时间标记转写 {document.stem}", *units]
+    if len(lines) > _MAX_CTM_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_CTM_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_ctm(document: Path) -> list[tuple[str, str]]:
+    """展开 NIST CTM 转写 → [(text, URL)]。
+
+    与 MLF 同缓存口径
+    （ADR-1123）：转写
+    抽成单个纯文本 .txt
+    进 typetype-import-
+    ctm 缓存；坏文件/形
+    态对不上回 []，调用
+    方按空包承接。只读本
+    地文件，不调外部工
+    具。行/字数封顶同
+    MLF。
+    """
+    if not document.name.lower().endswith(CTM_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-ctm")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "ctm", _ctm_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -101837,6 +102036,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_mlf(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(CTM_SUFFIXES):
+            # ADR-1123：CTM 抽成单个
+            # 文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_ctm(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

@@ -286,7 +286,10 @@ def test_text_dialog_arpa_expands_and_filter_lists_it(tmp_path):
 
     bridge.openTextFileDialog()
 
-    assert "*.citrus *.jsgf *.fsg *.arpa *.mlf *.txt.gz" in _FakeFileDialog.filters[0]
+    assert (
+        "*.citrus *.jsgf *.fsg *.arpa *.mlf *.ctm *.txt.gz"
+        in _FakeFileDialog.filters[0]
+    )
     assert [Path(file_url_to_path(u) or u).name for u in previews] == ["model.txt"]
     assert Bridge._dialog_import_paths([str(path)], "font") == []
 
