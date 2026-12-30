@@ -1145,6 +1145,7 @@
 | 1126 | [RTTM .rttm 导入](./1126-rttm-import.md) | 2026-12-31 | accepted |
 | 1127 | [UEM .uem 导入](./1127-uem-import.md) | 2026-12-31 | accepted |
 | 1128 | [TRN .trn 导入](./1128-trn-import.md) | 2026-12-31 | accepted |
+| 1129 | [钉扎同步回写与刷新补刷](./1129-pin-sync-refresh-pending.md) | 2026-12-31 | accepted |
 
 ---
 

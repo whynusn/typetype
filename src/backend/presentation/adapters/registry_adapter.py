@@ -217,6 +217,9 @@ class RegistryAdapter(QObject):
         self._catalog = catalog
         self._thread_pool = QThreadPool.globalInstance()
         self._repos_loading = False
+        # ADR-1129：加载中到达的刷新请求不吞——记 pending，
+        # 本轮回包后补刷一次，变更（钉扎/启停/信任）不丢摘要。
+        self._repos_refresh_pending = False
         self._repos_cache: list[dict] = []
         self._entries_loading = False
         self._entries_revalidating = False
@@ -392,6 +395,16 @@ class RegistryAdapter(QObject):
                 )
                 return
             log_info(f"[RegistryAdapter] 设置订阅钉扎: {url} -> {ref or '（清除）'}")  # noqa: E501
+            # ADR-1129：钉扎是本地配置，写盘即生效——同步回写缓存
+            # 摘要并 emit，弹窗的已钉扎状态/清除按钮不等联网摘要
+            # 回包（慢网/加载中竞态下回包可能不带新钉扎值）。
+            patched = False
+            for entry in self._repos_cache:
+                if isinstance(entry, dict) and entry.get("url") == url:
+                    entry["pinned_ref"] = ref
+                    patched = True
+            if patched:
+                self.reposChanged.emit(_deep_copy(self._repos_cache))
             self.refreshRepos()
             self._materialize_repo_async(url)
         except Exception as e:
@@ -603,6 +616,9 @@ class RegistryAdapter(QObject):
     def refreshRepos(self) -> None:
         """重新加载所有订阅的 manifest 摘要（后台）。"""
         if self._repos_loading:
+            # ADR-1129：不吞请求——在飞摘要可能读的是变更前配置，
+            # 记 pending，本轮回包（成败）后补刷一次。
+            self._repos_refresh_pending = True
             return
         self._set_repos_loading(True)
 
@@ -623,10 +639,18 @@ class RegistryAdapter(QObject):
         self._repos_cache = _clean_dict_list(repos, _MAX_REPOS)
         # ADR-722：emit 深拷贝，接收方 mutate 不污染缓存。
         self.reposChanged.emit(_deep_copy(self._repos_cache))
+        self._drain_repos_refresh_pending()
 
     def _on_repos_load_failed(self, message: str) -> None:
         self._set_repos_loading(False)
         self.reposLoadFailed.emit(_clean_message(message, "加载订阅列表失败"))
+        self._drain_repos_refresh_pending()
+
+    def _drain_repos_refresh_pending(self) -> None:
+        """ADR-1129：补刷加载中被记下的刷新请求（只补一次）。"""
+        if getattr(self, "_repos_refresh_pending", False):
+            self._repos_refresh_pending = False
+            self.refreshRepos()
 
     def _set_repos_loading(self, loading: bool) -> None:
         self._repos_loading = loading
