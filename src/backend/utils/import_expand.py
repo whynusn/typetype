@@ -2638,6 +2638,13 @@ JJTREE_SUFFIXES = (".jjt",)
 # name.lower().endswith；形不
 # 符整份拒绝，不调外部工具。
 LEZER_SUFFIXES = (".grammar",)
+# Lemon 后缀（ADR-1113）：.lemon
+# 是 SQLite 的 Lemon LALR 解析器
+# 生成器文法（::= 规则）。
+# 判定一律
+# name.lower().endswith；形不
+# 符整份拒绝，不调外部工具。
+LEMON_SUFFIXES = (".lemon",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4288,6 +4295,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_lezer(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(LEMON_SUFFIXES):
+                # ADR-1113：夹内 Lemon
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_lemon(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -95195,6 +95209,426 @@ def _expand_lezer(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "lezer", _lezer_lines(document))
 
 
+# ---- Lemon 展开（ADR-1113） ----
+_MAX_LEMON_LINES = 100_000
+_MAX_LEMON_TEXT_CHARS = 16_000_000
+_LEMON_SINGLETONS = frozenset(
+    {
+        "name",
+        "token_prefix",
+        "token_type",
+        "default_type",
+        "extra_argument",
+        "extra_context",
+        "start_symbol",
+        "stack_size",
+        "wildcard",
+        "parse_accept",
+        "parse_failure",
+        "syntax_error",
+        "stack_overflow",
+        "token_destructor",
+        "default_destructor",
+    }
+)
+_LEMON_CODE_LABELS = {
+    "include": "包含代码",
+    "code": "附加代码",
+    "parse_accept": "接受处理代码",
+    "parse_failure": "失败处理代码",
+    "syntax_error": "语法错误处理代码",
+    "stack_overflow": "栈溢出处理代码",
+    "token_destructor": "记号析构代码",
+    "default_destructor": "默认析构代码",
+}
+_LEMON_TYPE_LABELS = {
+    "token_type": "记号类型",
+    "default_type": "默认类型",
+    "extra_argument": "额外参数",
+    "extra_context": "额外上下文",
+}
+
+
+def _lemon_lines(document: Path) -> list[str]:
+    """一份 Lemon 文法 → 单元行（坏回空）。
+
+    .lemon 是 SQLite 的 Lemon
+    LALR 解析器生成器文法文件：
+    至少一条规则（小写非终结符
+    [(标签)] ::= 符号序列 .，
+    符号大写为记号、小写为非终
+    结符或记号类，各可带 (标签)，
+    右部可空，句点后可带 [记号]
+    优先级覆盖与 { C 动作 }），
+    指令含 %name/%token_prefix/
+    %start_symbol/%stack_size
+    单参、%left/%right/%nonassoc
+    结合性、%fallback 记号回退、
+    %wildcard 通配记号、
+    %token_class 记号类、
+    %type/%destructor 非终结符
+    类型与析构、%token_type/
+    %default_type/%extra_argument/
+    %extra_context 类型块、
+    %include/%code 与接受/失败/
+    语法错误/栈溢出/析构处理代
+    码块、%ifdef/%ifndef/%else/
+    %endif 条件编译。// 与
+    /* */ 注释。逐声明带中文类
+    别标签渲染，C 代码只标存在
+    不渲染正文、不执行，类型块
+    渲染折叠后的类型文本，只渲
+    染不验证引用目标存在。编码
+    走 decode_local_text 单点；
+    文件封顶 64MiB，行/字数封
+    顶同 Lezer。单例指令、结合
+    性记号、回退源、记号类名与
+    成员、%type/%destructor 对
+    象、规则内标签不许重复，记
+    号类名不许与规则左部同名，
+    未知指令/形态、条件编译不
+    配平、未闭合整份拒绝；不调
+    外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count("\n") > _MAX_LEMON_LINES:
+        return []
+    if len(text) > _MAX_LEMON_TEXT_CHARS:
+        return []
+    try:
+        units = _lemon_parse(_LemonScanner(text))
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"Lemon 文法 {document.stem}", *units]
+    if len(lines) > _MAX_LEMON_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_LEMON_TEXT_CHARS:
+        return []
+    return lines
+
+
+class _LemonScanner:
+    """Lemon 文法的字符级扫描器。"""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.size = len(text)
+        self.pos = 0
+        self.units: list[str] = []
+        self.singletons: set[str] = set()
+        self.precedence_tokens: set[str] = set()
+        self.fallback_sources: set[str] = set()
+        self.token_classes: set[str] = set()
+        self.rule_heads: set[str] = set()
+        self.typed: set[str] = set()
+        self.destructed: set[str] = set()
+        self.rule_count = 0
+        self.conditions: list[bool] = []
+
+    def fail(self) -> None:
+        raise ValueError("lemon")
+
+    def skip_space(self) -> None:
+        while self.pos < self.size:
+            char = self.text[self.pos]
+            if char in " \t\r\n\v\f\ufeff":
+                self.pos += 1
+                continue
+            if self.text.startswith("//", self.pos):
+                end = self.text.find("\n", self.pos)
+                self.pos = self.size if end < 0 else end
+                continue
+            if self.text.startswith("/*", self.pos):
+                end = self.text.find("*/", self.pos + 2)
+                if end < 0:
+                    self.fail()
+                self.pos = end + 2
+                continue
+            return
+
+    def peek(self) -> str:
+        self.skip_space()
+        return self.text[self.pos] if self.pos < self.size else ""
+
+    def expect(self, token: str) -> None:
+        self.skip_space()
+        if not self.text.startswith(token, self.pos):
+            self.fail()
+        self.pos += len(token)
+
+    def ident(self) -> str:
+        self.skip_space()
+        start = self.pos
+        if start >= self.size or not (
+            self.text[start].isalpha() or self.text[start] == "_"
+        ):
+            self.fail()
+        self.pos += 1
+        while self.pos < self.size and (
+            self.text[self.pos].isalnum() or self.text[self.pos] == "_"
+        ):
+            self.pos += 1
+        return self.text[start : self.pos]
+
+    def terminal(self) -> str:
+        name = self.ident()
+        if not name[0].isupper():
+            self.fail()
+        return name
+
+    def nonterminal(self) -> str:
+        name = self.ident()
+        if not name[0].islower():
+            self.fail()
+        return name
+
+    def code_block(self) -> str:
+        """扫 { ... } 代码块，返回内文。
+
+        嵌套花括号、字符串、字符
+        字面与注释内的花括号不计
+        数；未闭合整份拒绝。内文
+        只供类型块折叠渲染，动作
+        与处理代码不渲染正文。
+        """
+        self.expect("{")
+        start = self.pos
+        depth = 1
+        while self.pos < self.size:
+            char = self.text[self.pos]
+            if self.text.startswith("//", self.pos):
+                end = self.text.find("\n", self.pos)
+                self.pos = self.size if end < 0 else end
+                continue
+            if self.text.startswith("/*", self.pos):
+                end = self.text.find("*/", self.pos + 2)
+                if end < 0:
+                    self.fail()
+                self.pos = end + 2
+                continue
+            if char in "\"'":
+                quote = char
+                self.pos += 1
+                while self.pos < self.size:
+                    inner = self.text[self.pos]
+                    if inner == "\\":
+                        self.pos += 2
+                        continue
+                    if inner == "\n":
+                        self.fail()
+                    self.pos += 1
+                    if inner == quote:
+                        break
+                else:
+                    self.fail()
+                continue
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    inner = self.text[start : self.pos]
+                    self.pos += 1
+                    return inner
+            self.pos += 1
+        self.fail()
+        return ""
+
+    def singleton(self, name: str) -> None:
+        if name in self.singletons:
+            self.fail()
+        self.singletons.add(name)
+
+
+def _lemon_collapse(inner: str) -> str:
+    return " ".join(inner.split())
+
+
+def _lemon_directive(scanner: _LemonScanner) -> None:
+    scanner.expect("%")
+    name = scanner.ident()
+    if name in _LEMON_SINGLETONS:
+        scanner.singleton(name)
+    if name == "name":
+        scanner.units.append(f"解析器名 {scanner.ident()}")
+    elif name == "token_prefix":
+        scanner.units.append(f"记号前缀 {scanner.ident()}")
+    elif name == "start_symbol":
+        scanner.units.append(f"起始符号 {scanner.nonterminal()}")
+    elif name == "stack_size":
+        scanner.skip_space()
+        start = scanner.pos
+        while scanner.pos < scanner.size and scanner.text[scanner.pos].isdigit():
+            scanner.pos += 1
+        if scanner.pos == start or int(scanner.text[start : scanner.pos]) <= 0:
+            scanner.fail()
+        scanner.units.append(f"栈大小 {scanner.text[start : scanner.pos]}")
+    elif name in _LEMON_TYPE_LABELS:
+        inner = _lemon_collapse(scanner.code_block())
+        if not inner:
+            scanner.fail()
+        scanner.units.append(f"{_LEMON_TYPE_LABELS[name]} {{{inner}}}")
+    elif name in _LEMON_CODE_LABELS:
+        scanner.code_block()
+        scanner.units.append(_LEMON_CODE_LABELS[name])
+    elif name in ("left", "right", "nonassoc"):
+        label = {"left": "左结合", "right": "右结合", "nonassoc": "无结合"}[name]
+        tokens = []
+        while scanner.peek() != ".":
+            token = scanner.terminal()
+            if token in scanner.precedence_tokens:
+                scanner.fail()
+            scanner.precedence_tokens.add(token)
+            tokens.append(token)
+        if not tokens:
+            scanner.fail()
+        scanner.expect(".")
+        scanner.units.append(f"{label} {' '.join(tokens)}")
+    elif name == "fallback":
+        tokens = []
+        while scanner.peek() != ".":
+            tokens.append(scanner.terminal())
+        if len(tokens) < 2:
+            scanner.fail()
+        scanner.expect(".")
+        target, sources = tokens[0], tokens[1:]
+        for source in sources:
+            if source == target or source in scanner.fallback_sources:
+                scanner.fail()
+            scanner.fallback_sources.add(source)
+        scanner.units.append(f"记号回退 {', '.join(sources)} → {target}")
+    elif name == "wildcard":
+        token = scanner.terminal()
+        scanner.expect(".")
+        scanner.units.append(f"通配记号 {token}")
+    elif name == "token_class":
+        class_name = scanner.nonterminal()
+        if class_name in scanner.token_classes or class_name in scanner.rule_heads:
+            scanner.fail()
+        scanner.token_classes.add(class_name)
+        members = [scanner.terminal()]
+        while scanner.peek() == "|":
+            scanner.expect("|")
+            members.append(scanner.terminal())
+        scanner.expect(".")
+        if len(set(members)) != len(members):
+            scanner.fail()
+        scanner.units.append(f"记号类 {class_name}: {' | '.join(members)}")
+    elif name == "type":
+        target = scanner.nonterminal()
+        if target in scanner.typed:
+            scanner.fail()
+        scanner.typed.add(target)
+        inner = _lemon_collapse(scanner.code_block())
+        if not inner:
+            scanner.fail()
+        scanner.units.append(f"类型 {target} {{{inner}}}")
+    elif name == "destructor":
+        target = scanner.nonterminal()
+        if target in scanner.destructed:
+            scanner.fail()
+        scanner.destructed.add(target)
+        scanner.code_block()
+        scanner.units.append(f"析构器 {target} 代码")
+    elif name in ("ifdef", "ifndef"):
+        symbol = scanner.ident()
+        scanner.conditions.append(False)
+        scanner.units.append(f"条件编译 %{name} {symbol}")
+    elif name == "else":
+        if not scanner.conditions or scanner.conditions[-1]:
+            scanner.fail()
+        scanner.conditions[-1] = True
+        scanner.units.append("条件编译 %else")
+    elif name == "endif":
+        if not scanner.conditions:
+            scanner.fail()
+        scanner.conditions.pop()
+        scanner.units.append("条件编译 %endif")
+    else:
+        scanner.fail()
+
+
+def _lemon_rule(scanner: _LemonScanner) -> None:
+    head = scanner.nonterminal()
+    if head in scanner.token_classes:
+        scanner.fail()
+    scanner.rule_heads.add(head)
+    labels: set[str] = set()
+
+    def labelled(symbol: str) -> str:
+        if scanner.peek() != "(":
+            return symbol
+        scanner.expect("(")
+        label = scanner.ident()
+        scanner.expect(")")
+        if label in labels:
+            scanner.fail()
+        labels.add(label)
+        return f"{symbol}({label})"
+
+    rendered_head = labelled(head)
+    scanner.expect("::=")
+    symbols = []
+    while scanner.peek() != ".":
+        if scanner.pos >= scanner.size:
+            scanner.fail()
+        symbols.append(labelled(scanner.ident()))
+    scanner.expect(".")
+    line = f"规则 {rendered_head} ::= {' '.join(symbols)}".rstrip()
+    line += " ."
+    if scanner.peek() == "[":
+        scanner.expect("[")
+        line += f" [{scanner.terminal()}]"
+        scanner.expect("]")
+    if scanner.peek() == "{":
+        scanner.code_block()
+        line += "（动作）"
+    scanner.rule_count += 1
+    scanner.units.append(line)
+
+
+def _lemon_parse(scanner: _LemonScanner) -> list[str]:
+    while scanner.peek():
+        if scanner.peek() == "%":
+            _lemon_directive(scanner)
+        else:
+            _lemon_rule(scanner)
+    if scanner.conditions or scanner.rule_count == 0:
+        scanner.fail()
+    return scanner.units
+
+
+def _expand_lemon(document: Path) -> list[tuple[str, str]]:
+    """展开 Lemon 文法 → [(text, URL)]。
+
+    与 Lezer 同缓存口径
+    （ADR-1113）：文法抽成单个
+    纯文本 .txt 进
+    typetype-import-lemon 缓
+    存；坏文件/无规则回 []，
+    调用方按空包承接。只读本
+    地文件，不调外部工具。行
+    /字数封顶同 Lezer。
+    """
+    if not document.name.lower().endswith(LEMON_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-lemon")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "lemon", _lemon_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -97631,6 +98065,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_lezer(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(LEMON_SUFFIXES):
+            # ADR-1113：Lemon 抽成单个
+            # 文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_lemon(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

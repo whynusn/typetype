@@ -1129,6 +1129,7 @@
 | 1110 | [Alex .x 导入](./1110-alex-import.md) | 2026-12-30 | accepted |
 | 1111 | [JJTree .jjt 导入](./1111-jjtree-import.md) | 2026-12-30 | accepted |
 | 1112 | [Lezer .grammar 导入](./1112-lezer-import.md) | 2026-12-30 | accepted |
+| 1113 | [Lemon .lemon 导入](./1113-lemon-import.md) | 2026-12-30 | accepted |
 
 ---
 
