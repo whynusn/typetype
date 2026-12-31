@@ -2819,6 +2819,14 @@ TIMIT_SUFFIXES = (".phn", ".wrd")
 # 一律 name.lower().endswith；
 # 形不符整份拒绝，不调外部工具。
 FLEXTEXT_SUFFIXES = (".flextext",)
+# LIFT 后缀（ADR-1139）：
+# .lift 是 Lexicon
+# Interchange FormaT
+# 词典交换格式（XML）。
+# 判定一律 name.lower().
+# endswith；形不符整份
+# 拒绝，不调外部工具。
+LIFT_SUFFIXES = (".lift",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4637,6 +4645,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_flextext(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(LIFT_SUFFIXES):
+                # ADR-1139：夹内 LIFT 同
+                # 顶层口径展开，抽出的正
+                # 文占原文件位置。
+                for member_kind, member_url in _expand_lift(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -102333,6 +102348,403 @@ def _expand_flextext(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "flextext", _flextext_lines(document))
 
 
+# ---- LIFT 词典展开（ADR-1139） ----
+_MAX_LIFT_LINES = 100_000
+_MAX_LIFT_TEXT_CHARS = 16_000_000
+_MAX_LIFT_ELEMENTS = 200_000
+_LIFT_HEADER_TAGS = frozenset(
+    {
+        "header",
+        "ranges",
+        "range",
+        "range-element",
+        "label",
+        "abbrev",
+        "description",
+        "fields",
+        "field",
+        "encoding",
+        "form",
+        "text",
+        "span",
+    }
+)
+
+
+def _lift_parse(text: str) -> list[str]:
+    """LIFT 文本 → 单元行（坏抛 ValueError）。"""
+    if "<!ENTITY" in text:
+        raise ValueError("entity")
+    stripped = re.sub(r"^\s*<\?xml[^>]*\?>", "", text, count=1)
+    stripped = re.sub(r"<!DOCTYPE[^\[]*(\[[^\]]*\])?\s*>", "", stripped, count=1)
+    try:
+        root = ElementTree.fromstring(stripped.encode("utf-8"))
+    except (ElementTree.ParseError, ValueError) as exc:
+        raise ValueError("xml") from exc
+    if sum(1 for _ in root.iter()) > _MAX_LIFT_ELEMENTS:
+        raise ValueError("elements")
+    if root.tag != "lift":
+        raise ValueError("root")
+    if (root.text or "").strip():
+        raise ValueError("root text")
+
+    def children_of(node, allowed):
+        seen = []
+        for child in node:
+            if child.tag not in allowed:
+                raise ValueError("unknown child")
+            if (child.tail or "").strip():
+                raise ValueError("tail text")
+            seen.append(child)
+        return seen
+
+    def no_text(node):
+        if (node.text or "").strip():
+            raise ValueError("unexpected text")
+
+    def clean(value):
+        value = " ".join((value or "").split())
+        if value and not value.isprintable():
+            raise ValueError("text printable")
+        return value
+
+    def text_value(node):
+        # <text> 内只许 span 嵌套，文字按序拼接。
+        parts = [node.text or ""]
+        for child in node:
+            if child.tag != "span":
+                raise ValueError("text child")
+            parts.append(text_value(child))
+            parts.append(child.tail or "")
+        return clean("".join(parts))
+
+    def form_value(node):
+        # form/gloss 恰含一份非空 text。
+        no_text(node)
+        texts = children_of(node, ("text",))
+        if len(texts) != 1:
+            raise ValueError("form text count")
+        value = text_value(texts[0])
+        if not value:
+            raise ValueError("form empty")
+        return value
+
+    def forms_of(node):
+        no_text(node)
+        forms = children_of(node, ("form",))
+        if not forms:
+            raise ValueError("no form")
+        return [form_value(form) for form in forms]
+
+    def trait_of(node):
+        if len(node) or (node.text or "").strip():
+            raise ValueError("trait shape")
+        name = clean(node.get("name"))
+        value = clean(node.get("value"))
+        if not name or not value:
+            raise ValueError("trait attrs")
+        return name, value
+
+    def traits_of(node):
+        return [trait_of(child) for child in children_of(node, ("trait",))]
+
+    def check_header(node):
+        for child in node:
+            if child.tag not in _LIFT_HEADER_TAGS:
+                raise ValueError("header tag")
+            if (child.tail or "").strip():
+                raise ValueError("tail text")
+            if child.tag == "text":
+                if not text_value(child):
+                    raise ValueError("header text empty")
+            elif child.tag == "form":
+                form_value(child)
+            else:
+                no_text(child)
+                check_header(child)
+
+    def note_lines(node, indent):
+        return [f"{indent}注：{value}" for value in forms_of(node)]
+
+    def field_lines(node, indent):
+        kind = clean(node.get("type"))
+        if not kind:
+            raise ValueError("field type")
+        return [f"{indent}{kind}：{value}" for value in forms_of(node)]
+
+    def example_lines(node, indent):
+        lines = []
+        translations = []
+        for child in children_of(
+            node, ("form", "translation", "note", "field", "trait")
+        ):
+            if child.tag == "form":
+                lines.append(f"{indent}例句：{form_value(child)}")
+            elif child.tag == "translation":
+                translations.extend(forms_of(child))
+            elif child.tag == "note":
+                lines.extend(note_lines(child, indent))
+            elif child.tag == "field":
+                lines.extend(field_lines(child, indent))
+            else:
+                trait_of(child)
+        if not lines:
+            raise ValueError("example form")
+        for value in translations:
+            lines.append(f"{indent}  例译：{value}")
+        return lines
+
+    def sense_lines(node, indent):
+        lines = []
+        pos = None
+        glosses = []
+        for child in children_of(
+            node,
+            (
+                "grammatical-info",
+                "gloss",
+                "definition",
+                "example",
+                "reversal",
+                "note",
+                "field",
+                "trait",
+                "relation",
+                "illustration",
+                "subsense",
+            ),
+        ):
+            if child.tag == "grammatical-info":
+                no_text(child)
+                traits_of(child)
+                value = clean(child.get("value"))
+                if not value:
+                    raise ValueError("pos value")
+                pos = value
+            elif child.tag == "gloss":
+                glosses.append(form_value(child))
+            elif child.tag == "definition":
+                for value in forms_of(child):
+                    lines.append(f"{indent}  定义：{value}")
+            elif child.tag == "example":
+                lines.extend(example_lines(child, indent + "  "))
+            elif child.tag == "reversal":
+                for value in forms_of(child):
+                    lines.append(f"{indent}  反查：{value}")
+            elif child.tag == "note":
+                lines.extend(note_lines(child, indent + "  "))
+            elif child.tag == "field":
+                lines.extend(field_lines(child, indent + "  "))
+            elif child.tag == "trait":
+                trait_of(child)
+            elif child.tag == "relation":
+                no_text(child)
+                traits_of(child)
+                if not clean(child.get("type")) or not clean(child.get("ref")):
+                    raise ValueError("relation attrs")
+            elif child.tag == "illustration":
+                if len(child) or (child.text or "").strip():
+                    raise ValueError("illustration shape")
+                if not clean(child.get("href")):
+                    raise ValueError("illustration href")
+            else:
+                lines.extend(sense_lines(child, indent + "  "))
+        head = f"{indent}义项："
+        if pos:
+            head += f"[{pos}] "
+        head += "；".join(glosses) if glosses else "（无释义）"
+        return [head, *lines]
+
+    units: list[str] = []
+    entry_count = 0
+    for child in children_of(root, ("header", "entry")):
+        if child.tag == "header":
+            no_text(child)
+            check_header(child)
+            continue
+        entry = child
+        no_text(entry)
+        headwords = []
+        senses = []
+        extra = []
+        for part in children_of(
+            entry,
+            (
+                "lexical-unit",
+                "citation",
+                "pronunciation",
+                "variant",
+                "sense",
+                "etymology",
+                "note",
+                "field",
+                "trait",
+                "relation",
+                "annotation",
+            ),
+        ):
+            if part.tag == "lexical-unit":
+                if headwords:
+                    raise ValueError("lexical-unit count")
+                headwords = forms_of(part)
+            elif part.tag == "citation":
+                for value in forms_of(part):
+                    extra.append(f"  引文形：{value}")
+            elif part.tag == "pronunciation":
+                values = []
+                for sub in children_of(part, ("form", "media", "field", "trait")):
+                    if sub.tag == "form":
+                        values.append(form_value(sub))
+                    elif sub.tag == "media":
+                        if len(sub) or (sub.text or "").strip():
+                            raise ValueError("media shape")
+                        if not clean(sub.get("href")):
+                            raise ValueError("media href")
+                    elif sub.tag == "field":
+                        extra.extend(field_lines(sub, "  "))
+                    else:
+                        trait_of(sub)
+                if not values:
+                    raise ValueError("pronunciation form")
+                extra.append("  发音：" + "；".join(values))
+            elif part.tag == "variant":
+                values = []
+                for sub in children_of(
+                    part, ("form", "lexical-unit", "trait", "grammatical-info")
+                ):
+                    if sub.tag == "form":
+                        values.append(form_value(sub))
+                    elif sub.tag == "lexical-unit":
+                        values.extend(forms_of(sub))
+                    elif sub.tag == "trait":
+                        trait_of(sub)
+                    else:
+                        no_text(sub)
+                        traits_of(sub)
+                if not values:
+                    raise ValueError("variant form")
+                extra.append("  变体：" + "；".join(values))
+            elif part.tag == "sense":
+                senses.append(part)
+            elif part.tag == "etymology":
+                values = []
+                for sub in children_of(part, ("form", "gloss", "field", "trait")):
+                    if sub.tag in ("form", "gloss"):
+                        values.append(form_value(sub))
+                    elif sub.tag == "field":
+                        extra.extend(field_lines(sub, "  "))
+                    else:
+                        trait_of(sub)
+                if not values:
+                    raise ValueError("etymology form")
+                extra.append("  词源：" + "；".join(values))
+            elif part.tag == "note":
+                extra.extend(note_lines(part, "  "))
+            elif part.tag == "field":
+                extra.extend(field_lines(part, "  "))
+            elif part.tag == "trait":
+                trait_of(part)
+            elif part.tag == "relation":
+                no_text(part)
+                traits_of(part)
+                if not clean(part.get("type")) or not clean(part.get("ref")):
+                    raise ValueError("relation attrs")
+            else:
+                no_text(part)
+                for sub in children_of(part, ("form", "trait")):
+                    if sub.tag == "form":
+                        form_value(sub)
+                    else:
+                        trait_of(sub)
+        if not headwords:
+            raise ValueError("no lexical-unit")
+        if not senses:
+            raise ValueError("no sense")
+        units.append(" / ".join(headwords))
+        units.extend(extra)
+        for sense in senses:
+            units.extend(sense_lines(sense, "  "))
+        entry_count += 1
+    if not entry_count:
+        raise ValueError("no entry")
+    return units
+
+
+def _lift_lines(document: Path) -> list[str]:
+    """一份 LIFT → 单元行（坏回空）。
+
+    .lift 是 Lexicon
+    Interchange FormaT
+    词典交换格式（XML）：
+    lift 根、header 可
+    选、entry 词条逐项
+    对账，lexical-unit
+    词头必在、至少一个
+    sense。逐词条渲染
+    词头、发音、变体、
+    义项释义/定义/例
+    句，只渲染不做词典
+    编辑或形态分析。编
+    码走 decode_local_
+    text 单点、XML 声明
+    与 DOCTYPE 剥掉再解
+    析、ENTITY 拒绝；
+    文件封顶 64MiB，行/
+    字数封顶同 FLExText。
+    未知形态整份拒绝；
+    不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_LIFT_LINES:
+        return []
+    if len(text) > _MAX_LIFT_TEXT_CHARS:
+        return []
+    try:
+        units = _lift_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"LIFT 词典 {document.stem}", *units]
+    if len(lines) > _MAX_LIFT_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_LIFT_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_lift(document: Path) -> list[tuple[str, str]]:
+    """展开 LIFT → [(text, URL)]。
+
+    与 FLExText 同缓存
+    口径（ADR-1139）：词
+    典抽成单个纯文本
+    .txt 进 typetype-
+    import-lift 缓存；
+    坏文件/形态对不上
+    回 []，调用方按空包
+    承接。只读本地文
+    件，不调外部工具。
+    行/字数封顶同
+    FLExText。
+    """
+    if not document.name.lower().endswith(LIFT_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-lift")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "lift", _lift_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -105013,6 +105425,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_flextext(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(LIFT_SUFFIXES):
+            # ADR-1139：LIFT 抽成单个
+            # 文本进文本组（占原文件
+            # 在队列中的位置）；不存
+            # 在的无从展开、不按后缀
+            # 照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_lift(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
