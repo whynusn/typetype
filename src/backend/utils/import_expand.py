@@ -2905,6 +2905,13 @@ MRG_SUFFIXES = (".mrg",)
 # endswith；形不符整份
 # 拒绝，不调外部工具。
 CONLLX_SUFFIXES = (".conllx",)
+# CoNLL-2009 后缀（ADR-1150）：
+# .conll09 是 CoNLL-2009
+# 语义角色标注形。判定
+# 一律 name.lower().
+# endswith；形不符整份
+# 拒绝，不调外部工具。
+CONLL09_SUFFIXES = (".conll09",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4800,6 +4807,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出
                 # 的正文占原文件位置。
                 for member_kind, member_url in _expand_conllx(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(CONLL09_SUFFIXES):
+                # ADR-1150：夹内 CoNLL-2009
+                # 同顶层口径展开，抽出
+                # 的正文占原文件位置。
+                for member_kind, member_url in _expand_conll09(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -105119,6 +105133,177 @@ def _expand_conllx(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "conllx", _conllx_lines(document))
 
 
+# ---- CoNLL-2009 标注展开（ADR-1150） ----
+_MAX_CONLL09_LINES = 100_000
+_MAX_CONLL09_TEXT_CHARS = 16_000_000
+_CONLL09_ROLE_RE = re.compile(r"[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*")
+
+
+def _conll09_parse(text: str) -> list[str]:
+    """CoNLL-2009 文本 → 标注行（坏抛 ValueError）。"""
+    units: list[str] = []
+    sentence: list[list[str]] = []
+
+    def flush() -> None:
+        if not sentence:
+            return
+        count = len(sentence)
+        widths = {len(row) for row in sentence}
+        if len(widths) != 1:
+            raise ValueError("widths")
+        width = widths.pop()
+        predicates = sum(1 for row in sentence if row[12] == "Y")
+        if width - 14 != predicates:
+            raise ValueError("apred count")
+        roots = 0
+        for row in sentence:
+            token_id = int(row[0])
+            head = int(row[8])
+            if head > count or head == token_id:
+                raise ValueError("head")
+            if head == 0:
+                roots += 1
+                if row[10].lower() != "root":
+                    raise ValueError("root deprel")
+            elif row[10].lower() == "root":
+                raise ValueError("root head")
+            if row[9] != "_":
+                phead = int(row[9])
+                if phead > count or phead == token_id:
+                    raise ValueError("phead")
+        if roots != 1:
+            raise ValueError("roots")
+        units.append("句子：" + " ".join(row[1] for row in sentence))
+        units.append("标注：" + " ".join("/".join(row) for row in sentence))
+        sentence.clear()
+
+    for raw in text.splitlines():
+        if not raw.strip():
+            flush()
+            continue
+        fields = raw.rstrip("\r").split("\t")
+        if len(fields) < 14:
+            raise ValueError("columns")
+        if any(not field or not field.isprintable() for field in fields):
+            raise ValueError("field")
+        if any(any(ch.isspace() for ch in field) for field in fields):
+            raise ValueError("field space")
+        if fields[0] != str(len(sentence) + 1):
+            raise ValueError("id sequence")
+        if fields[1] == "_" or fields[10] == "_":
+            raise ValueError("form/deprel")
+        for feat in (fields[6], fields[7]):
+            if feat != "_" and any(not part for part in feat.split("|")):
+                raise ValueError("feat")
+        if not fields[8].isdigit():
+            raise ValueError("head digits")
+        if (fields[9] == "_") != (fields[11] == "_"):
+            raise ValueError("phead/pdeprel pair")
+        if fields[9] != "_" and not fields[9].isdigit():
+            raise ValueError("phead digits")
+        if fields[12] not in ("Y", "_"):
+            raise ValueError("fillpred")
+        if (fields[12] == "Y") == (fields[13] == "_"):
+            raise ValueError("pred pair")
+        for role in fields[14:]:
+            if role != "_" and not _CONLL09_ROLE_RE.fullmatch(role):
+                raise ValueError("apred role")
+        sentence.append(fields)
+    flush()
+    if not units:
+        raise ValueError("no tokens")
+    return units
+
+
+def _conll09_lines(document: Path) -> list[str]:
+    """一份 CoNLL-2009 标注 → 标注行（坏回空）。
+
+    .conll09 是 CoNLL-2009
+    语义角色标注形（与
+    .conllx 十列依存区分）：
+    每行一个词元、制表符
+    分列，前十四列固定
+    （ID/FORM/LEMMA/
+    PLEMMA/POS/PPOS/FEAT/
+    PFEAT/HEAD/PHEAD/
+    DEPREL/PDEPREL/
+    FILLPRED/PRED），其后
+    每谓词一列 APRED，空
+    行分句。严格对账：句内
+    列数一致且多出十四列
+    的列数恰等于 FILLPRED
+    为 Y 的谓词数、ID 逐句
+    从 1 递增、FORM 与
+    DEPREL 非下划线、FEAT
+    与 PFEAT 为下划线或竖
+    线分段、HEAD/PHEAD 在
+    句内且不指向自身、每句
+    恰一个 HEAD 为 0 的
+    root、PHEAD 与 PDEPREL
+    同有同无、PRED 与
+    FILLPRED 同有同无、
+    APRED 为下划线或大写
+    角色标签；空格分列、列
+    数不齐、谓词列对不上、
+    ID 跳号、双根或无根整
+    份拒绝。渲染逐句正文
+    与逐词元标注，只渲染不
+    做语义分析。编码走
+    decode_local_text 单
+    点；文件封顶 64MiB，
+    行/字数封顶同 CoNLL-X。
+    未知形态整份拒绝；不调
+    外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_CONLL09_LINES:
+        return []
+    if len(text) > _MAX_CONLL09_TEXT_CHARS:
+        return []
+    try:
+        units = _conll09_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"CoNLL-2009 标注 {document.stem}", *units]
+    if len(lines) > _MAX_CONLL09_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_CONLL09_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_conll09(document: Path) -> list[tuple[str, str]]:
+    """展开 CoNLL-2009 标注 → [(text, URL)]。
+
+    与 CoNLL-X 同缓存口径
+    （ADR-1150）：标注抽成
+    单个纯文本 .txt 进
+    typetype-import-conll09
+    缓存；坏文件/形态对不
+    上回 []，调用方按空包
+    承接。只读本地文件，不
+    调外部工具。行/字数封
+    顶同 CoNLL-X。
+    """
+    if not document.name.lower().endswith(CONLL09_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-conll09")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "conll09", _conll09_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -107920,6 +108105,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_conllx(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(CONLL09_SUFFIXES):
+            # ADR-1150：CoNLL-2009 抽成
+            # 单个文本进文本组（占原
+            # 文件在队列中的位置）；
+            # 不存在的无从展开、不按
+            # 后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_conll09(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

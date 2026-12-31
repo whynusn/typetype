@@ -1166,6 +1166,7 @@
 | 1147 | [CoNLL .conll 导入](./1147-conll-import.md) | 2027-01-01 | accepted |
 | 1148 | [MRG .mrg 导入](./1148-mrg-import.md) | 2027-01-01 | accepted |
 | 1149 | [CoNLL-X .conllx 导入](./1149-conllx-import.md) | 2027-01-01 | accepted |
+| 1150 | [CoNLL-2009 .conll09 导入](./1150-conll09-import.md) | 2027-01-01 | accepted |
 
 ---
 
