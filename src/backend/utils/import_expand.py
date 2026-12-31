@@ -2853,6 +2853,14 @@ CONLLU_SUFFIXES = (".conllu",)
 # 形不符整份拒绝，不调
 # 外部工具。
 BRAT_SUFFIXES = (".ann",)
+# NAF 后缀（ADR-1143）：
+# .naf 是 NLP
+# Annotation Format
+# 标注交换形。判定一律
+# name.lower().endswith；
+# 形不符整份拒绝，不调
+# 外部工具。
+NAF_SUFFIXES = (".naf",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4699,6 +4707,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_brat(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(NAF_SUFFIXES):
+                # ADR-1143：夹内 NAF 同
+                # 顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_naf(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -103504,6 +103519,324 @@ def _expand_brat(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "brat", _brat_lines(document))
 
 
+# ---- NAF 标注展开（ADR-1143） ----
+_MAX_NAF_LINES = 100_000
+_MAX_NAF_TEXT_CHARS = 16_000_000
+_MAX_NAF_ELEMENTS = 200_000
+_NAF_ID_RE = re.compile(r"(w|t|e|co)([1-9][0-9]*)$")
+
+
+def _naf_parse(text: str) -> list[str]:
+    """NAF 文本 → 标注行（坏抛 ValueError）。"""
+    if "<!ENTITY" in text:
+        raise ValueError("entity")
+    stripped = re.sub(r"^\s*<\?xml[^>]*\?>", "", text, count=1)
+    stripped = re.sub(r"<!DOCTYPE[^\[]*(\[[^\]]*\])?\s*>", "", stripped, count=1)
+    try:
+        root = ElementTree.fromstring(stripped.encode("utf-8"))
+    except (ElementTree.ParseError, ValueError) as exc:
+        raise ValueError("xml") from exc
+    if sum(1 for _ in root.iter()) > _MAX_NAF_ELEMENTS:
+        raise ValueError("elements")
+    if root.tag != "NAF" or (root.text or "").strip():
+        raise ValueError("root")
+
+    def children_of(node, allowed):
+        seen = []
+        for child in node:
+            if child.tag not in allowed or (child.tail or "").strip():
+                raise ValueError("child")
+            seen.append(child)
+        return seen
+
+    def no_text(node):
+        if (node.text or "").strip():
+            raise ValueError("unexpected text")
+
+    def clean(value):
+        value = " ".join((value or "").split())
+        if value and not value.isprintable():
+            raise ValueError("printable")
+        return value
+
+    def required(node, name):
+        value = clean(node.get(name))
+        if not value:
+            raise ValueError("attr")
+        return value
+
+    def check_id(value, prefix, seen):
+        match = _NAF_ID_RE.match(value)
+        if match is None or match.group(1) != prefix or value in seen:
+            raise ValueError("id")
+        seen.add(value)
+
+    def span_targets(node, known):
+        # span 恰含 target 子项，目标须存在、不重复。
+        no_text(node)
+        targets = []
+        for target in children_of(node, ("target",)):
+            if len(target) or (target.text or "").strip():
+                raise ValueError("target shape")
+            ref = required(target, "id")
+            if ref not in known or ref in targets:
+                raise ValueError("target ref")
+            targets.append(ref)
+        if not targets:
+            raise ValueError("span empty")
+        return targets
+
+    layers = {}
+    for child in children_of(
+        root,
+        ("nafHeader", "raw", "text", "terms", "deps", "entities", "coreferences"),
+    ):
+        if child.tag in layers:
+            raise ValueError("layer dup")
+        layers[child.tag] = child
+    if "text" not in layers:
+        raise ValueError("no text layer")
+    if "nafHeader" in layers:
+        header = layers["nafHeader"]
+        no_text(header)
+        for sub in header:
+            if (sub.tail or "").strip():
+                raise ValueError("header tail")
+            # 头部只查形态：子项文字可空，不渲染。
+            for node in sub.iter():
+                clean(node.text)
+                for value in node.attrib.values():
+                    clean(value)
+    raw = ""
+    if "raw" in layers:
+        node = layers["raw"]
+        if len(node):
+            raise ValueError("raw shape")
+        raw = node.text or ""
+        if not raw.strip() or not raw.isprintable():
+            raise ValueError("raw text")
+
+    words: dict[str, str] = {}
+    word_ids: set[str] = set()
+    sentences: dict[int, list[str]] = {}
+    last_offset = -1
+    last_sent = 0
+    text_layer = layers["text"]
+    no_text(text_layer)
+    for wf in children_of(text_layer, ("wf",)):
+        if len(wf):
+            raise ValueError("wf shape")
+        wid = required(wf, "id")
+        check_id(wid, "w", word_ids)
+        word = clean(wf.text)
+        if not word:
+            raise ValueError("wf text")
+        try:
+            offset = int(required(wf, "offset"))
+            length = int(required(wf, "length"))
+            sent = int(clean(wf.get("sent")) or "1")
+        except ValueError as exc:
+            raise ValueError("wf numbers") from exc
+        if offset < 0 or offset < last_offset or length != len(word) or sent < 1:
+            raise ValueError("wf span")
+        if sent < last_sent:
+            raise ValueError("sent order")
+        if raw and raw[offset : offset + length] != word:
+            raise ValueError("raw offset")
+        last_offset, last_sent = offset, sent
+        words[wid] = word
+        sentences.setdefault(sent, []).append(word)
+    if not words:
+        raise ValueError("no wf")
+
+    units = [f"句{sent}：{' '.join(parts)}" for sent, parts in sentences.items()]
+
+    terms: dict[str, str] = {}
+    if "terms" in layers:
+        layer = layers["terms"]
+        no_text(layer)
+        term_ids: set[str] = set()
+        for term in children_of(layer, ("term",)):
+            no_text(term)
+            tid = required(term, "id")
+            check_id(tid, "t", term_ids)
+            lemma = clean(term.get("lemma"))
+            pos = clean(term.get("pos"))
+            spans = []
+            for sub in children_of(term, ("span", "externalReferences")):
+                if sub.tag == "span":
+                    spans.append(sub)
+                else:
+                    no_text(sub)
+                    for ref in children_of(sub, ("externalRef",)):
+                        no_text(ref)
+                        required(ref, "resource")
+                        required(ref, "reference")
+                        children_of(ref, ("externalRef",))
+            if len(spans) != 1:
+                raise ValueError("term span count")
+            shown = " ".join(words[w] for w in span_targets(spans[0], words))
+            terms[tid] = shown
+            head = " ".join(part for part in (lemma, f"[{pos}]" if pos else "") if part)
+            units.append(f"[{tid}] {head + ' ' if head else ''}「{shown}」")
+        if not terms:
+            raise ValueError("no term")
+
+    def references_of(node):
+        # references 恰含一个 span（entity）或多个 span（coref）。
+        no_text(node)
+        spans = children_of(node, ("span",))
+        if not spans:
+            raise ValueError("references empty")
+        return [span_targets(span, terms) for span in spans]
+
+    if "entities" in layers:
+        if not terms:
+            raise ValueError("entity without terms")
+        layer = layers["entities"]
+        no_text(layer)
+        entity_ids: set[str] = set()
+        for entity in children_of(layer, ("entity",)):
+            no_text(entity)
+            eid = required(entity, "id")
+            check_id(eid, "e", entity_ids)
+            kind = required(entity, "type")
+            refs = children_of(entity, ("references",))
+            if len(refs) != 1:
+                raise ValueError("entity references")
+            groups = references_of(refs[0])
+            if len(groups) != 1:
+                raise ValueError("entity span count")
+            shown = " ".join(terms[t] for t in groups[0])
+            units.append(f"[{eid}] {kind} 「{shown}」")
+        if not entity_ids:
+            raise ValueError("no entity")
+
+    if "deps" in layers:
+        if not terms:
+            raise ValueError("dep without terms")
+        layer = layers["deps"]
+        no_text(layer)
+        seen_deps: set[tuple[str, str, str]] = set()
+        for dep in children_of(layer, ("dep",)):
+            if len(dep) or (dep.text or "").strip():
+                raise ValueError("dep shape")
+            source = required(dep, "from")
+            target = required(dep, "to")
+            rfunc = required(dep, "rfunc")
+            if source not in terms or target not in terms or source == target:
+                raise ValueError("dep ref")
+            key = (source, target, rfunc)
+            if key in seen_deps:
+                raise ValueError("dep dup")
+            seen_deps.add(key)
+            units.append(
+                f"依存 {source}「{terms[source]}」 -{rfunc}-> {target}「{terms[target]}」"
+            )
+        if not seen_deps:
+            raise ValueError("no dep")
+
+    if "coreferences" in layers:
+        if not terms:
+            raise ValueError("coref without terms")
+        layer = layers["coreferences"]
+        no_text(layer)
+        coref_ids: set[str] = set()
+        for coref in children_of(layer, ("coref",)):
+            no_text(coref)
+            cid = required(coref, "id")
+            check_id(cid, "co", coref_ids)
+            kind = clean(coref.get("type"))
+            refs = children_of(coref, ("references",))
+            if len(refs) != 1:
+                raise ValueError("coref references")
+            groups = references_of(refs[0])
+            if len(groups) < 2:
+                raise ValueError("coref mentions")
+            shown = " / ".join(" ".join(terms[t] for t in group) for group in groups)
+            label = f"[{cid}] {kind + ' ' if kind else ''}「{shown}」"
+            units.append(label)
+        if not coref_ids:
+            raise ValueError("no coref")
+    return units
+
+
+def _naf_lines(document: Path) -> list[str]:
+    """一份 NAF 标注 → 标注行（坏回空）。
+
+    .naf 是 NLP Annotation
+    Format 标注交换形
+    （XML）：NAF 根、raw
+    原文可选、text/wf 词
+    形带偏移、terms 词项、
+    entities 实体、deps
+    依存、coreferences
+    共指。严格对账：编号
+    分层唯一、wf 偏移递增
+    且长度与词形对账、raw
+    在场时偏移须切出词形、
+    span 目标存在不重复、
+    依存不自指不重复。逐
+    句渲染词形并逐条渲染
+    标注，只渲染不做 NLP
+    分析。编码走
+    decode_local_text 单
+    点、XML 声明与
+    DOCTYPE 剥掉、ENTITY
+    拒绝；文件封顶
+    64MiB，行/字数封顶同
+    brat。未知形态整份拒
+    绝；不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_NAF_LINES:
+        return []
+    if len(text) > _MAX_NAF_TEXT_CHARS:
+        return []
+    try:
+        units = _naf_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"NAF 标注 {document.stem}", *units]
+    if len(lines) > _MAX_NAF_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_NAF_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_naf(document: Path) -> list[tuple[str, str]]:
+    """展开 NAF 标注 → [(text, URL)]。
+
+    与 brat 同缓存口径
+    （ADR-1143）：标注抽
+    成单个纯文本 .txt 进
+    typetype-import-naf
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。
+    行/字数封顶同 brat。
+    """
+    if not document.name.lower().endswith(NAF_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-naf")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "naf", _naf_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -106228,6 +106561,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_brat(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(NAF_SUFFIXES):
+            # ADR-1143：NAF 抽成单个
+            # 文本进文本组（占原文件
+            # 在队列中的位置）；不存
+            # 在的无从展开、不按后缀
+            # 照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_naf(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

@@ -1159,6 +1159,7 @@
 | 1140 | [SFM .sfm 导入](./1140-sfm-import.md) | 2026-12-31 | accepted |
 | 1141 | [CoNLL-U .conllu 导入](./1141-conllu-import.md) | 2026-12-31 | accepted |
 | 1142 | [brat .ann 导入](./1142-brat-import.md) | 2026-12-31 | accepted |
+| 1143 | [NAF .naf 导入](./1143-naf-import.md) | 2026-12-31 | accepted |
 
 ---
 
