@@ -2845,6 +2845,14 @@ SFM_SUFFIXES = (".sfm",)
 # 形不符整份拒绝，不调
 # 外部工具。
 CONLLU_SUFFIXES = (".conllu",)
+# brat 后缀（ADR-1142）：
+# .ann 是 brat 离线
+# （standoff）标注。
+# 判定一律
+# name.lower().endswith；
+# 形不符整份拒绝，不调
+# 外部工具。
+BRAT_SUFFIXES = (".ann",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4684,6 +4692,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出
                 # 的正文占原文件位置。
                 for member_kind, member_url in _expand_conllu(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(BRAT_SUFFIXES):
+                # ADR-1142：夹内 brat 同
+                # 顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_brat(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -103257,6 +103272,238 @@ def _expand_conllu(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "conllu", _conllu_lines(document))
 
 
+# ---- brat 标注展开（ADR-1142） ----
+_MAX_BRAT_LINES = 100_000
+_MAX_BRAT_TEXT_CHARS = 16_000_000
+_BRAT_ID_RE = re.compile(r"([TREAMN#])([1-9][0-9]*)$")
+_BRAT_TYPE_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]*$")
+_BRAT_SPAN_RE = re.compile(r"([0-9]+) ([0-9]+)$")
+
+
+def _brat_text_ok(value: str) -> bool:
+    return bool(value) and value.isprintable() and value == value.strip()
+
+
+def _brat_parse(text: str) -> list[str]:
+    """brat 标注文本 → 标注行（坏抛 ValueError）。"""
+    entries: list[tuple[str, str, str]] = []
+    kinds: dict[str, str] = {}
+    texts: dict[str, str] = {}
+    triggers: dict[str, str] = {}
+    for raw_line in text.splitlines():
+        line = raw_line.rstrip("\r")
+        if not line.strip():
+            continue
+        fields = line.split("\t")
+        if len(fields) not in (2, 3):
+            raise ValueError("field count")
+        ann_id, body = fields[0], fields[1]
+        note = fields[2] if len(fields) == 3 else ""
+        if ann_id == "*":
+            kind = "*"
+        else:
+            match = _BRAT_ID_RE.match(ann_id)
+            if match is None:
+                raise ValueError("id shape")
+            kind = match.group(1)
+            if ann_id in kinds:
+                raise ValueError("duplicate id")
+            kinds[ann_id] = kind
+        if not body or body != body.strip() or not body.isprintable():
+            raise ValueError("body shape")
+        entries.append((ann_id, kind, body + "\t" + note if note else body))
+        if kind == "E":
+            triggers[ann_id] = body.split(" ", 1)[0].partition(":")[2]
+        if kind == "T":
+            if len(fields) != 3 or not _brat_text_ok(note):
+                raise ValueError("text-bound shape")
+            texts[ann_id] = note
+        elif kind in ("R", "E", "A", "M", "*"):
+            if len(fields) != 2:
+                raise ValueError("field count")
+        elif kind == "N":
+            if len(fields) == 3 and not _brat_text_ok(note):
+                raise ValueError("normalization text")
+        elif kind == "#":
+            if len(fields) != 3 or not _brat_text_ok(note):
+                raise ValueError("note shape")
+    if not any(kind == "T" for kind in kinds.values()):
+        raise ValueError("no text-bound")
+
+    def ref_text(target: str) -> str:
+        if target in texts:
+            return texts[target]
+        trigger = triggers.get(target, "")
+        return texts.get(trigger, "")
+
+    def check_target(target: str, allowed: str, own: str) -> None:
+        if target == own or kinds.get(target) not in tuple(allowed):
+            raise ValueError("reference")
+
+    def render_ref(target: str) -> str:
+        shown = ref_text(target)
+        return f"{target}「{shown}」" if shown else target
+
+    units: list[str] = []
+    for ann_id, kind, stored in entries:
+        body, _, note = stored.partition("\t")
+        tokens = body.split(" ")
+        if kind == "T":
+            if len(tokens) < 2 or _BRAT_TYPE_RE.match(tokens[0]) is None:
+                raise ValueError("text-bound body")
+            spans: list[tuple[int, int]] = []
+            for piece in " ".join(tokens[1:]).split(";"):
+                match = _BRAT_SPAN_RE.match(piece)
+                if match is None:
+                    raise ValueError("span shape")
+                start, end = int(match.group(1)), int(match.group(2))
+                if start >= end or (spans and start < spans[-1][1]):
+                    raise ValueError("span order")
+                spans.append((start, end))
+            covered = sum(end - start for start, end in spans)
+            if covered + len(spans) - 1 != len(note):
+                raise ValueError("span text length")
+            shown = ";".join(f"{start}-{end}" for start, end in spans)
+            units.append(f"[{ann_id}] {tokens[0]} {shown} 「{note}」")
+        elif kind == "R":
+            if len(tokens) < 3 or _BRAT_TYPE_RE.match(tokens[0]) is None:
+                raise ValueError("relation body")
+            roles: set[str] = set()
+            rendered = []
+            for token in tokens[1:]:
+                role, sep, target = token.partition(":")
+                if not sep or _BRAT_TYPE_RE.match(role) is None or role in roles:
+                    raise ValueError("relation arg")
+                roles.add(role)
+                check_target(target, "TE", ann_id)
+                rendered.append(f"{role}={render_ref(target)}")
+            units.append(f"[{ann_id}] {tokens[0]} " + " ".join(rendered))
+        elif kind == "E":
+            head, sep, trigger = tokens[0].partition(":")
+            if not sep or _BRAT_TYPE_RE.match(head) is None:
+                raise ValueError("event body")
+            check_target(trigger, "T", ann_id)
+            triggers[ann_id] = trigger
+            roles = set()
+            rendered = [f"触发={render_ref(trigger)}"]
+            for token in tokens[1:]:
+                role, sep, target = token.partition(":")
+                if not sep or _BRAT_TYPE_RE.match(role) is None or role in roles:
+                    raise ValueError("event arg")
+                roles.add(role)
+                check_target(target, "TE", ann_id)
+                rendered.append(f"{role}={render_ref(target)}")
+            units.append(f"[{ann_id}] {head} " + " ".join(rendered))
+        elif kind in ("A", "M"):
+            if len(tokens) not in (2, 3) or _BRAT_TYPE_RE.match(tokens[0]) is None:
+                raise ValueError("attribute body")
+            check_target(tokens[1], "TRE", ann_id)
+            line = f"[{ann_id}] {tokens[0]} {render_ref(tokens[1])}"
+            if len(tokens) == 3:
+                line += f" = {tokens[2]}"
+            units.append(line)
+        elif kind == "N":
+            if len(tokens) != 3 or tokens[0] != "Reference":
+                raise ValueError("normalization body")
+            check_target(tokens[1], "T", ann_id)
+            database, sep, ref_id = tokens[2].partition(":")
+            if not sep or _BRAT_TYPE_RE.match(database) is None or not ref_id:
+                raise ValueError("normalization ref")
+            line = f"[{ann_id}] Reference {render_ref(tokens[1])} {tokens[2]}"
+            if note and note != texts.get(tokens[1], ""):
+                line += f" 「{note}」"
+            units.append(line)
+        elif kind == "#":
+            if len(tokens) != 2 or _BRAT_TYPE_RE.match(tokens[0]) is None:
+                raise ValueError("note body")
+            check_target(tokens[1], "TREAMN", ann_id)
+            units.append(f"[{ann_id}] {tokens[0]} {render_ref(tokens[1])} {note}")
+        else:
+            if len(tokens) < 3 or _BRAT_TYPE_RE.match(tokens[0]) is None:
+                raise ValueError("equivalence body")
+            if len(set(tokens[1:])) != len(tokens[1:]):
+                raise ValueError("equivalence dup")
+            for target in tokens[1:]:
+                check_target(target, "T", ann_id)
+            rendered = " ".join(render_ref(target) for target in tokens[1:])
+            units.append(f"[*] {tokens[0]} {rendered}")
+    return units
+
+
+def _brat_lines(document: Path) -> list[str]:
+    """一份 brat 标注 → 标注行（坏回空）。
+
+    .ann 是 brat 的离线
+    （standoff）标注：每
+    行一条标注，T 文本绑
+    定带字符偏移、R 关
+    系、E 事件、A/M 属
+    性、N 规范化、# 备
+    注、* 等价。严格对
+    账：编号全文唯一、引
+    用目标存在且种类对、
+    跨度递增不重叠且与文
+    本长度对账、角色不重
+    复。逐条渲染类型、跨
+    度与引用文本，只渲染
+    不做标注分析。编码走
+    decode_local_text 单
+    点；文件封顶 64MiB，
+    行/字数封顶同
+    CoNLL-U。未知形态整
+    份拒绝；不调外部工
+    具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_BRAT_LINES:
+        return []
+    if len(text) > _MAX_BRAT_TEXT_CHARS:
+        return []
+    try:
+        units = _brat_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"brat 标注 {document.stem}", *units]
+    if len(lines) > _MAX_BRAT_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_BRAT_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_brat(document: Path) -> list[tuple[str, str]]:
+    """展开 brat 标注 → [(text, URL)]。
+
+    与 CoNLL-U 同缓存口径
+    （ADR-1142）：标注抽
+    成单个纯文本 .txt 进
+    typetype-import-brat
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。
+    行/字数封顶同
+    CoNLL-U。
+    """
+    if not document.name.lower().endswith(BRAT_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-brat")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "brat", _brat_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -105970,6 +106217,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_conllu(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(BRAT_SUFFIXES):
+            # ADR-1142：brat 抽成单个
+            # 文本进文本组（占原文件
+            # 在队列中的位置）；不存
+            # 在的无从展开、不按后缀
+            # 照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_brat(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
