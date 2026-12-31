@@ -2919,6 +2919,14 @@ CONLL09_SUFFIXES = (".conll09",)
 # 形不符整份拒绝，不调
 # 外部工具。
 IOB_SUFFIXES = (".iob2", ".iob")
+# BIOES/BILOU 后缀（ADR-1152）：
+# .bioes/.bilou 是带显式
+# 结尾与单字标记的序列
+# 标注形。判定一律
+# name.lower().endswith；
+# 形不符整份拒绝，不调
+# 外部工具。
+BIOES_SUFFIXES = (".bioes", ".bilou")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4828,6 +4836,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_iob(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(BIOES_SUFFIXES):
+                # ADR-1152：夹内
+                # BIOES/BILOU 同顶层
+                # 口径展开，抽出的正文
+                # 占原文件位置。
+                for member_kind, member_url in _expand_bioes(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -105458,6 +105474,173 @@ def _expand_iob(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "iob", _iob_lines(document))
 
 
+# ---- BIOES/BILOU 序列标注展开（ADR-1152） ----
+_MAX_BIOES_LINES = 100_000
+_MAX_BIOES_TEXT_CHARS = 16_000_000
+_BIOES_LABEL_RE = re.compile(r"O|[BIES]-[A-Z][A-Z0-9]*(?:[-_][A-Z0-9]+)*")
+_BILOU_LABEL_RE = re.compile(r"O|[BILU]-[A-Z][A-Z0-9]*(?:[-_][A-Z0-9]+)*")
+
+
+def _bioes_parse(text: str, bilou: bool) -> list[str]:
+    """BIOES/BILOU 文本 → 标注行（坏抛 ValueError）。"""
+    units: list[str] = []
+    sentence: list[list[str]] = []
+    width: int | None = None
+    label_re = _BILOU_LABEL_RE if bilou else _BIOES_LABEL_RE
+    single = "U" if bilou else "S"
+    closer = "L" if bilou else "E"
+
+    def flush() -> None:
+        if not sentence:
+            return
+        open_kind: str | None = None
+        for row in sentence:
+            label = row[-1]
+            if label == "O":
+                if open_kind is not None:
+                    raise ValueError("unclosed span")
+                continue
+            prefix, kind = label[0], label[2:]
+            if prefix == single:
+                if open_kind is not None:
+                    raise ValueError("single inside span")
+            elif prefix == "B":
+                if open_kind is not None:
+                    raise ValueError("nested B")
+                open_kind = kind
+            elif prefix == "I":
+                if open_kind != kind:
+                    raise ValueError("orphan I")
+            elif prefix == closer:
+                if open_kind != kind:
+                    raise ValueError("orphan closer")
+                open_kind = None
+            else:  # pragma: no cover - label_re 已挡
+                raise ValueError("prefix")
+        if open_kind is not None:
+            raise ValueError("unclosed at sentence end")
+        units.append("句子：" + " ".join(row[0] for row in sentence))
+        units.append("标注：" + " ".join("/".join(row) for row in sentence))
+        sentence.clear()
+
+    for raw in text.splitlines():
+        line = raw.rstrip("\r")
+        if not line.strip():
+            flush()
+            continue
+        if line == "-DOCSTART-" or line.startswith("-DOCSTART- "):
+            flush()
+            fields = line.split(" ")
+            if any(not field or not field.isprintable() for field in fields):
+                raise ValueError("docstart")
+            units.append("文档：" + " ".join(fields))
+            continue
+        fields = line.split("\t") if "\t" in line else line.split(" ")
+        if len(fields) not in (2, 3):
+            raise ValueError("columns")
+        if width is None:
+            width = len(fields)
+        elif len(fields) != width:
+            raise ValueError("width mix")
+        if any(not field or not field.isprintable() for field in fields):
+            raise ValueError("field")
+        if any(any(ch.isspace() for ch in field) for field in fields):
+            raise ValueError("field space")
+        if fields[0] == "-DOCSTART-":
+            raise ValueError("docstart token")
+        if not label_re.fullmatch(fields[-1]):
+            raise ValueError("label")
+        sentence.append(fields)
+    flush()
+    if not any(unit.startswith("句子：") for unit in units):
+        raise ValueError("no tokens")
+    return units
+
+
+def _bioes_lines(document: Path) -> list[str]:
+    """一份 BIOES/BILOU 标注 → 标注行（坏回空）。
+
+    .bioes/.bilou 是带显式
+    结尾与单字标记的序列标
+    注形（与 .iob 区分）：
+    每行一个词元，制表符或
+    单空格分两列（词元/标
+    签）或三列（词元/词性/
+    标签），空行分句，
+    -DOCSTART- 行分文档。
+    .bioes 标签为 O 或
+    B-/I-/E-/S- 加大写类
+    型，.bilou 为 O 或
+    B-/I-/L-/U-。严格对
+    账：全文件列数一致、字
+    段非空无空白、标签形合
+    规，且块结构闭合——
+    B- 必须以同类型 E-/L-
+    收尾（中间只许同类型
+    I-），S-/U- 为单字块
+    不得落在块内，O 不得落
+    在块内，孤 I-/E-/L-、
+    未闭合块、块内嵌 B- 整
+    份拒绝。渲染逐句正文与
+    逐词元标注，只渲染不做
+    实体分析。编码走
+    decode_local_text 单
+    点；文件封顶 64MiB，
+    行/字数封顶同 IOB。未
+    知形态整份拒绝；不调外
+    部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_BIOES_LINES:
+        return []
+    if len(text) > _MAX_BIOES_TEXT_CHARS:
+        return []
+    bilou = document.name.lower().endswith(".bilou")
+    try:
+        units = _bioes_parse(text, bilou)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    scheme = "BILOU" if bilou else "BIOES"
+    lines = [f"{scheme} 标注 {document.stem}", *units]
+    if len(lines) > _MAX_BIOES_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_BIOES_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_bioes(document: Path) -> list[tuple[str, str]]:
+    """展开 BIOES/BILOU 标注 → [(text, URL)]。
+
+    与 IOB 同缓存口径
+    （ADR-1152）：标注抽成
+    单个纯文本 .txt 进
+    typetype-import-bioes
+    缓存；坏文件/形态对不
+    上回 []，调用方按空包
+    承接。只读本地文件，不
+    调外部工具。行/字数封
+    顶同 IOB。
+    """
+    if not document.name.lower().endswith(BIOES_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-bioes")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "bioes", _bioes_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -108281,6 +108464,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_iob(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(BIOES_SUFFIXES):
+            # ADR-1152：BIOES/BILOU
+            # 抽成单个文本进文本组
+            # （占原文件在队列中的
+            # 位置）；不存在的无从
+            # 展开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_bioes(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
