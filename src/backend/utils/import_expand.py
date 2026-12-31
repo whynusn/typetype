@@ -2861,6 +2861,13 @@ BRAT_SUFFIXES = (".ann",)
 # 形不符整份拒绝，不调
 # 外部工具。
 NAF_SUFFIXES = (".naf",)
+# FoLiA 后缀（ADR-1144）：
+# .folia 是 FoLiA 标注
+# 交换形（XML）。判定
+# 一律 name.lower().
+# endswith；形不符整份
+# 拒绝，不调外部工具。
+FOLIA_SUFFIXES = (".folia",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4714,6 +4721,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_naf(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(FOLIA_SUFFIXES):
+                # ADR-1144：夹内 FoLiA
+                # 同顶层口径展开，抽出
+                # 的正文占原文件位置。
+                for member_kind, member_url in _expand_folia(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -103837,6 +103851,271 @@ def _expand_naf(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "naf", _naf_lines(document))
 
 
+# ---- FoLiA 标注展开（ADR-1144） ----
+_MAX_FOLIA_LINES = 100_000
+_MAX_FOLIA_TEXT_CHARS = 16_000_000
+_MAX_FOLIA_ELEMENTS = 200_000
+_FOLIA_NS = "{http://ilk.uvt.nl/folia}"
+_XML_ID = "{http://www.w3.org/XML/1998/namespace}id"
+
+
+def _folia_parse(text: str) -> list[str]:
+    """FoLiA 文本 → 标注行（坏抛 ValueError）。"""
+    if "<!ENTITY" in text:
+        raise ValueError("entity")
+    stripped = re.sub(r"^\s*<\?xml[^>]*\?>", "", text, count=1)
+    stripped = re.sub(r"<!DOCTYPE[^\[]*(\[[^\]]*\])?\s*>", "", stripped, count=1)
+    try:
+        root = ElementTree.fromstring(stripped.encode("utf-8"))
+    except (ElementTree.ParseError, ValueError) as exc:
+        raise ValueError("xml") from exc
+    if sum(1 for _ in root.iter()) > _MAX_FOLIA_ELEMENTS:
+        raise ValueError("elements")
+
+    def local(node):
+        tag = node.tag
+        if tag.startswith(_FOLIA_NS):
+            return tag[len(_FOLIA_NS) :]
+        if tag.startswith("{"):
+            raise ValueError("namespace")
+        return tag
+
+    def children_of(node, allowed):
+        seen = []
+        for child in node:
+            if local(child) not in allowed or (child.tail or "").strip():
+                raise ValueError("child")
+            seen.append(child)
+        return seen
+
+    def no_text(node):
+        if (node.text or "").strip():
+            raise ValueError("unexpected text")
+
+    def clean(value):
+        value = " ".join((value or "").split())
+        if value and not value.isprintable():
+            raise ValueError("printable")
+        return value
+
+    def required(node, name):
+        value = clean(node.get(name))
+        if not value:
+            raise ValueError("attr")
+        return value
+
+    seen_ids: set[str] = set()
+
+    def claim_id(node, mandatory):
+        value = clean(node.get(_XML_ID))
+        if not value:
+            if mandatory:
+                raise ValueError("id missing")
+            return ""
+        if value in seen_ids:
+            raise ValueError("id dup")
+        seen_ids.add(value)
+        return value
+
+    if local(root) != "FoLiA" or (root.text or "").strip():
+        raise ValueError("root")
+    claim_id(root, mandatory=False)
+    layers = children_of(root, ("metadata", "text"))
+    names = [local(node) for node in layers]
+    if names not in (["text"], ["metadata", "text"]):
+        raise ValueError("layers")
+    if names[0] == "metadata":
+        # 元数据只查形态：文字可空，不渲染。
+        for node in layers[0].iter():
+            local(node)
+            clean(node.text)
+            for value in node.attrib.values():
+                clean(value)
+    text_layer = layers[-1]
+    no_text(text_layer)
+    claim_id(text_layer, mandatory=False)
+
+    words: dict[str, str] = {}
+    units: list[str] = []
+    seen_deps: set[tuple[str, tuple[str, ...], tuple[str, ...]]] = set()
+    sentence_no = 0
+
+    def wref_targets(node):
+        no_text(node)
+        targets = []
+        for ref in children_of(node, ("wref",)):
+            if len(ref) or (ref.text or "").strip():
+                raise ValueError("wref shape")
+            target = required(ref, "id")
+            if target not in words or target in targets:
+                raise ValueError("wref ref")
+            targets.append(target)
+        if not targets:
+            raise ValueError("wref empty")
+        return targets
+
+    paragraphs = children_of(text_layer, ("p",))
+    if not paragraphs:
+        raise ValueError("no paragraph")
+    for paragraph in paragraphs:
+        no_text(paragraph)
+        claim_id(paragraph, mandatory=False)
+        sentences = children_of(paragraph, ("s",))
+        if not sentences:
+            raise ValueError("no sentence")
+        for sentence in sentences:
+            no_text(sentence)
+            claim_id(sentence, mandatory=False)
+            sentence_no += 1
+            forms: list[str] = []
+            notes: list[str] = []
+            annotations = []
+            for child in children_of(sentence, ("w", "entity", "dependency")):
+                if local(child) != "w":
+                    annotations.append(child)
+                    continue
+                if annotations:
+                    raise ValueError("word after annotation")
+                no_text(child)
+                wid = claim_id(child, mandatory=True)
+                subs = children_of(child, ("t", "lemma", "pos"))
+                if not subs or local(subs[0]) != "t":
+                    raise ValueError("word text missing")
+                kinds = [local(sub) for sub in subs]
+                if len(set(kinds)) != len(kinds):
+                    raise ValueError("word layer dup")
+                form_node = subs[0]
+                if len(form_node):
+                    raise ValueError("t shape")
+                form = clean(form_node.text)
+                if not form:
+                    raise ValueError("t text")
+                lemma = ""
+                pos = ""
+                for sub in subs[1:]:
+                    if len(sub) or (sub.text or "").strip():
+                        raise ValueError("lemma/pos shape")
+                    claim_id(sub, mandatory=False)
+                    if local(sub) == "lemma":
+                        lemma = required(sub, "class")
+                    else:
+                        pos = required(sub, "class")
+                words[wid] = form
+                forms.append(form)
+                if lemma or pos:
+                    head = " ".join(
+                        part for part in (lemma, f"[{pos}]" if pos else "") if part
+                    )
+                    notes.append(f"[{wid}] {head} \u300c{form}\u300d")
+            if not forms:
+                raise ValueError("no word")
+            units.append(f"\u53e5{sentence_no}\uff1a{' '.join(forms)}")
+            units.extend(notes)
+            for child in annotations:
+                no_text(child)
+                claim_id(child, mandatory=False)
+                kind = required(child, "class")
+                if local(child) == "entity":
+                    shown = " ".join(words[w] for w in wref_targets(child))
+                    units.append(f"\u5b9e\u4f53 {kind} \u300c{shown}\u300d")
+                else:
+                    parts = children_of(child, ("hd", "dep"))
+                    if [local(part) for part in parts] != ["hd", "dep"]:
+                        raise ValueError("dependency shape")
+                    heads = wref_targets(parts[0])
+                    deps = wref_targets(parts[1])
+                    if set(heads) & set(deps):
+                        raise ValueError("dependency self")
+                    key = (kind, tuple(heads), tuple(deps))
+                    if key in seen_deps:
+                        raise ValueError("dependency dup")
+                    seen_deps.add(key)
+                    head_shown = " ".join(words[w] for w in heads)
+                    dep_shown = " ".join(words[w] for w in deps)
+                    units.append(
+                        f"\u4f9d\u5b58 \u300c{head_shown}\u300d "
+                        f"-{kind}-> \u300c{dep_shown}\u300d"
+                    )
+    if not words:
+        raise ValueError("no word")
+    return units
+
+
+def _folia_lines(document: Path) -> list[str]:
+    """一份 FoLiA 标注 → 标注行（坏回空）。
+
+    .folia 是 FoLiA 标注
+    交换形（XML，命名空
+    间 ilk.uvt.nl/folia）：
+    metadata 可选、text/p/
+    s/w 词形带 lemma/pos、
+    entity 实体、dependency
+    依存经 wref 指词。严
+    格对账：xml:id 全文唯
+    一、w 必有 t 且 lemma/
+    pos 至多各一、wref 目
+    标存在不重复、依存头
+    与从不重叠不重复。逐
+    句渲染词形并逐条渲染
+    标注，只渲染不做 NLP
+    分析。编码走
+    decode_local_text 单
+    点、XML 声明与
+    DOCTYPE 剥掉、ENTITY
+    拒绝；文件封顶
+    64MiB，行/字数封顶同
+    NAF。未知形态整份拒
+    绝；不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_FOLIA_LINES:
+        return []
+    if len(text) > _MAX_FOLIA_TEXT_CHARS:
+        return []
+    try:
+        units = _folia_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"FoLiA 标注 {document.stem}", *units]
+    if len(lines) > _MAX_FOLIA_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_FOLIA_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_folia(document: Path) -> list[tuple[str, str]]:
+    """展开 FoLiA 标注 → [(text, URL)]。
+
+    与 NAF 同缓存口径
+    （ADR-1144）：标注抽
+    成单个纯文本 .txt 进
+    typetype-import-folia
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。
+    行/字数封顶同 NAF。
+    """
+    if not document.name.lower().endswith(FOLIA_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-folia")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "folia", _folia_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -106572,6 +106851,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_naf(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(FOLIA_SUFFIXES):
+            # ADR-1144：FoLiA 抽成单
+            # 个文本进文本组（占原文
+            # 件在队列中的位置）；不
+            # 存在的无从展开、不按后
+            # 缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_folia(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
