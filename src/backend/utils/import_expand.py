@@ -2891,6 +2891,13 @@ TCF_SUFFIXES = (".tcf",)
 # endswith；形不符整份
 # 拒绝，不调外部工具。
 CONLL_SUFFIXES = (".conll",)
+# MRG 后缀（ADR-1148）：
+# .mrg 是 Penn Treebank
+# 括号树标注形。判定
+# 一律 name.lower().
+# endswith；形不符整份
+# 拒绝，不调外部工具。
+MRG_SUFFIXES = (".mrg",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4772,6 +4779,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出
                 # 的正文占原文件位置。
                 for member_kind, member_url in _expand_conll(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(MRG_SUFFIXES):
+                # ADR-1148：夹内 MRG
+                # 同顶层口径展开，抽出
+                # 的正文占原文件位置。
+                for member_kind, member_url in _expand_mrg(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -104798,6 +104812,145 @@ def _expand_conll(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "conll", _conll_lines(document))
 
 
+# ---- MRG 标注展开（ADR-1148） ----
+_MAX_MRG_LINES = 100_000
+_MAX_MRG_TEXT_CHARS = 16_000_000
+_MAX_MRG_DEPTH = 200
+
+
+def _mrg_tokens(text: str) -> list[str]:
+    tokens: list[str] = []
+    for raw in text.replace("(", " ( ").replace(")", " ) ").split():
+        if not raw.isprintable():
+            raise ValueError("printable")
+        tokens.append(raw)
+    return tokens
+
+
+def _mrg_parse(text: str) -> list[str]:
+    """MRG 文本 → 标注行（坏抛 ValueError）。"""
+    tokens = _mrg_tokens(text)
+    pos = 0
+
+    def parse_node(depth: int) -> tuple[str, list[str]]:
+        nonlocal pos
+        if depth > _MAX_MRG_DEPTH or pos >= len(tokens) or tokens[pos] != "(":
+            raise ValueError("open")
+        pos += 1
+        if pos >= len(tokens):
+            raise ValueError("eof")
+        label = ""
+        if tokens[pos] != "(":
+            label = tokens[pos]
+            pos += 1
+        leaves: list[str] = []
+        parts: list[str] = []
+        children = 0
+        while pos < len(tokens) and tokens[pos] != ")":
+            children += 1
+            if tokens[pos] == "(":
+                rendered, child_leaves = parse_node(depth + 1)
+                parts.append(rendered)
+                leaves.extend(child_leaves)
+            else:
+                leaf = tokens[pos]
+                pos += 1
+                parts.append(leaf)
+                if label != "-NONE-":
+                    leaves.append(leaf)
+        if pos >= len(tokens) or children == 0:
+            raise ValueError("close")
+        pos += 1
+        if not label and children != 1:
+            raise ValueError("wrapper")
+        head = f"({label} " if label else "( "
+        return head + " ".join(parts) + ")", leaves
+
+    units: list[str] = []
+    while pos < len(tokens):
+        rendered, leaves = parse_node(0)
+        if not leaves:
+            raise ValueError("no leaves")
+        units.append("句子：" + " ".join(leaves))
+        units.append("树：" + rendered)
+    if not units:
+        raise ValueError("empty")
+    return units
+
+
+def _mrg_lines(document: Path) -> list[str]:
+    """一份 MRG 标注 → 标注行（坏回空）。
+
+    .mrg 是 Penn Treebank
+    括号树标注形：每棵树
+    以括号嵌套，节点首词
+    是短语/词性标签、叶是
+    词元，外层可有无标签
+    包裹层。严格对账：括
+    号配平、节点须有子节
+    点、无标签包裹层只包
+    一棵树、树外无散词、
+    每棵树至少一个实词叶
+    （-NONE- 空范畴叶不进
+    句子、只留在树形里）。
+    渲染逐树句子与规范化
+    树形，只渲染不做句法
+    分析。编码走
+    decode_local_text 单
+    点；文件封顶 64MiB，
+    行/字数封顶同 CoNLL。
+    未知形态整份拒绝；不
+    调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_MRG_LINES:
+        return []
+    if len(text) > _MAX_MRG_TEXT_CHARS:
+        return []
+    try:
+        units = _mrg_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"MRG 标注 {document.stem}", *units]
+    if len(lines) > _MAX_MRG_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_MRG_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_mrg(document: Path) -> list[tuple[str, str]]:
+    """展开 MRG 标注 → [(text, URL)]。
+
+    与 CoNLL 同缓存口径
+    （ADR-1148）：标注抽
+    成单个纯文本 .txt 进
+    typetype-import-mrg
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。
+    行/字数封顶同 CoNLL。
+    """
+    if not document.name.lower().endswith(MRG_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-mrg")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "mrg", _mrg_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -107577,6 +107730,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_conll(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(MRG_SUFFIXES):
+            # ADR-1148：MRG 抽成单
+            # 个文本进文本组（占原文
+            # 件在队列中的位置）；不
+            # 存在的无从展开、不按后
+            # 缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_mrg(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
