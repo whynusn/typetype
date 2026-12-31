@@ -2771,6 +2771,13 @@ TEXTGRID_SUFFIXES = (".textgrid",)
 # name.lower().endswith；形不
 # 符整份拒绝，不调外部工具。
 EAF_SUFFIXES = (".eaf",)
+# EXB 后缀（ADR-1132）：
+# .exb 是 EXMARaLDA 基础
+# 转写标注（XML，时间线/
+# 层/事件逐项对账）。判定
+# 一律 name.lower().endswith；
+# 形不符整份拒绝，不调外部工具。
+EXB_SUFFIXES = (".exb",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4540,6 +4547,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 顶层口径展开，抽出的正
                 # 文占原文件位置。
                 for member_kind, member_url in _expand_eaf(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(EXB_SUFFIXES):
+                # ADR-1132：夹内 EXB 同
+                # 顶层口径展开，抽出的正
+                # 文占原文件位置。
+                for member_kind, member_url in _expand_exb(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -100641,6 +100655,292 @@ def _expand_eaf(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "eaf", _eaf_lines(document))
 
 
+# ---- EXB 展开（ADR-1132） ----
+_MAX_EXB_LINES = 100_000
+_MAX_EXB_TEXT_CHARS = 16_000_000
+_MAX_EXB_ELEMENTS = 200_000
+
+
+def _exb_parse(text: str) -> list[str]:
+    """EXB 文本 → 单元行（坏抛 ValueError）。"""
+    if "<!ENTITY" in text:
+        raise ValueError("entity")
+    stripped = re.sub(r"^\s*<\?xml[^>]*\?>", "", text, count=1)
+    stripped = re.sub(r"<!DOCTYPE[^>\[]*(\[[^\]]*\])?\s*>", "", stripped, count=1)
+    try:
+        root = ElementTree.fromstring(stripped.encode("utf-8"))
+    except (ElementTree.ParseError, ValueError) as exc:
+        raise ValueError("xml") from exc
+    if sum(1 for _ in root.iter()) > _MAX_EXB_ELEMENTS:
+        raise ValueError("elements")
+    if root.tag != "basic-transcription":
+        raise ValueError("root")
+    if (root.text or "").strip():
+        raise ValueError("root text")
+
+    def children_of(node, allowed):
+        seen = []
+        for child in node:
+            if child.tag not in allowed:
+                raise ValueError("unknown child")
+            if (child.tail or "").strip():
+                raise ValueError("tail text")
+            seen.append(child)
+        return seen
+
+    def no_text(node):
+        if (node.text or "").strip():
+            raise ValueError("unexpected text")
+
+    def plain_text(node):
+        if len(node):
+            raise ValueError("text children")
+        value = " ".join((node.text or "").split())
+        if value and not value.isprintable():
+            raise ValueError("text printable")
+        return value
+
+    def check_ud(node):
+        no_text(node)
+        for item in children_of(node, ("ud-information",)):
+            if not (item.get("attribute-name") or "").strip():
+                raise ValueError("ud attribute-name")
+            plain_text(item)
+
+    top = children_of(root, ("head", "basic-body"))
+    if [c.tag for c in top] != ["head", "basic-body"]:
+        raise ValueError("sections")
+    head, body = top
+    no_text(head)
+    head_children = children_of(head, ("meta-information", "speakertable"))
+    head_tags = [c.tag for c in head_children]
+    if head_tags != sorted(head_tags, key=("meta-information", "speakertable").index):
+        raise ValueError("head order")
+    if len(head_tags) != len(set(head_tags)):
+        raise ValueError("head dup")
+    speakers: dict[str, str] = {}
+    for section in head_children:
+        no_text(section)
+        if section.tag == "meta-information":
+            meta = children_of(
+                section,
+                (
+                    "project-name",
+                    "transcription-name",
+                    "referenced-file",
+                    "ud-meta-information",
+                    "comment",
+                    "transcription-convention",
+                ),
+            )
+            for item in meta:
+                if item.tag == "ud-meta-information":
+                    check_ud(item)
+                elif item.tag == "referenced-file":
+                    if len(item) or (item.text or "").strip():
+                        raise ValueError("referenced-file shape")
+                else:
+                    plain_text(item)
+        else:
+            for speaker in children_of(section, ("speaker",)):
+                no_text(speaker)
+                speaker_id = (speaker.get("id") or "").strip()
+                if not speaker_id or speaker_id in speakers:
+                    raise ValueError("speaker id")
+                abbreviation = ""
+                for item in children_of(
+                    speaker,
+                    (
+                        "abbreviation",
+                        "sex",
+                        "languages-used",
+                        "l1",
+                        "l2",
+                        "comment",
+                        "ud-speaker-information",
+                    ),
+                ):
+                    if item.tag == "abbreviation":
+                        abbreviation = plain_text(item)
+                    elif item.tag == "sex":
+                        if item.get("value", "u") not in ("m", "f", "u"):
+                            raise ValueError("sex value")
+                        if len(item) or (item.text or "").strip():
+                            raise ValueError("sex shape")
+                    elif item.tag == "languages-used":
+                        no_text(item)
+                        for lang in children_of(item, ("language",)):
+                            if not (lang.get("lang") or "").strip():
+                                raise ValueError("language lang")
+                            if len(lang) or (lang.text or "").strip():
+                                raise ValueError("language shape")
+                    elif item.tag == "ud-speaker-information":
+                        check_ud(item)
+                    else:
+                        plain_text(item)
+                speakers[speaker_id] = abbreviation
+    no_text(body)
+    body_children = list(body)
+    if not body_children or body_children[0].tag != "common-timeline":
+        raise ValueError("timeline first")
+    timeline, tiers = body_children[0], body_children[1:]
+    if not tiers or any(t.tag != "tier" for t in tiers):
+        raise ValueError("tiers")
+    for node in body_children:
+        if (node.tail or "").strip():
+            raise ValueError("tail text")
+    no_text(timeline)
+    slots: dict[str, float | None] = {}
+    order: dict[str, int] = {}
+    last_time: float | None = None
+    for index, tli in enumerate(children_of(timeline, ("tli",))):
+        if len(tli) or (tli.text or "").strip():
+            raise ValueError("tli shape")
+        tli_id = (tli.get("id") or "").strip()
+        if not tli_id or tli_id in slots:
+            raise ValueError("tli id")
+        raw_time = tli.get("time")
+        value: float | None = None
+        if raw_time is not None and raw_time.strip():
+            try:
+                value = float(raw_time)
+            except ValueError as exc:
+                raise ValueError("tli time") from exc
+            if not math.isfinite(value) or value < 0:
+                raise ValueError("tli time range")
+            if last_time is not None and value < last_time:
+                raise ValueError("tli time order")
+            last_time = value
+        slots[tli_id] = value
+        order[tli_id] = index
+    if not slots:
+        raise ValueError("empty timeline")
+    units: list[str] = []
+    labels = 0
+    tier_ids: set[str] = set()
+    for tier in tiers:
+        no_text(tier)
+        tier_id = (tier.get("id") or "").strip()
+        if not tier_id or tier_id in tier_ids:
+            raise ValueError("tier id")
+        tier_ids.add(tier_id)
+        tier_type = tier.get("type", "t")
+        if tier_type not in ("t", "d", "a", "l", "u"):
+            raise ValueError("tier type")
+        speaker_ref = (tier.get("speaker") or "").strip()
+        if speaker_ref and speaker_ref not in speakers:
+            raise ValueError("tier speaker")
+        display = " ".join((tier.get("display-name") or "").split()) or tier_id
+        tier_units: list[str] = []
+        seen_event = False
+        for item in children_of(tier, ("ud-tier-information", "event")):
+            if item.tag == "ud-tier-information":
+                if seen_event:
+                    raise ValueError("ud after event")
+                check_ud(item)
+                continue
+            seen_event = True
+            start_ref = (item.get("start") or "").strip()
+            end_ref = (item.get("end") or "").strip()
+            if start_ref not in slots or end_ref not in slots:
+                raise ValueError("event ref")
+            if order[end_ref] < order[start_ref]:
+                raise ValueError("event range")
+            value = plain_text(item)
+            if not value:
+                continue
+            start, end = slots[start_ref], slots[end_ref]
+            if start is not None and end is not None:
+                label = f"区间 {start:.3f}–{end:.3f}"
+            else:
+                label = f"区间 {start_ref}–{end_ref}"
+            tier_units.append(f"{label}：{value}")
+            labels += 1
+        if tier_units:
+            suffix = ""
+            if speaker_ref:
+                suffix = f"（{speakers[speaker_ref] or speaker_ref}）"
+            units.append(f"层 {display}{suffix}：")
+            units.extend(tier_units)
+    if not labels:
+        raise ValueError("no label")
+    return units
+
+
+def _exb_lines(document: Path) -> list[str]:
+    """一份 EXMARaLDA EXB 标注 → 单元行（坏回空）。
+
+    .exb 是 EXMARaLDA 的
+    基础转写格式（XML）：
+    basic-transcription
+    根、head 头（元信息/
+    说话人表）、basic-body
+    体（common-timeline
+    时间线 + tier 层事
+    件）。说话人/时间点/
+    层 id 唯一、事件起止
+    引用逐项对账、时间不
+    倒退、空事件跳过但结
+    构照验；至少一条非空
+    事件。只渲染不做媒体
+    播放。编码走
+    decode_local_text 单
+    点、XML 声明剥掉再解
+    析、ENTITY 拒绝；文
+    件封顶 64MiB，行/字
+    数封顶同 EAF。未知形
+    态整份拒绝；不调外部
+    工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_EXB_LINES:
+        return []
+    if len(text) > _MAX_EXB_TEXT_CHARS:
+        return []
+    try:
+        units = _exb_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"EXMARaLDA EXB 标注 {document.stem}", *units]
+    if len(lines) > _MAX_EXB_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_EXB_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_exb(document: Path) -> list[tuple[str, str]]:
+    """展开 EXMARaLDA EXB 标注 → [(text, URL)]。
+
+    与 EAF 同缓存口径
+    （ADR-1132）：标注抽
+    成单个纯文本 .txt 进
+    typetype-import-exb
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。行
+    /字数封顶同 EAF。
+    """
+    if not document.name.lower().endswith(EXB_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-exb")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "exb", _exb_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -103248,6 +103548,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_eaf(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(EXB_SUFFIXES):
+            # ADR-1132：EXB 抽成单个
+            # 文本进文本组（占原文件在
+            # 队列中的位置）；不存在的
+            # 无从展开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_exb(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
