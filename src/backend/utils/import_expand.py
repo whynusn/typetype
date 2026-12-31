@@ -2927,6 +2927,14 @@ IOB_SUFFIXES = (".iob2", ".iob")
 # 形不符整份拒绝，不调
 # 外部工具。
 BIOES_SUFFIXES = (".bioes", ".bilou")
+# CoNLL-U Plus 后缀（ADR-1153）：
+# .conllup 是带扩展列
+# 声明的 CoNLL-U 形。
+# 判定一律
+# name.lower().endswith；
+# 形不符整份拒绝，不调
+# 外部工具。
+CONLLUP_SUFFIXES = (".conllup",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4844,6 +4852,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 口径展开，抽出的正文
                 # 占原文件位置。
                 for member_kind, member_url in _expand_bioes(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(CONLLUP_SUFFIXES):
+                # ADR-1153：夹内
+                # CoNLL-U Plus 同顶层
+                # 口径展开，抽出的正文
+                # 占原文件位置。
+                for member_kind, member_url in _expand_conllup(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -105641,6 +105657,259 @@ def _expand_bioes(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "bioes", _bioes_lines(document))
 
 
+# ---- CoNLL-U Plus 标注展开（ADR-1153） ----
+_MAX_CONLLUP_LINES = 100_000
+_MAX_CONLLUP_TEXT_CHARS = 16_000_000
+_CONLLUP_STANDARD = (
+    "ID",
+    "FORM",
+    "LEMMA",
+    "UPOS",
+    "XPOS",
+    "FEATS",
+    "HEAD",
+    "DEPREL",
+    "DEPS",
+    "MISC",
+)
+_CONLLUP_EXTRA_RE = re.compile(r"[A-Z][A-Z0-9]*:[A-Z][A-Z0-9]*(?:[-_][A-Z0-9]+)*")
+_CONLLUP_GLOBAL_RE = re.compile(r"#\s*global\.columns\s*=\s*(.+)$")
+
+
+def _conllup_parse(text: str) -> list[str]:
+    """CoNLL-U Plus 文本 → 句子行（坏抛 ValueError）。"""
+    lines = text.splitlines()
+    if not lines:
+        raise ValueError("empty")
+    match = _CONLLUP_GLOBAL_RE.match(lines[0].rstrip("\r"))
+    if match is None:
+        raise ValueError("global.columns first")
+    columns = match.group(1).strip().split(" ")
+    if len(columns) < len(_CONLLUP_STANDARD) + 1:
+        raise ValueError("no extra column")
+    if tuple(columns[: len(_CONLLUP_STANDARD)]) != _CONLLUP_STANDARD:
+        raise ValueError("standard columns order")
+    extra = columns[len(_CONLLUP_STANDARD) :]
+    if len(set(columns)) != len(columns):
+        raise ValueError("duplicate column")
+    if not all(_CONLLUP_EXTRA_RE.fullmatch(name) for name in extra):
+        raise ValueError("extra column shape")
+
+    sentences: list[tuple[dict[str, str], list[list[str]]]] = []
+    comments: dict[str, str] = {}
+    tokens: list[list[str]] = []
+
+    def close_sentence() -> None:
+        nonlocal comments, tokens
+        if tokens:
+            sentences.append((comments, tokens))
+        elif comments:
+            raise ValueError("comment without tokens")
+        comments = {}
+        tokens = []
+
+    for raw_line in lines[1:]:
+        line = raw_line.rstrip("\r")
+        if not line.strip():
+            close_sentence()
+            continue
+        if line.startswith("#"):
+            if tokens:
+                raise ValueError("comment after tokens")
+            if _CONLLUP_GLOBAL_RE.match(line):
+                raise ValueError("global.columns repeated")
+            comment = _CONLLU_COMMENT_RE.match(line)
+            if comment is None:
+                raise ValueError("comment shape")
+            key = comment.group(1)
+            value = (comment.group(2) or "").strip()
+            if key in comments:
+                raise ValueError("duplicate comment")
+            if key in ("sent_id", "text") and not value:
+                raise ValueError("comment empty")
+            if value and not value.isprintable():
+                raise ValueError("comment printable")
+            comments[key] = value
+            continue
+        fields = line.split("\t")
+        if len(fields) != len(columns):
+            raise ValueError("field count")
+        if not all(_conllu_field_ok(field) for field in fields):
+            raise ValueError("field shape")
+        tokens.append(fields)
+    close_sentence()
+    if not sentences:
+        raise ValueError("no sentence")
+
+    units: list[str] = ["列：" + " ".join(columns)]
+    seen_sent_ids: set[str] = set()
+    for comments, tokens in sentences:
+        sent_id = comments.get("sent_id", "")
+        if sent_id:
+            if sent_id in seen_sent_ids:
+                raise ValueError("duplicate sent_id")
+            seen_sent_ids.add(sent_id)
+        regular: list[list[str]] = []
+        surface: list[str] = []
+        skip_until = 0
+        expected = 1
+        roots = 0
+        for fields in tokens:
+            id_match = _CONLLU_ID_RE.match(fields[0])
+            if id_match is None:
+                raise ValueError("id shape")
+            start = int(id_match.group(1))
+            range_end = id_match.group(2)
+            empty_sub = id_match.group(3)
+            form, upos = fields[1], fields[3]
+            feats, head, deprel, deps, misc = fields[5:10]
+            if upos != "_" and upos not in _CONLLU_UPOS:
+                raise ValueError("upos")
+            if not _conllu_kv_ok(feats) or not _conllu_kv_ok(misc):
+                raise ValueError("kv shape")
+            if deps != "_" and not all(
+                re.fullmatch(r"[0-9]+(?:\.[1-9][0-9]*)?:[a-z]+(?::[a-z]+)?", dep)
+                for dep in deps.split("|")
+            ):
+                raise ValueError("deps shape")
+            if range_end is not None:
+                end = int(range_end)
+                if start != expected or end <= start:
+                    raise ValueError("range id")
+                if head != "_" or deprel != "_":
+                    raise ValueError("range head")
+                surface.append(form)
+                skip_until = end
+                continue
+            if empty_sub is not None:
+                if start >= expected:
+                    raise ValueError("empty node id")
+                continue
+            if start != expected:
+                raise ValueError("id sequence")
+            expected += 1
+            if not head.isdigit():
+                raise ValueError("head shape")
+            if deprel != "root" and _CONLLU_DEPREL_RE.match(deprel) is None:
+                raise ValueError("deprel shape")
+            if head == "0":
+                roots += 1
+                if deprel != "root":
+                    raise ValueError("root deprel")
+            elif deprel == "root":
+                raise ValueError("root head")
+            regular.append(fields)
+            if start > skip_until:
+                surface.append(form)
+        if not regular:
+            raise ValueError("no regular token")
+        if skip_until >= expected:
+            raise ValueError("range beyond tokens")
+        count = len(regular)
+        if roots != 1:
+            raise ValueError("root count")
+        for fields in regular:
+            if int(fields[6]) > count:
+                raise ValueError("head range")
+            if int(fields[6]) == int(fields[0]):
+                raise ValueError("head self")
+        sentence_text = comments.get("text") or " ".join(surface)
+        units.append(f"[{sent_id}] {sentence_text}" if sent_id else sentence_text)
+        for fields in regular:
+            parts = [fields[1]]
+            if fields[2] != "_" and fields[2] != fields[1]:
+                parts.append(f"原形 {fields[2]}")
+            if fields[3] != "_":
+                parts.append(fields[3])
+            if fields[7] != "_":
+                parts.append(f"{fields[7]}→{fields[6]}")
+            for name, value in zip(extra, fields[len(_CONLLUP_STANDARD) :]):
+                if value != "_":
+                    parts.append(f"{name}={value}")
+            units.append("  " + " / ".join(parts))
+    return units
+
+
+def _conllup_lines(document: Path) -> list[str]:
+    """一份 CoNLL-U Plus → 句子行（坏回空）。
+
+    .conllup 是 CoNLL-U
+    的扩展列形：首行
+    global.columns 声明
+    十列标准列加至少一列
+    命名空间扩展列（如
+    PARSEME:MWE），其后
+    空行分句、# 注释带
+    sent_id 与 text、词
+    行制表分隔且列数与声
+    明一致。严格对账：声
+    明只在首行出现一次、
+    标准列顺序固定、扩展
+    列形合规且不重名、编
+    号连续、多词区间与空
+    节点形态、词性走 UD
+    白名单、每句恰一个
+    根、中心词在句内。逐
+    句渲染原文与逐词原形/
+    词性/依存/扩展列值，
+    只渲染不做句法分析。
+    编码走 decode_local_
+    text 单点；文件封顶
+    64MiB，行/字数封顶
+    同 CoNLL-U。未知形态
+    整份拒绝；不调外部工
+    具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_CONLLUP_LINES:
+        return []
+    if len(text) > _MAX_CONLLUP_TEXT_CHARS:
+        return []
+    try:
+        units = _conllup_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"CoNLL-U Plus 标注句 {document.stem}", *units]
+    if len(lines) > _MAX_CONLLUP_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_CONLLUP_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_conllup(document: Path) -> list[tuple[str, str]]:
+    """展开 CoNLL-U Plus → [(text, URL)]。
+
+    与 CoNLL-U 同缓存口径
+    （ADR-1153）：标注句
+    抽成单个纯文本 .txt
+    进 typetype-import-
+    conllup 缓存；坏文件/
+    形态对不上回 []，调
+    用方按空包承接。只读
+    本地文件，不调外部工
+    具。行/字数封顶同
+    CoNLL-U。
+    """
+    if not document.name.lower().endswith(CONLLUP_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-conllup")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "conllup", _conllup_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -108475,6 +108744,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_bioes(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(CONLLUP_SUFFIXES):
+            # ADR-1153：CoNLL-U Plus
+            # 抽成单个文本进文本组
+            # （占原文件在队列中的
+            # 位置）；不存在的无从
+            # 展开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_conllup(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
