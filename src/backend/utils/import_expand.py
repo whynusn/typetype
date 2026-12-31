@@ -2785,6 +2785,13 @@ EXB_SUFFIXES = (".exb",)
 # 定一律 name.lower().endswith；
 # 形不符整份拒绝，不调外部工具。
 CHA_SUFFIXES = (".cha",)
+# TRS 后缀（ADR-1134）：
+# .trs 是 Transcriber 的
+# 转写格式（XML，段/轮/
+# 同步点逐项对账）。判定
+# 一律 name.lower().endswith；
+# 形不符整份拒绝，不调外部工具。
+TRS_SUFFIXES = (".trs",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4568,6 +4575,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 顶层口径展开，抽出的正
                 # 文占原文件位置。
                 for member_kind, member_url in _expand_cha(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(TRS_SUFFIXES):
+                # ADR-1134：夹内 TRS 同
+                # 顶层口径展开，抽出的正
+                # 文占原文件位置。
+                for member_kind, member_url in _expand_trs(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -101215,6 +101229,339 @@ def _expand_cha(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "cha", _cha_lines(document))
 
 
+# ---- TRS 展开（ADR-1134） ----
+_MAX_TRS_LINES = 100_000
+_MAX_TRS_TEXT_CHARS = 16_000_000
+_MAX_TRS_ELEMENTS = 200_000
+
+
+def _trs_parse(text: str) -> list[str]:
+    """TRS 文本 → 单元行（坏抛 ValueError）。"""
+    if "<!ENTITY" in text:
+        raise ValueError("entity")
+    stripped = re.sub(r"^\s*<\?xml[^>]*\?>", "", text, count=1)
+    stripped = re.sub(r"<!DOCTYPE[^>\[]*(\[[^\]]*\])?\s*>", "", stripped, count=1)
+    try:
+        root = ElementTree.fromstring(stripped.encode("utf-8"))
+    except (ElementTree.ParseError, ValueError) as exc:
+        raise ValueError("xml") from exc
+    if sum(1 for _ in root.iter()) > _MAX_TRS_ELEMENTS:
+        raise ValueError("elements")
+    if root.tag != "Trans":
+        raise ValueError("root")
+    if (root.text or "").strip():
+        raise ValueError("root text")
+
+    def children_of(node, allowed):
+        seen = []
+        for child in node:
+            if child.tag not in allowed:
+                raise ValueError("unknown child")
+            seen.append(child)
+        return seen
+
+    def no_text(node):
+        if (node.text or "").strip():
+            raise ValueError("unexpected text")
+
+    def clean(value):
+        value = " ".join((value or "").split())
+        if value and not value.isprintable():
+            raise ValueError("text printable")
+        return value
+
+    def moment(node, attr):
+        raw = node.get(attr)
+        if raw is None or not raw.strip():
+            raise ValueError("time missing")
+        try:
+            value = float(raw)
+        except ValueError as exc:
+            raise ValueError("time shape") from exc
+        if not math.isfinite(value) or value < 0:
+            raise ValueError("time range")
+        return value
+
+    def empty_leaf(node):
+        if len(node) or (node.text or "").strip():
+            raise ValueError("leaf shape")
+
+    top = children_of(root, ("Speakers", "Topics", "Episode"))
+    tags = [c.tag for c in top]
+    order = ("Speakers", "Topics", "Episode")
+    if tags != sorted(tags, key=order.index) or len(tags) != len(set(tags)):
+        raise ValueError("sections order")
+    if "Episode" not in tags:
+        raise ValueError("no episode")
+    for node in top:
+        if (node.tail or "").strip():
+            raise ValueError("tail text")
+    speakers: dict[str, str] = {}
+    topics: dict[str, str] = {}
+    episode = None
+    for section in top:
+        no_text(section)
+        if section.tag == "Speakers":
+            for speaker in children_of(section, ("Speaker",)):
+                empty_leaf(speaker)
+                speaker_id = (speaker.get("id") or "").strip()
+                name = clean(speaker.get("name"))
+                if not speaker_id or speaker_id in speakers or not name:
+                    raise ValueError("speaker id/name")
+                if speaker.get("check", "yes") not in ("yes", "no"):
+                    raise ValueError("speaker check")
+                if speaker.get("dialect", "native") not in ("native", "non-native"):
+                    raise ValueError("speaker dialect")
+                if speaker.get("scope", "global") not in ("global", "local"):
+                    raise ValueError("speaker scope")
+                speakers[speaker_id] = name
+        elif section.tag == "Topics":
+            for topic in children_of(section, ("Topic",)):
+                empty_leaf(topic)
+                topic_id = (topic.get("id") or "").strip()
+                desc = clean(topic.get("desc"))
+                if not topic_id or topic_id in topics or not desc:
+                    raise ValueError("topic id/desc")
+                topics[topic_id] = desc
+        else:
+            episode = section
+    units: list[str] = []
+    if speakers:
+        units.append(
+            "说话人 " + "、".join(f"{sid} {name}" for sid, name in speakers.items())
+        )
+    for topic_id, desc in topics.items():
+        units.append(f"主题 {topic_id}：{desc}")
+    sections = children_of(episode, ("Section",))
+    if not sections:
+        raise ValueError("no section")
+    speech = 0
+    prev_section_end: float | None = None
+    for section in sections:
+        no_text(section)
+        if (section.tail or "").strip():
+            raise ValueError("tail text")
+        section_type = section.get("type", "report")
+        if section_type not in ("report", "filler", "nontrans"):
+            raise ValueError("section type")
+        start = moment(section, "startTime")
+        end = moment(section, "endTime")
+        if end < start:
+            raise ValueError("section range")
+        if prev_section_end is not None and start < prev_section_end:
+            raise ValueError("section overlap")
+        prev_section_end = end
+        topic_ref = (section.get("topic") or "").strip()
+        if topic_ref and topic_ref not in topics:
+            raise ValueError("section topic")
+        header = f"段 {section_type} {start:.3f}–{end:.3f}"
+        if topic_ref:
+            header += f"（主题 {topics[topic_ref]}）"
+        units.append(header + "：")
+        turns = children_of(section, ("Turn",))
+        if not turns:
+            raise ValueError("no turn")
+        prev_turn_end: float | None = None
+        for turn in turns:
+            if (turn.tail or "").strip():
+                raise ValueError("tail text")
+            turn_start = moment(turn, "startTime")
+            turn_end = moment(turn, "endTime")
+            if turn_end < turn_start:
+                raise ValueError("turn range")
+            if turn_start < start or turn_end > end:
+                raise ValueError("turn outside section")
+            if prev_turn_end is not None and turn_start < prev_turn_end:
+                raise ValueError("turn overlap")
+            prev_turn_end = turn_end
+            if turn.get("mode", "spontaneous") not in ("spontaneous", "planned"):
+                raise ValueError("turn mode")
+            if turn.get("fidelity", "high") not in ("high", "medium", "low"):
+                raise ValueError("turn fidelity")
+            if turn.get("channel", "studio") not in ("studio", "telephone"):
+                raise ValueError("turn channel")
+            refs = (turn.get("speaker") or "").split()
+            if len(refs) != len(set(refs)):
+                raise ValueError("turn speaker dup")
+            for ref in refs:
+                if ref not in speakers:
+                    raise ValueError("turn speaker")
+            current = refs[0] if refs else ""
+            sync_time: float | None = None
+            last_sync: float | None = None
+            pending_who = False
+            rendered = 0
+
+            def emit_text(raw):
+                nonlocal speech, rendered, pending_who
+                value = clean(raw)
+                if not value:
+                    return
+                if current:
+                    label = f"{speakers[current]}（{current}）"
+                else:
+                    label = "无说话人"
+                if sync_time is not None:
+                    stamp = f"[{sync_time:.3f}]"
+                else:
+                    stamp = f"[{turn_start:.3f}–{turn_end:.3f}]"
+                units.append(f"{label}{stamp}：{value}")
+                speech += 1
+                rendered += 1
+                pending_who = False
+
+            emit_text(turn.text)
+            for child in children_of(
+                turn, ("Sync", "Event", "Comment", "Who", "Background")
+            ):
+                empty_leaf(child)
+                if child.tag == "Sync":
+                    sync_time = moment(child, "time")
+                    if not turn_start <= sync_time <= turn_end:
+                        raise ValueError("sync outside turn")
+                    if last_sync is not None and sync_time < last_sync:
+                        raise ValueError("sync order")
+                    last_sync = sync_time
+                elif child.tag == "Who":
+                    if pending_who:
+                        raise ValueError("who without text")
+                    raw_nb = (child.get("nb") or "").strip()
+                    if not raw_nb.isdigit():
+                        raise ValueError("who nb")
+                    nb = int(raw_nb)
+                    if not 1 <= nb <= len(refs):
+                        raise ValueError("who range")
+                    current = refs[nb - 1]
+                    pending_who = True
+                elif child.tag == "Event":
+                    desc = clean(child.get("desc"))
+                    event_type = child.get("type", "noise")
+                    extent = child.get("extent", "instantaneous")
+                    if not desc:
+                        raise ValueError("event desc")
+                    if event_type not in (
+                        "noise",
+                        "lexical",
+                        "pronounce",
+                        "language",
+                        "entity",
+                    ):
+                        raise ValueError("event type")
+                    if extent not in (
+                        "instantaneous",
+                        "begin",
+                        "end",
+                        "previous",
+                        "next",
+                    ):
+                        raise ValueError("event extent")
+                    units.append(f"  事件 {event_type}/{extent}：{desc}")
+                    rendered += 1
+                elif child.tag == "Comment":
+                    desc = clean(child.get("desc"))
+                    if not desc:
+                        raise ValueError("comment desc")
+                    units.append(f"  注：{desc}")
+                    rendered += 1
+                else:
+                    bg_time = moment(child, "time")
+                    if not turn_start <= bg_time <= turn_end:
+                        raise ValueError("background outside turn")
+                    bg_type = child.get("type", "noise")
+                    if bg_type not in ("music", "speech", "noise", "other"):
+                        raise ValueError("background type")
+                    level = child.get("level", "")
+                    if level and level not in ("low", "medium", "high"):
+                        raise ValueError("background level")
+                    suffix = f"（{level}）" if level else ""
+                    units.append(f"  背景 {bg_type}{suffix}[{bg_time:.3f}]")
+                    rendered += 1
+                emit_text(child.tail)
+            if pending_who:
+                raise ValueError("who without text")
+            if not rendered:
+                raise ValueError("empty turn")
+    if not speech:
+        raise ValueError("no speech")
+    return units
+
+
+def _trs_lines(document: Path) -> list[str]:
+    """一份 Transcriber TRS 转写 → 单元行（坏回空）。
+
+    .trs 是 Transcriber 的
+    转写格式（XML）：Trans
+    根、Speakers 说话人
+    表、Topics 主题表、
+    Episode/Section/Turn
+    段轮层级，轮内 Sync
+    同步点、Event 事件、
+    Comment 注、Who 重叠
+    说话人切换、Background
+    背景。说话人/主题 id
+    唯一、轮与段的说话人/
+    主题引用逐项对账、段
+    轮时间不重叠且轮不出
+    段、同步点不倒退、至
+    少一条话语。只渲染不
+    做媒体播放。编码走
+    decode_local_text 单
+    点、XML 声明与 DOCTYPE
+    剥掉再解析、ENTITY 拒
+    绝；文件封顶 64MiB，
+    行/字数封顶同 CHA。未
+    知形态整份拒绝；不调
+    外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_TRS_LINES:
+        return []
+    if len(text) > _MAX_TRS_TEXT_CHARS:
+        return []
+    try:
+        units = _trs_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"Transcriber TRS 转写 {document.stem}", *units]
+    if len(lines) > _MAX_TRS_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_TRS_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_trs(document: Path) -> list[tuple[str, str]]:
+    """展开 Transcriber TRS 转写 → [(text, URL)]。
+
+    与 CHA 同缓存口径
+    （ADR-1134）：转写抽
+    成单个纯文本 .txt 进
+    typetype-import-trs
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。行
+    /字数封顶同 CHA。
+    """
+    if not document.name.lower().endswith(TRS_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-trs")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "trs", _trs_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -103842,6 +104189,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_cha(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(TRS_SUFFIXES):
+            # ADR-1134：TRS 抽成单个
+            # 文本进文本组（占原文件在
+            # 队列中的位置）；不存在的
+            # 无从展开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_trs(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

@@ -1150,6 +1150,7 @@
 | 1131 | [EAF .eaf 导入](./1131-eaf-import.md) | 2026-12-31 | accepted |
 | 1132 | [EXB .exb 导入](./1132-exb-import.md) | 2026-12-31 | accepted |
 | 1133 | [CHA .cha 导入](./1133-cha-import.md) | 2026-12-31 | accepted |
+| 1134 | [TRS .trs 导入](./1134-trs-import.md) | 2026-12-31 | accepted |
 
 ---
 
