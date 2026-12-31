@@ -2778,6 +2778,13 @@ EAF_SUFFIXES = (".eaf",)
 # 一律 name.lower().endswith；
 # 形不符整份拒绝，不调外部工具。
 EXB_SUFFIXES = (".exb",)
+# CHA 后缀（ADR-1133）：
+# .cha 是 CHILDES/CLAN 的
+# CHAT 转写（行式，参与者/
+# 主层/依赖层逐项对账）。判
+# 定一律 name.lower().endswith；
+# 形不符整份拒绝，不调外部工具。
+CHA_SUFFIXES = (".cha",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4554,6 +4561,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 顶层口径展开，抽出的正
                 # 文占原文件位置。
                 for member_kind, member_url in _expand_exb(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(CHA_SUFFIXES):
+                # ADR-1133：夹内 CHA 同
+                # 顶层口径展开，抽出的正
+                # 文占原文件位置。
+                for member_kind, member_url in _expand_cha(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -100941,6 +100955,266 @@ def _expand_exb(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "exb", _exb_lines(document))
 
 
+# ---- CHA 展开（ADR-1133） ----
+_MAX_CHA_LINES = 100_000
+_MAX_CHA_TEXT_CHARS = 16_000_000
+_CHA_HEADERS = frozenset(
+    {
+        "UTF8",
+        "Begin",
+        "End",
+        "Languages",
+        "Participants",
+        "ID",
+        "Media",
+        "Date",
+        "Location",
+        "Situation",
+        "Comment",
+        "Transcriber",
+        "Coder",
+        "Warning",
+        "Bg",
+        "Eg",
+        "G",
+        "New Episode",
+        "Font",
+        "ColorWords",
+        "Options",
+        "PID",
+        "Window",
+        "Tape Location",
+        "Time Duration",
+        "Recording Quality",
+        "Transcription",
+        "Number",
+        "Activities",
+        "Room Layout",
+    }
+)
+_CHA_BODY_HEADERS = frozenset({"Comment", "Bg", "Eg", "G", "New Episode"})
+_CHA_SINGLETONS = frozenset(
+    {"Languages", "Participants", "Media", "Date", "Location", "Situation"}
+)
+
+
+def _cha_clean(value: str) -> str:
+    """清 CHAT 层文本：去时间戳子弹并折叠空白（坏抛 ValueError）。"""
+    for match in re.finditer(chr(0x15) + r"(\d+)_(\d+)" + chr(0x15), value):
+        if int(match.group(2)) < int(match.group(1)):
+            raise ValueError("bullet range")
+    value = re.sub(chr(0x15) + r"\d+_\d+" + chr(0x15), " ", value)
+    if chr(0x15) in value:
+        raise ValueError("bullet shape")
+    value = " ".join(value.split())
+    if value and not value.isprintable():
+        raise ValueError("text printable")
+    return value
+
+
+def _cha_parse(text: str) -> list[str]:
+    """CHA 文本 → 单元行（坏抛 ValueError）。"""
+    lines = text.splitlines()
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if len(lines) < 4:
+        raise ValueError("too short")
+    if any(not line.strip() for line in lines):
+        raise ValueError("blank line")
+    start = 0
+    if lines[0] == "@UTF8":
+        start = 1
+    if lines[start] != "@Begin":
+        raise ValueError("begin")
+    if lines[-1] != "@End":
+        raise ValueError("end")
+    participants: dict[str, str] = {}
+    id_codes: set[str] = set()
+    seen_singletons: set[str] = set()
+    units: list[str] = []
+    main_count = 0
+    last_rendered: int | None = None
+    last_was_tier = False
+    for line in lines[start + 1 : -1]:
+        if line.startswith(chr(9)):
+            if last_rendered is None:
+                raise ValueError("continuation first")
+            extra = _cha_clean(line)
+            if not extra:
+                raise ValueError("continuation empty")
+            units[last_rendered] = units[last_rendered] + " " + extra
+            continue
+        if line.startswith("@"):
+            match = re.fullmatch(
+                r"@([A-Za-z][A-Za-z0-9 ]*?)(?::" + chr(9) + r"(.*))?", line
+            )
+            if match is None:
+                raise ValueError("header shape")
+            name = match.group(1).strip()
+            value = match.group(2)
+            if name in ("UTF8", "Begin", "End"):
+                raise ValueError("header repeat")
+            if name not in _CHA_HEADERS and not name.startswith("Birth of "):
+                raise ValueError("header unknown")
+            if main_count and name not in _CHA_BODY_HEADERS:
+                raise ValueError("header after main")
+            if value is None or not _cha_clean(value):
+                raise ValueError("header value")
+            value = _cha_clean(value)
+            if name in _CHA_SINGLETONS:
+                if name in seen_singletons:
+                    raise ValueError("header dup")
+                seen_singletons.add(name)
+            last_was_tier = False
+            if name == "Participants":
+                for part in value.split(","):
+                    fields = part.strip().split(None, 1)
+                    if len(fields) != 2:
+                        raise ValueError("participant shape")
+                    code, label = fields
+                    if re.fullmatch(r"[A-Z][A-Z0-9]{1,3}", code) is None:
+                        raise ValueError("participant code")
+                    if code in participants:
+                        raise ValueError("participant dup")
+                    participants[code] = label
+                if not participants:
+                    raise ValueError("participants empty")
+                last_rendered = None
+            elif name == "Languages":
+                for lang in value.split(","):
+                    if re.fullmatch(r"[a-z]{2,3}", lang.strip()) is None:
+                        raise ValueError("language code")
+                last_rendered = None
+            elif name == "ID":
+                fields = value.split("|")
+                if not 3 <= len(fields) <= 10:
+                    raise ValueError("id fields")
+                code = fields[2].strip()
+                if code not in participants:
+                    raise ValueError("id code")
+                if code in id_codes:
+                    raise ValueError("id dup")
+                id_codes.add(code)
+                last_rendered = None
+            elif name in _CHA_BODY_HEADERS:
+                units.append(f"注（{name}）：{value}")
+                last_rendered = len(units) - 1
+            else:
+                last_rendered = None
+            continue
+        if line.startswith("*"):
+            match = re.fullmatch(r"\*([A-Z][A-Z0-9]{1,3}):" + chr(9) + r"(.+)", line)
+            if match is None:
+                raise ValueError("main shape")
+            code = match.group(1)
+            if code not in participants:
+                raise ValueError("main speaker")
+            utterance = _cha_clean(match.group(2))
+            if not utterance:
+                raise ValueError("main empty")
+            units.append(f"{code}（{participants[code]}）：{utterance}")
+            main_count += 1
+            last_rendered = len(units) - 1
+            last_was_tier = True
+            continue
+        if line.startswith("%"):
+            match = re.fullmatch(
+                r"%([a-z][a-z0-9]{2,3}(?::[a-z]+)?):" + chr(9) + r"(.+)", line
+            )
+            if match is None:
+                raise ValueError("dependent shape")
+            if not last_was_tier:
+                raise ValueError("dependent orphan")
+            value = _cha_clean(match.group(2))
+            if not value:
+                raise ValueError("dependent empty")
+            units.append(f"  %{match.group(1)}：{value}")
+            last_rendered = len(units) - 1
+            continue
+        raise ValueError("line shape")
+    if not participants:
+        raise ValueError("no participants")
+    if not main_count:
+        raise ValueError("no main tier")
+    head = "参与者 " + "、".join(
+        f"{code} {label}" for code, label in participants.items()
+    )
+    return [head, *units]
+
+
+def _cha_lines(document: Path) -> list[str]:
+    """一份 CHAT CHA 转写 → 单元行（坏回空）。
+
+    .cha 是 CHILDES/CLAN 的
+    CHAT 转写格式（行式）：
+    @UTF8/@Begin 头、
+    @Participants 参与者、
+    @ID 身份行、*XXX 主层
+    话语、%xxx 依赖层注
+    释、@End 尾。参与者代
+    码唯一、主层说话人与
+    @ID 代码逐项对账、依
+    赖层不得悬空、时间戳
+    子弹起不晚于止且渲染
+    时去掉、续行并入上一
+    层；至少一条主层话
+    语。只渲染不做媒体播
+    放。编码走
+    decode_local_text 单
+    点；文件封顶 64MiB，
+    行/字数封顶同 EXB。未
+    知形态整份拒绝；不调
+    外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_CHA_LINES:
+        return []
+    if len(text) > _MAX_CHA_TEXT_CHARS:
+        return []
+    try:
+        units = _cha_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"CHAT CHA 转写 {document.stem}", *units]
+    if len(lines) > _MAX_CHA_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_CHA_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_cha(document: Path) -> list[tuple[str, str]]:
+    """展开 CHAT CHA 转写 → [(text, URL)]。
+
+    与 EXB 同缓存口径
+    （ADR-1133）：转写抽
+    成单个纯文本 .txt 进
+    typetype-import-cha
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。行
+    /字数封顶同 EXB。
+    """
+    if not document.name.lower().endswith(CHA_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-cha")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "cha", _cha_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -103558,6 +103832,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_exb(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(CHA_SUFFIXES):
+            # ADR-1133：CHA 抽成单个
+            # 文本进文本组（占原文件在
+            # 队列中的位置）；不存在的
+            # 无从展开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_cha(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
