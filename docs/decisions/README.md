@@ -1163,6 +1163,7 @@
 | 1144 | [FoLiA .folia 导入](./1144-folia-import.md) | 2026-12-31 | accepted |
 | 1145 | [GATE .gate 导入](./1145-gate-import.md) | 2026-12-31 | accepted |
 | 1146 | [TCF .tcf 导入](./1146-tcf-import.md) | 2026-12-31 | accepted |
+| 1147 | [CoNLL .conll 导入](./1147-conll-import.md) | 2027-01-01 | accepted |
 
 ---
 

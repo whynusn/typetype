@@ -2883,6 +2883,14 @@ GATE_SUFFIXES = (".gate",)
 # endswith；形不符整份
 # 拒绝，不调外部工具。
 TCF_SUFFIXES = (".tcf",)
+# CoNLL 后缀（ADR-1147）：
+# .conll 是 CoNLL 列式
+# 标注形（与 .conllu 区
+# 分）。判定一律
+# name.lower().
+# endswith；形不符整份
+# 拒绝，不调外部工具。
+CONLL_SUFFIXES = (".conll",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4757,6 +4765,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出
                 # 的正文占原文件位置。
                 for member_kind, member_url in _expand_tcf(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(CONLL_SUFFIXES):
+                # ADR-1147：夹内 CoNLL
+                # 同顶层口径展开，抽出
+                # 的正文占原文件位置。
+                for member_kind, member_url in _expand_conll(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -104657,6 +104672,132 @@ def _expand_tcf(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "tcf", _tcf_lines(document))
 
 
+# ---- CoNLL 标注展开（ADR-1147） ----
+_MAX_CONLL_LINES = 100_000
+_MAX_CONLL_TEXT_CHARS = 16_000_000
+
+
+def _conll_parse(text: str) -> list[str]:
+    """CoNLL 文本 → 标注行（坏抛 ValueError）。"""
+    units: list[str] = []
+    sentence: list[list[str]] = []
+    columns: int | None = None
+
+    def flush() -> None:
+        if not sentence:
+            return
+        units.append("句子：" + " ".join(row[0] for row in sentence))
+        units.append("标注：" + " ".join("/".join(row) for row in sentence))
+        sentence.clear()
+
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            flush()
+            continue
+        if line.startswith("#"):
+            flush()
+            note = " ".join(line[1:].split())
+            if not note or not note.isprintable():
+                raise ValueError("comment")
+            units.append(f"注释：{note}")
+            continue
+        fields = line.split()
+        if fields[0] == "-DOCSTART-":
+            flush()
+            if len(fields) > 1 and any(not field.isprintable() for field in fields):
+                raise ValueError("docstart")
+            units.append("文档开始")
+            continue
+        if not 2 <= len(fields) <= 8:
+            raise ValueError("columns")
+        if columns is None:
+            columns = len(fields)
+        elif len(fields) != columns:
+            raise ValueError("columns mismatch")
+        if any(not field.isprintable() for field in fields):
+            raise ValueError("printable")
+        sentence.append(fields)
+    flush()
+    if columns is None:
+        raise ValueError("no tokens")
+    return units
+
+
+def _conll_lines(document: Path) -> list[str]:
+    """一份 CoNLL 标注 → 标注行（坏回空）。
+
+    .conll 是 CoNLL 共享
+    任务的列式标注形（与
+    .conllu 的 CoNLL-U
+    区分）：每行一个词元、
+    空格分列（词元在首
+    列，其余为词性/组块/
+    实体等标注列），空行
+    分句，-DOCSTART- 分
+    文档，# 行是注释。严
+    格对账：全文件列数一
+    致且在 2–8 列、至少
+    一句词元；单列纯文本
+    与列数不齐整份拒绝。
+    渲染逐句正文与逐词元
+    标注，只渲染不做 NLP
+    分析。编码走
+    decode_local_text 单
+    点；文件封顶 64MiB，
+    行/字数封顶同 TCF。
+    未知形态整份拒绝；不
+    调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_CONLL_LINES:
+        return []
+    if len(text) > _MAX_CONLL_TEXT_CHARS:
+        return []
+    try:
+        units = _conll_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"CoNLL 标注 {document.stem}", *units]
+    if len(lines) > _MAX_CONLL_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_CONLL_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_conll(document: Path) -> list[tuple[str, str]]:
+    """展开 CoNLL 标注 → [(text, URL)]。
+
+    与 TCF 同缓存口径
+    （ADR-1147）：标注抽
+    成单个纯文本 .txt 进
+    typetype-import-conll
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。
+    行/字数封顶同 TCF。
+    """
+    if not document.name.lower().endswith(CONLL_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-conll")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "conll", _conll_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -107425,6 +107566,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_tcf(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(CONLL_SUFFIXES):
+            # ADR-1147：CoNLL 抽成单
+            # 个文本进文本组（占原文
+            # 件在队列中的位置）；不
+            # 存在的无从展开、不按后
+            # 缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_conll(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
