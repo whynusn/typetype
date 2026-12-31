@@ -1154,6 +1154,7 @@
 | 1135 | [ANVIL .anvil 导入](./1135-anvil-import.md) | 2026-12-31 | accepted |
 | 1136 | [HTK 标签 .lab 导入](./1136-lab-import.md) | 2026-12-31 | accepted |
 | 1137 | [TIMIT 对齐 .phn/.wrd 导入](./1137-timit-import.md) | 2026-12-31 | accepted |
+| 1138 | [FLExText .flextext 导入](./1138-flextext-import.md) | 2026-12-31 | accepted |
 
 ---
 

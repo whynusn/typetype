@@ -2813,6 +2813,12 @@ LAB_SUFFIXES = (".lab",)
 # 一律 name.lower().endswith；
 # 形不符整份拒绝，不调外部工具。
 TIMIT_SUFFIXES = (".phn", ".wrd")
+# FLExText 后缀（ADR-1138）：
+# .flextext 是 FLEx 隔行
+# 对照导出（XML）。判定
+# 一律 name.lower().endswith；
+# 形不符整份拒绝，不调外部工具。
+FLEXTEXT_SUFFIXES = (".flextext",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4624,6 +4630,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 对齐同顶层口径展开，抽
                 # 出的正文占原文件位置。
                 for member_kind, member_url in _expand_timit(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(FLEXTEXT_SUFFIXES):
+                # ADR-1138：夹内 FLExText
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_flextext(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -102054,6 +102067,272 @@ def _expand_timit(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "timit", _timit_lines(document))
 
 
+# ---- FLExText 隔行对照展开（ADR-1138） ----
+_MAX_FLEXTEXT_LINES = 100_000
+_MAX_FLEXTEXT_TEXT_CHARS = 16_000_000
+_MAX_FLEXTEXT_ELEMENTS = 200_000
+_FLEXTEXT_ITEM_TYPES = frozenset(
+    {
+        "title",
+        "comment",
+        "source",
+        "txt",
+        "gls",
+        "punct",
+        "pos",
+        "cf",
+        "hn",
+        "msa",
+        "variantTypes",
+        "note",
+    }
+)
+
+
+def _flextext_parse(text: str) -> list[str]:
+    """FLExText 文本 → 单元行（坏抛 ValueError）。"""
+    if "<!ENTITY" in text:
+        raise ValueError("entity")
+    stripped = re.sub(r"^\s*<\?xml[^>]*\?>", "", text, count=1)
+    stripped = re.sub(r"<!DOCTYPE[^\[]*(\[[^\]]*\])?\s*>", "", stripped, count=1)
+    try:
+        root = ElementTree.fromstring(stripped.encode("utf-8"))
+    except (ElementTree.ParseError, ValueError) as exc:
+        raise ValueError("xml") from exc
+    if sum(1 for _ in root.iter()) > _MAX_FLEXTEXT_ELEMENTS:
+        raise ValueError("elements")
+    if root.tag != "document":
+        raise ValueError("root")
+    if (root.text or "").strip():
+        raise ValueError("root text")
+
+    def children_of(node, allowed):
+        seen = []
+        for child in node:
+            if child.tag not in allowed:
+                raise ValueError("unknown child")
+            if (child.tail or "").strip():
+                raise ValueError("tail text")
+            seen.append(child)
+        return seen
+
+    def no_text(node):
+        if (node.text or "").strip():
+            raise ValueError("unexpected text")
+
+    def clean(value):
+        value = " ".join((value or "").split())
+        if value and not value.isprintable():
+            raise ValueError("text printable")
+        return value
+
+    def item_value(node):
+        if len(node):
+            raise ValueError("item shape")
+        item_type = node.get("type")
+        if item_type not in _FLEXTEXT_ITEM_TYPES:
+            raise ValueError("item type")
+        value = clean(node.text)
+        if not value:
+            raise ValueError("item empty")
+        return item_type, value
+
+    def items_of(node, allowed_tags):
+        pairs = []
+        for child in children_of(node, allowed_tags):
+            if child.tag == "item":
+                pairs.append(item_value(child))
+        return pairs
+
+    def first_of(pairs, item_type):
+        for kind, value in pairs:
+            if kind == item_type:
+                return value
+        return None
+
+    def word_text(node):
+        no_text(node)
+        pairs = []
+        morphs = []
+        for child in children_of(node, ("item", "morphemes")):
+            if child.tag == "item":
+                pairs.append(item_value(child))
+            else:
+                no_text(child)
+                for morph in children_of(child, ("morph",)):
+                    no_text(morph)
+                    morph_pairs = items_of(morph, ("item",))
+                    morph_txt = first_of(morph_pairs, "txt")
+                    if morph_txt is None:
+                        raise ValueError("morph txt")
+                    morphs.append(morph_txt)
+        txt = first_of(pairs, "txt")
+        punct = first_of(pairs, "punct")
+        if (txt is None) == (punct is None):
+            raise ValueError("word txt/punct")
+        return txt or punct, first_of(pairs, "gls"), punct is not None
+
+    units: list[str] = []
+    phrase_count = 0
+    texts = children_of(root, ("interlinear-text",))
+    if not texts:
+        raise ValueError("no interlinear-text")
+    for interlinear in texts:
+        no_text(interlinear)
+        paragraphs_nodes = []
+        for child in children_of(interlinear, ("item", "languages", "paragraphs")):
+            if child.tag == "item":
+                item_type, value = item_value(child)
+                if item_type == "title":
+                    units.append(f"标题：{value}")
+                elif item_type in ("comment", "source", "note"):
+                    units.append(f"说明：{value}")
+                else:
+                    raise ValueError("text item type")
+            elif child.tag == "languages":
+                no_text(child)
+                for language in children_of(child, ("language",)):
+                    if len(language) or (language.text or "").strip():
+                        raise ValueError("language shape")
+                    if not clean(language.get("lang")):
+                        raise ValueError("language lang")
+            else:
+                paragraphs_nodes.append(child)
+        if len(paragraphs_nodes) != 1:
+            raise ValueError("paragraphs count")
+        paragraphs = paragraphs_nodes[0]
+        no_text(paragraphs)
+        paragraph_nodes = children_of(paragraphs, ("paragraph",))
+        if not paragraph_nodes:
+            raise ValueError("no paragraph")
+        for paragraph in paragraph_nodes:
+            no_text(paragraph)
+            phrases_nodes = children_of(paragraph, ("phrases",))
+            if len(phrases_nodes) != 1:
+                raise ValueError("phrases count")
+            phrases = phrases_nodes[0]
+            no_text(phrases)
+            phrase_nodes = children_of(phrases, ("phrase",))
+            if not phrase_nodes:
+                raise ValueError("no phrase")
+            for phrase in phrase_nodes:
+                no_text(phrase)
+                pairs = []
+                words_nodes = []
+                for child in children_of(phrase, ("item", "words")):
+                    if child.tag == "item":
+                        pairs.append(item_value(child))
+                    else:
+                        words_nodes.append(child)
+                if len(words_nodes) > 1:
+                    raise ValueError("words count")
+                words = []
+                if words_nodes:
+                    no_text(words_nodes[0])
+                    for word in children_of(words_nodes[0], ("word",)):
+                        words.append(word_text(word))
+                phrase_txt = first_of(pairs, "txt")
+                if phrase_txt is None:
+                    if not words:
+                        raise ValueError("phrase empty")
+                    joined = ""
+                    for surface, _gloss, is_punct in words:
+                        if joined and not is_punct:
+                            joined += " "
+                        joined += surface
+                    phrase_txt = joined
+                units.append(phrase_txt)
+                glossed = [
+                    f"{surface}={gloss}" for surface, gloss, _is_punct in words if gloss
+                ]
+                if glossed:
+                    units.append("  词注：" + "；".join(glossed))
+                phrase_gls = first_of(pairs, "gls")
+                if phrase_gls is not None:
+                    units.append(f"  译文：{phrase_gls}")
+                phrase_count += 1
+    if not phrase_count:
+        raise ValueError("no phrase")
+    return units
+
+
+def _flextext_lines(document: Path) -> list[str]:
+    """一份 FLExText → 单元行（坏回空）。
+
+    .flextext 是 FLEx 隔
+    行对照导出（XML）：
+    document 根、interlinear-
+    text 篇、paragraphs/
+    paragraph/phrases/
+    phrase 层级、phrase 与
+    word 的 item（txt/
+    gls/punct 等类型）逐
+    项对账，word 恰有 txt
+    或 punct 之一，至少一
+    个 phrase。逐 phrase
+    渲染原文、词注与译
+    文，只渲染不做词典/
+    语法分析。编码走
+    decode_local_text 单
+    点、XML 声明与
+    DOCTYPE 剥掉再解析、
+    ENTITY 拒绝；文件封
+    顶 64MiB，行/字数封
+    顶同 TIMIT。未知形态
+    整份拒绝；不调外部
+    工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_FLEXTEXT_LINES:
+        return []
+    if len(text) > _MAX_FLEXTEXT_TEXT_CHARS:
+        return []
+    try:
+        units = _flextext_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"FLExText 隔行对照 {document.stem}", *units]
+    if len(lines) > _MAX_FLEXTEXT_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_FLEXTEXT_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_flextext(document: Path) -> list[tuple[str, str]]:
+    """展开 FLExText → [(text, URL)]。
+
+    与 TIMIT 同缓存口径
+    （ADR-1138）：隔行对
+    照抽成单个纯文本
+    .txt 进 typetype-
+    import-flextext 缓
+    存；坏文件/形态对不
+    上回 []，调用方按空
+    包承接。只读本地文
+    件，不调外部工具。
+    行/字数封顶同
+    TIMIT。
+    """
+    if not document.name.lower().endswith(FLEXTEXT_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-flextext")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "flextext", _flextext_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -104723,6 +105002,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_timit(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(FLEXTEXT_SUFFIXES):
+            # ADR-1138：FLExText 抽成
+            # 单个文本进文本组（占原
+            # 文件在队列中的位置）；
+            # 不存在的无从展开、不按
+            # 后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_flextext(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
