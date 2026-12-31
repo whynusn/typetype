@@ -1161,6 +1161,7 @@
 | 1142 | [brat .ann 导入](./1142-brat-import.md) | 2026-12-31 | accepted |
 | 1143 | [NAF .naf 导入](./1143-naf-import.md) | 2026-12-31 | accepted |
 | 1144 | [FoLiA .folia 导入](./1144-folia-import.md) | 2026-12-31 | accepted |
+| 1145 | [GATE .gate 导入](./1145-gate-import.md) | 2026-12-31 | accepted |
 
 ---
 

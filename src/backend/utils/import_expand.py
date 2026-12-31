@@ -2868,6 +2868,13 @@ NAF_SUFFIXES = (".naf",)
 # endswith；形不符整份
 # 拒绝，不调外部工具。
 FOLIA_SUFFIXES = (".folia",)
+# GATE 后缀（ADR-1145）：
+# .gate 是 GATE XML
+# 标注形。判定一律
+# name.lower().
+# endswith；形不符整份
+# 拒绝，不调外部工具。
+GATE_SUFFIXES = (".gate",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4728,6 +4735,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出
                 # 的正文占原文件位置。
                 for member_kind, member_url in _expand_folia(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(GATE_SUFFIXES):
+                # ADR-1145：夹内 GATE
+                # 同顶层口径展开，抽出
+                # 的正文占原文件位置。
+                for member_kind, member_url in _expand_gate(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -104116,6 +104130,245 @@ def _expand_folia(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "folia", _folia_lines(document))
 
 
+# ---- GATE 标注展开（ADR-1145） ----
+_MAX_GATE_LINES = 100_000
+_MAX_GATE_TEXT_CHARS = 16_000_000
+_MAX_GATE_ELEMENTS = 200_000
+
+
+def _gate_parse(text: str) -> list[str]:
+    """GATE 文本 → 标注行（坏抛 ValueError）。"""
+    if "<!ENTITY" in text:
+        raise ValueError("entity")
+    stripped = re.sub(r"^\s*<\?xml[^>]*\?>", "", text, count=1)
+    stripped = re.sub(r"<!DOCTYPE[^\[]*(\[[^\]]*\])?\s*>", "", stripped, count=1)
+    try:
+        root = ElementTree.fromstring(stripped.encode("utf-8"))
+    except (ElementTree.ParseError, ValueError) as exc:
+        raise ValueError("xml") from exc
+    if sum(1 for _ in root.iter()) > _MAX_GATE_ELEMENTS:
+        raise ValueError("elements")
+
+    def local(node):
+        if node.tag.startswith("{"):
+            raise ValueError("namespace")
+        return node.tag
+
+    def children_of(node, allowed):
+        seen = []
+        for child in node:
+            if local(child) not in allowed or (child.tail or "").strip():
+                raise ValueError("child")
+            seen.append(child)
+        return seen
+
+    def no_text(node):
+        if (node.text or "").strip():
+            raise ValueError("unexpected text")
+
+    def clean(value):
+        value = " ".join((value or "").split())
+        if value and not value.isprintable():
+            raise ValueError("printable")
+        return value
+
+    def required(node, name):
+        value = clean(node.get(name))
+        if not value:
+            raise ValueError("attr")
+        return value
+
+    def as_int(value):
+        if not value.isdigit():
+            raise ValueError("int")
+        return int(value)
+
+    def features_of(parent):
+        pairs = []
+        seen = set()
+        for feature in children_of(parent, ("Feature",)):
+            no_text(feature)
+            parts = children_of(feature, ("Name", "Value"))
+            if [local(part) for part in parts] != ["Name", "Value"]:
+                raise ValueError("feature shape")
+            values = []
+            for part in parts:
+                if len(part):
+                    raise ValueError("feature text shape")
+                clean(part.get("className"))
+                values.append(clean(part.text))
+            if not values[0] or values[0] in seen:
+                raise ValueError("feature name")
+            seen.add(values[0])
+            pairs.append((values[0], values[1]))
+        return pairs
+
+    if local(root) != "GateDocument":
+        raise ValueError("root")
+    no_text(root)
+    clean(root.get("version"))
+    layers = children_of(
+        root, ("GateDocumentFeatures", "TextWithNodes", "AnnotationSet")
+    )
+    names = [local(node) for node in layers]
+    if names.count("TextWithNodes") != 1 or "AnnotationSet" not in names:
+        raise ValueError("layers")
+    text_index = names.index("TextWithNodes")
+    if names[:text_index] not in ([], ["GateDocumentFeatures"]):
+        raise ValueError("layer order")
+    if any(name != "AnnotationSet" for name in names[text_index + 1 :]):
+        raise ValueError("layer order")
+
+    units: list[str] = []
+    if text_index == 1:
+        doc_features = features_of(layers[0])
+        if not doc_features:
+            raise ValueError("doc features empty")
+        for key, value in doc_features:
+            units.append(f"文档特征 {key}={value}")
+
+    text_layer = layers[text_index]
+    body_parts = [text_layer.text or ""]
+    node_offsets: dict[int, int] = {}
+    offset = len(body_parts[0])
+    for child in text_layer:
+        if local(child) != "Node" or len(child) or (child.text or "").strip():
+            raise ValueError("node shape")
+        node_id = as_int(required(child, "id"))
+        if node_id in node_offsets:
+            raise ValueError("node dup")
+        node_offsets[node_id] = offset
+        tail = child.tail or ""
+        body_parts.append(tail)
+        offset += len(tail)
+    body = "".join(body_parts)
+    if len(node_offsets) < 2 or not clean(body):
+        raise ValueError("body")
+    if min(node_offsets.values()) != 0 or max(node_offsets.values()) != len(body):
+        raise ValueError("node span")
+    units.insert(0, f"正文：{clean(body)}")
+
+    seen_sets: set[str] = set()
+    total = 0
+    for annotation_set in layers[text_index + 1 :]:
+        no_text(annotation_set)
+        set_name = clean(annotation_set.get("Name"))
+        if set_name in seen_sets:
+            raise ValueError("set dup")
+        seen_sets.add(set_name)
+        annotations = children_of(annotation_set, ("Annotation",))
+        if not annotations:
+            raise ValueError("set empty")
+        seen_ids: set[int] = set()
+        seen_exact: set[tuple] = set()
+        for annotation in annotations:
+            no_text(annotation)
+            ann_id = as_int(required(annotation, "Id"))
+            if ann_id in seen_ids:
+                raise ValueError("annotation dup id")
+            seen_ids.add(ann_id)
+            kind = required(annotation, "Type")
+            start_id = as_int(required(annotation, "StartNode"))
+            end_id = as_int(required(annotation, "EndNode"))
+            if start_id not in node_offsets or end_id not in node_offsets:
+                raise ValueError("annotation ref")
+            start, end = node_offsets[start_id], node_offsets[end_id]
+            if start >= end:
+                raise ValueError("annotation span")
+            span = clean(body[start:end])
+            if not span:
+                raise ValueError("annotation span text")
+            pairs = features_of(annotation)
+            exact = (kind, start, end, tuple(pairs))
+            if exact in seen_exact:
+                raise ValueError("annotation dup")
+            seen_exact.add(exact)
+            total += 1
+            shown_set = set_name or "默认"
+            line = f"[{shown_set}] {kind} 「{span}」"
+            if pairs:
+                line += " " + " ".join(f"{key}={value}" for key, value in pairs)
+            units.append(line)
+    if not total:
+        raise ValueError("no annotation")
+    return units
+
+
+def _gate_lines(document: Path) -> list[str]:
+    """一份 GATE 标注 → 标注行（坏回空）。
+
+    .gate 是 GATE XML
+    标注形：文档特征、
+    TextWithNodes 正文
+    与 Node 偏移、
+    AnnotationSet 标注
+    经 StartNode/EndNode
+    指节点。严格对账：
+    层序固定、Node id
+    唯一且首尾钉住正文、
+    标注 Id 集内唯一、
+    节点引用存在且跨度
+    非空、特征名不重复。
+    渲染正文与逐条标注，
+    只渲染不做 NLP
+    分析。编码走
+    decode_local_text 单
+    点、XML 声明与
+    DOCTYPE 剥掉、ENTITY
+    拒绝；文件封顶
+    64MiB，行/字数封顶同
+    FoLiA。未知形态整份
+    拒绝；不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_GATE_LINES:
+        return []
+    if len(text) > _MAX_GATE_TEXT_CHARS:
+        return []
+    try:
+        units = _gate_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"GATE 标注 {document.stem}", *units]
+    if len(lines) > _MAX_GATE_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_GATE_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_gate(document: Path) -> list[tuple[str, str]]:
+    """展开 GATE 标注 → [(text, URL)]。
+
+    与 FoLiA 同缓存口径
+    （ADR-1145）：标注抽
+    成单个纯文本 .txt 进
+    typetype-import-gate
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。
+    行/字数封顶同 FoLiA。
+    """
+    if not document.name.lower().endswith(GATE_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-gate")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "gate", _gate_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -106862,6 +107115,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_folia(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(GATE_SUFFIXES):
+            # ADR-1145：GATE 抽成单
+            # 个文本进文本组（占原文
+            # 件在队列中的位置）；不
+            # 存在的无从展开、不按后
+            # 缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_gate(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
