@@ -2912,6 +2912,13 @@ CONLLX_SUFFIXES = (".conllx",)
 # endswith；形不符整份
 # 拒绝，不调外部工具。
 CONLL09_SUFFIXES = (".conll09",)
+# IOB 后缀（ADR-1151）：
+# .iob/.iob2 是序列标注
+# 形。判定一律
+# name.lower().endswith；
+# 形不符整份拒绝，不调
+# 外部工具。
+IOB_SUFFIXES = (".iob2", ".iob")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4814,6 +4821,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出
                 # 的正文占原文件位置。
                 for member_kind, member_url in _expand_conll09(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(IOB_SUFFIXES):
+                # ADR-1151：夹内 IOB 同
+                # 顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_iob(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -105304,6 +105318,146 @@ def _expand_conll09(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "conll09", _conll09_lines(document))
 
 
+# ---- IOB 序列标注展开（ADR-1151） ----
+_MAX_IOB_LINES = 100_000
+_MAX_IOB_TEXT_CHARS = 16_000_000
+_IOB_LABEL_RE = re.compile(r"O|[BI]-[A-Z][A-Z0-9]*(?:[-_][A-Z0-9]+)*")
+
+
+def _iob_parse(text: str, strict: bool) -> list[str]:
+    """IOB 文本 → 标注行（坏抛 ValueError）。"""
+    units: list[str] = []
+    sentence: list[list[str]] = []
+    width: int | None = None
+
+    def flush() -> None:
+        if not sentence:
+            return
+        previous = "O"
+        for row in sentence:
+            label = row[-1]
+            if strict and label.startswith("I-"):
+                kind = label[2:]
+                if previous not in (f"B-{kind}", f"I-{kind}"):
+                    raise ValueError("iob2 orphan I")
+            previous = label
+        units.append("句子：" + " ".join(row[0] for row in sentence))
+        units.append("标注：" + " ".join("/".join(row) for row in sentence))
+        sentence.clear()
+
+    for raw in text.splitlines():
+        line = raw.rstrip("\r")
+        if not line.strip():
+            flush()
+            continue
+        if line == "-DOCSTART-" or line.startswith("-DOCSTART- "):
+            flush()
+            fields = line.split(" ")
+            if any(not field or not field.isprintable() for field in fields):
+                raise ValueError("docstart")
+            units.append("文档：" + " ".join(fields))
+            continue
+        fields = line.split("\t") if "\t" in line else line.split(" ")
+        if len(fields) not in (2, 3):
+            raise ValueError("columns")
+        if width is None:
+            width = len(fields)
+        elif len(fields) != width:
+            raise ValueError("width mix")
+        if any(not field or not field.isprintable() for field in fields):
+            raise ValueError("field")
+        if any(any(ch.isspace() for ch in field) for field in fields):
+            raise ValueError("field space")
+        if fields[0] == "-DOCSTART-":
+            raise ValueError("docstart token")
+        if not _IOB_LABEL_RE.fullmatch(fields[-1]):
+            raise ValueError("label")
+        sentence.append(fields)
+    flush()
+    if not any(unit.startswith("句子：") for unit in units):
+        raise ValueError("no tokens")
+    return units
+
+
+def _iob_lines(document: Path) -> list[str]:
+    """一份 IOB 标注 → 标注行（坏回空）。
+
+    .iob/.iob2 是序列标注
+    形（与 .conll 列式依存
+    区分）：每行一个词元，
+    制表符或单空格分两列
+    （词元/标签）或三列
+    （词元/词性/标签），空
+    行分句，-DOCSTART- 行
+    分文档。标签为 O 或
+    B-/I- 加大写类型。严格
+    对账：全文件列数一致、
+    字段非空无空白、标签形
+    合规；.iob2 另要求 I-
+    必须紧跟同类型 B-/I-
+    （孤 I 整份拒绝），.iob
+    按 IOB1 口径放行 I- 起
+    块。列数不齐、标签小写
+    或缺前缀、孤 I（iob2）
+    整份拒绝。渲染逐句正文
+    与逐词元标注，只渲染不
+    做实体分析。编码走
+    decode_local_text 单
+    点；文件封顶 64MiB，
+    行/字数封顶同 CoNLL-2009。
+    未知形态整份拒绝；不调
+    外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_IOB_LINES:
+        return []
+    if len(text) > _MAX_IOB_TEXT_CHARS:
+        return []
+    strict = document.name.lower().endswith(".iob2")
+    try:
+        units = _iob_parse(text, strict)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"IOB 标注 {document.stem}", *units]
+    if len(lines) > _MAX_IOB_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_IOB_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_iob(document: Path) -> list[tuple[str, str]]:
+    """展开 IOB 标注 → [(text, URL)]。
+
+    与 CoNLL-2009 同缓存口
+    径（ADR-1151）：标注抽
+    成单个纯文本 .txt 进
+    typetype-import-iob
+    缓存；坏文件/形态对不
+    上回 []，调用方按空包
+    承接。只读本地文件，不
+    调外部工具。行/字数封
+    顶同 CoNLL-2009。
+    """
+    if not document.name.lower().endswith(IOB_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-iob")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "iob", _iob_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -108116,6 +108270,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_conll09(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(IOB_SUFFIXES):
+            # ADR-1151：IOB 抽成单个
+            # 文本进文本组（占原文件
+            # 在队列中的位置）；不存
+            # 在的无从展开、不按后缀
+            # 照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_iob(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
