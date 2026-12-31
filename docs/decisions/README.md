@@ -1156,6 +1156,7 @@
 | 1137 | [TIMIT 对齐 .phn/.wrd 导入](./1137-timit-import.md) | 2026-12-31 | accepted |
 | 1138 | [FLExText .flextext 导入](./1138-flextext-import.md) | 2026-12-31 | accepted |
 | 1139 | [LIFT .lift 导入](./1139-lift-import.md) | 2026-12-31 | accepted |
+| 1140 | [SFM .sfm 导入](./1140-sfm-import.md) | 2026-12-31 | accepted |
 
 ---
 

@@ -2827,6 +2827,15 @@ FLEXTEXT_SUFFIXES = (".flextext",)
 # endswith；形不符整份
 # 拒绝，不调外部工具。
 LIFT_SUFFIXES = (".lift",)
+# SFM 后缀（ADR-1140）：
+# .sfm 是 Standard Format
+# Markers 标记记录
+# （Toolbox/FLEx 词典与
+# 隔行文本）。判定一律
+# name.lower().endswith；
+# 形不符整份拒绝，不调
+# 外部工具。
+SFM_SUFFIXES = (".sfm",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4649,9 +4658,16 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 continue
             if entry.name.lower().endswith(LIFT_SUFFIXES):
                 # ADR-1139：夹内 LIFT 同
-                # 顶层口径展开，抽出的正
-                # 文占原文件位置。
+                # 顶层口径展开，抽出的
+                # 正文占原文件位置。
                 for member_kind, member_url in _expand_lift(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(SFM_SUFFIXES):
+                # ADR-1140：夹内 SFM 同
+                # 顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_sfm(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -102745,6 +102761,233 @@ def _expand_lift(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "lift", _lift_lines(document))
 
 
+# ---- SFM 标记记录展开（ADR-1140） ----
+_MAX_SFM_LINES = 100_000
+_MAX_SFM_TEXT_CHARS = 16_000_000
+_SFM_FIELD_RE = re.compile(r"\\(_[A-Za-z]+|[A-Za-z][A-Za-z0-9]*)(?:[ \t]+(.*))?$")
+_SFM_LABELS = {
+    "lc": "引文形",
+    "hm": "同形编号",
+    "ps": "词性",
+    "ge": "释义（英）",
+    "gn": "释义（国）",
+    "gv": "释义（地方）",
+    "de": "定义（英）",
+    "dn": "定义（国）",
+    "dv": "定义（地方）",
+    "xe": "例句",
+    "xn": "例译（国）",
+    "xv": "例译（地方）",
+    "xr": "例句出处",
+    "rf": "出处",
+    "va": "变体",
+    "ve": "变体释义（英）",
+    "vn": "变体释义（国）",
+    "vv": "变体释义（地方）",
+    "se": "子词条",
+    "sn": "义项号",
+    "ph": "发音",
+    "bw": "借词来源",
+    "et": "词源",
+    "ec": "词源注",
+    "cf": "参见",
+    "sy": "同义词",
+    "an": "反义词",
+    "nt": "注",
+    "us": "用法",
+    "ue": "用法（英）",
+    "un": "用法（国）",
+    "uv": "用法（地方）",
+    "sc": "学名",
+    "sd": "语义域",
+    "mr": "形态",
+    "ms": "形态注",
+    "mn": "形态注（国）",
+    "mv": "形态注（地方）",
+    "pdl": "范式标签",
+    "pdv": "范式形",
+    "sg": "单数",
+    "pl": "复数",
+    "rd": "重叠形",
+    "th": "主题",
+    "li": "字面义（英）",
+    "ln": "字面义（国）",
+    "lv": "字面义（地方）",
+    "oe": "旧义（英）",
+    "on": "旧义（国）",
+    "ov": "旧义（地方）",
+    "rt": "词根",
+    "tx": "原文",
+    "mb": "语素切分",
+    "gl": "逐词释义",
+    "ft": "意译",
+}
+# 只对账不渲染：日期与媒体引用不是正文。
+_SFM_SKIP_MARKERS = frozenset({"dt", "pc", "sf"})
+_SFM_CONTENT_MARKERS = frozenset(
+    {"ps", "ge", "gn", "gv", "de", "dn", "dv", "se", "tx", "ft"}
+)
+
+
+def _sfm_parse(text: str) -> list[str]:
+    """SFM 文本 → 记录行（坏抛 ValueError）。"""
+    records: list[list[list[str]]] = []
+    current: list[list[str]] = []
+
+    def close_record() -> None:
+        nonlocal current
+        if current:
+            records.append(current)
+            current = []
+
+    for raw_line in text.splitlines():
+        line = raw_line.rstrip()
+        if not line.strip():
+            close_record()
+            continue
+        if line.startswith("\\"):
+            match = _SFM_FIELD_RE.match(line)
+            if match is None:
+                raise ValueError("field shape")
+            marker = match.group(1)
+            value = match.group(2) or ""
+            if not marker.startswith("_"):
+                marker = marker.lower()
+                if marker in ("lx", "ref") and current:
+                    # 无空行分隔时记录标记同样开新记录。
+                    close_record()
+            current.append([marker, value])
+            continue
+        if not current:
+            raise ValueError("continuation without field")
+        current[-1][1] += " " + line.strip()
+    close_record()
+    if not records:
+        raise ValueError("no record")
+
+    def clean(value: str) -> str:
+        value = " ".join(value.split())
+        if value and not value.isprintable():
+            raise ValueError("text printable")
+        return value
+
+    units: list[str] = []
+    record_count = 0
+    for index, record in enumerate(records):
+        fields = [(marker, clean(value)) for marker, value in record]
+        if fields[0][0].startswith("_"):
+            # 文件头记录只许在首条、只含下划线标记。
+            if index != 0 or fields[0][0] != "_sh":
+                raise ValueError("header position")
+            if any(not marker.startswith("_") for marker, _v in fields):
+                raise ValueError("header marker")
+            continue
+        start, head = fields[0]
+        if start not in ("lx", "ref") or not head:
+            raise ValueError("record start")
+        rendered: list[str] = []
+        has_content = False
+        for marker, value in fields[1:]:
+            if marker.startswith("_"):
+                raise ValueError("header marker in record")
+            if marker in ("lx", "ref"):
+                raise ValueError("nested record start")
+            if not value:
+                raise ValueError("field empty")
+            if marker in _SFM_SKIP_MARKERS:
+                continue
+            label = _SFM_LABELS.get(marker)
+            if label is None:
+                raise ValueError("unknown marker")
+            if marker in _SFM_CONTENT_MARKERS:
+                has_content = True
+            rendered.append(f"  {label}：{value}")
+        if not has_content:
+            raise ValueError("record without content")
+        units.append(head if start == "lx" else f"参照：{head}")
+        units.extend(rendered)
+        record_count += 1
+    if not record_count:
+        raise ValueError("no entry")
+    return units
+
+
+def _sfm_lines(document: Path) -> list[str]:
+    """一份 SFM → 记录行（坏回空）。
+
+    .sfm 是 Standard
+    Format Markers 标记
+    记录（Toolbox/FLEx
+    词典与隔行文本的交
+    换形）：空行分记录、
+    \\lx 词条或 \\ref 参
+    照开记录、字段标记
+    走 MDF/文本白名单、
+    续行并回上一字段、
+    首条 \\_sh 文件头只
+    对账不渲染。逐记录
+    渲染词头/参照与词
+    性、释义、定义、例
+    句、原文、意译，只
+    渲染不做词典编辑或
+    形态分析。编码走
+    decode_local_text
+    单点；文件封顶
+    64MiB，行/字数封顶
+    同 LIFT。未知标记/
+    形态整份拒绝；不调
+    外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_SFM_LINES:
+        return []
+    if len(text) > _MAX_SFM_TEXT_CHARS:
+        return []
+    try:
+        units = _sfm_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"SFM 标记记录 {document.stem}", *units]
+    if len(lines) > _MAX_SFM_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_SFM_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_sfm(document: Path) -> list[tuple[str, str]]:
+    """展开 SFM → [(text, URL)]。
+
+    与 LIFT 同缓存口径
+    （ADR-1140）：标记
+    记录抽成单个纯文本
+    .txt 进 typetype-
+    import-sfm 缓存；坏
+    文件/形态对不上回
+    []，调用方按空包承
+    接。只读本地文件，
+    不调外部工具。行/字
+    数封顶同 LIFT。
+    """
+    if not document.name.lower().endswith(SFM_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-sfm")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "sfm", _sfm_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -105436,6 +105679,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_lift(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(SFM_SUFFIXES):
+            # ADR-1140：SFM 抽成单个
+            # 文本进文本组（占原文件
+            # 在队列中的位置）；不存
+            # 在的无从展开、不按后缀
+            # 照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_sfm(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
