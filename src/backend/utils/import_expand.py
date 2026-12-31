@@ -2898,6 +2898,13 @@ CONLL_SUFFIXES = (".conll",)
 # endswith；形不符整份
 # 拒绝，不调外部工具。
 MRG_SUFFIXES = (".mrg",)
+# CoNLL-X 后缀（ADR-1149）：
+# .conllx 是 CoNLL-X
+# 依存句法标注形。判定
+# 一律 name.lower().
+# endswith；形不符整份
+# 拒绝，不调外部工具。
+CONLLX_SUFFIXES = (".conllx",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4786,6 +4793,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出
                 # 的正文占原文件位置。
                 for member_kind, member_url in _expand_mrg(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(CONLLX_SUFFIXES):
+                # ADR-1149：夹内 CoNLL-X
+                # 同顶层口径展开，抽出
+                # 的正文占原文件位置。
+                for member_kind, member_url in _expand_conllx(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -104951,6 +104965,160 @@ def _expand_mrg(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "mrg", _mrg_lines(document))
 
 
+# ---- CoNLL-X 标注展开（ADR-1149） ----
+_MAX_CONLLX_LINES = 100_000
+_MAX_CONLLX_TEXT_CHARS = 16_000_000
+
+
+def _conllx_parse(text: str) -> list[str]:
+    """CoNLL-X 文本 → 标注行（坏抛 ValueError）。"""
+    units: list[str] = []
+    sentence: list[list[str]] = []
+
+    def flush() -> None:
+        if not sentence:
+            return
+        count = len(sentence)
+        roots = 0
+        for row in sentence:
+            token_id = int(row[0])
+            head = int(row[6])
+            if head > count or head == token_id:
+                raise ValueError("head")
+            if head == 0:
+                roots += 1
+                if row[7].lower() != "root":
+                    raise ValueError("root deprel")
+            elif row[7].lower() == "root":
+                raise ValueError("root head")
+            if row[8] != "_":
+                phead = int(row[8])
+                if phead > count or phead == token_id:
+                    raise ValueError("phead")
+        if roots != 1:
+            raise ValueError("roots")
+        units.append("句子：" + " ".join(row[1] for row in sentence))
+        rendered = []
+        for row in sentence:
+            item = "/".join(
+                [row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7]]
+            )
+            if row[8] != "_":
+                item += f"/{row[8]}/{row[9]}"
+            rendered.append(item)
+        units.append("标注：" + " ".join(rendered))
+        sentence.clear()
+
+    for raw in text.splitlines():
+        if not raw.strip():
+            flush()
+            continue
+        fields = raw.rstrip("\r").split("\t")
+        if len(fields) != 10:
+            raise ValueError("columns")
+        if any(not field or not field.isprintable() for field in fields):
+            raise ValueError("field")
+        if any(field != field.strip() for field in fields):
+            raise ValueError("field space")
+        if fields[0] != str(len(sentence) + 1):
+            raise ValueError("id sequence")
+        if fields[1] == "_" or fields[7] == "_":
+            raise ValueError("form/deprel")
+        if fields[5] != "_" and any(not part for part in fields[5].split("|")):
+            raise ValueError("feats")
+        if not fields[6].isdigit():
+            raise ValueError("head digits")
+        if (fields[8] == "_") != (fields[9] == "_"):
+            raise ValueError("phead/pdeprel pair")
+        if fields[8] != "_" and not fields[8].isdigit():
+            raise ValueError("phead digits")
+        sentence.append(fields)
+    flush()
+    if not units:
+        raise ValueError("no tokens")
+    return units
+
+
+def _conllx_lines(document: Path) -> list[str]:
+    """一份 CoNLL-X 标注 → 标注行（坏回空）。
+
+    .conllx 是 CoNLL-X
+    依存句法标注形（与
+    .conll 列式、.conllu
+    的 CoNLL-U 区分）：每
+    行一个词元、制表符分
+    十列（ID/FORM/LEMMA/
+    CPOSTAG/POSTAG/FEATS/
+    HEAD/DEPREL/PHEAD/
+    PDEPREL），空行分句。
+    严格对账：恰十列、ID
+    逐句从 1 递增、FORM 与
+    DEPREL 非下划线、FEATS
+    为下划线或竖线分段、
+    HEAD/PHEAD 在句内且不
+    指向自身、每句恰一个
+    HEAD 为 0 的 root、
+    PHEAD 与 PDEPREL 同有
+    同无；空格分列、列数
+    不齐、ID 跳号、双根或
+    无根整份拒绝。渲染逐
+    句正文与逐词元标注，
+    只渲染不做句法分析。
+    编码走 decode_local_text
+    单点；文件封顶 64MiB，
+    行/字数封顶同 MRG。未
+    知形态整份拒绝；不调
+    外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_CONLLX_LINES:
+        return []
+    if len(text) > _MAX_CONLLX_TEXT_CHARS:
+        return []
+    try:
+        units = _conllx_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"CoNLL-X 标注 {document.stem}", *units]
+    if len(lines) > _MAX_CONLLX_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_CONLLX_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_conllx(document: Path) -> list[tuple[str, str]]:
+    """展开 CoNLL-X 标注 → [(text, URL)]。
+
+    与 MRG 同缓存口径
+    （ADR-1149）：标注抽
+    成单个纯文本 .txt 进
+    typetype-import-conllx
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。
+    行/字数封顶同 MRG。
+    """
+    if not document.name.lower().endswith(CONLLX_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-conllx")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "conllx", _conllx_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -107741,6 +107909,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_mrg(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(CONLLX_SUFFIXES):
+            # ADR-1149：CoNLL-X 抽成单
+            # 个文本进文本组（占原文
+            # 件在队列中的位置）；不
+            # 存在的无从展开、不按后
+            # 缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_conllx(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
