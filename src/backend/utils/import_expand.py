@@ -2875,6 +2875,14 @@ FOLIA_SUFFIXES = (".folia",)
 # endswith；形不符整份
 # 拒绝，不调外部工具。
 GATE_SUFFIXES = (".gate",)
+# TCF 后缀（ADR-1146）：
+# .tcf 是 WebLicht
+# Text Corpus Format
+# 标注形。判定一律
+# name.lower().
+# endswith；形不符整份
+# 拒绝，不调外部工具。
+TCF_SUFFIXES = (".tcf",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4742,6 +4750,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出
                 # 的正文占原文件位置。
                 for member_kind, member_url in _expand_gate(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(TCF_SUFFIXES):
+                # ADR-1146：夹内 TCF
+                # 同顶层口径展开，抽出
+                # 的正文占原文件位置。
+                for member_kind, member_url in _expand_tcf(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -104369,6 +104384,279 @@ def _expand_gate(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "gate", _gate_lines(document))
 
 
+# ---- TCF 标注展开（ADR-1146） ----
+_MAX_TCF_LINES = 100_000
+_MAX_TCF_TEXT_CHARS = 16_000_000
+_MAX_TCF_ELEMENTS = 200_000
+_TCF_NS = "{http://www.dspin.de/data}"
+
+
+def _tcf_parse(text: str) -> list[str]:
+    """TCF 文本 → 标注行（坏抛 ValueError）。"""
+    if "<!ENTITY" in text:
+        raise ValueError("entity")
+    stripped = re.sub(r"^\s*<\?xml[^>]*\?>", "", text, count=1)
+    stripped = re.sub(r"<!DOCTYPE[^\[]*(\[[^\]]*\])?\s*>", "", stripped, count=1)
+    try:
+        root = ElementTree.fromstring(stripped.encode("utf-8"))
+    except (ElementTree.ParseError, ValueError) as exc:
+        raise ValueError("xml") from exc
+    if sum(1 for _ in root.iter()) > _MAX_TCF_ELEMENTS:
+        raise ValueError("elements")
+
+    def local(node):
+        tag = node.tag
+        if tag.startswith(_TCF_NS):
+            return tag[len(_TCF_NS) :]
+        if tag.startswith("{"):
+            raise ValueError("namespace")
+        return tag
+
+    def children_of(node, allowed):
+        seen = []
+        for child in node:
+            if local(child) not in allowed or (child.tail or "").strip():
+                raise ValueError("child")
+            seen.append(child)
+        return seen
+
+    def no_text(node):
+        if (node.text or "").strip():
+            raise ValueError("unexpected text")
+
+    def clean(value):
+        value = " ".join((value or "").split())
+        if value and not value.isprintable():
+            raise ValueError("printable")
+        return value
+
+    def required(node, name):
+        value = clean(node.get(name))
+        if not value:
+            raise ValueError("attr")
+        return value
+
+    if local(root) != "D-Spin":
+        raise ValueError("root")
+    no_text(root)
+    clean(root.get("version"))
+    layers = children_of(root, ("MetaData", "TextCorpus"))
+    names = [local(node) for node in layers]
+    if names not in (["TextCorpus"], ["MetaData", "TextCorpus"]):
+        raise ValueError("layers")
+    units: list[str] = []
+    if names[0] == "MetaData":
+        for node in layers[0].iter():
+            local(node)
+            value = clean(node.text)
+            for attr in node.attrib.values():
+                clean(attr)
+            if value and local(node) in ("source", "title"):
+                units.append(f"元数据 {local(node)}={value}")
+    corpus = layers[-1]
+    no_text(corpus)
+    lang = clean(corpus.get("lang"))
+    order = ("text", "tokens", "sentences", "lemmas", "POStags", "namedEntities")
+    corpus_layers = children_of(corpus, order)
+    layer_names = [local(node) for node in corpus_layers]
+    if (
+        layer_names[:2] != ["text", "tokens"]
+        or len(set(layer_names)) != len(layer_names)
+        or layer_names != sorted(layer_names, key=order.index)
+    ):
+        raise ValueError("corpus layers")
+    by_name = {local(node): node for node in corpus_layers}
+    text_node = by_name["text"]
+    if len(text_node):
+        raise ValueError("text shape")
+    body = clean(text_node.text)
+    if not body:
+        raise ValueError("body")
+    units.insert(0, f"正文：{body}" + (f"（{lang}）" if lang else ""))
+
+    tokens: dict[str, str] = {}
+    token_order: list[str] = []
+    tokens_node = by_name["tokens"]
+    no_text(tokens_node)
+    for token in children_of(tokens_node, ("token",)):
+        if len(token):
+            raise ValueError("token shape")
+        token_id = required(token, "ID")
+        value = clean(token.text)
+        if not value or token_id in tokens:
+            raise ValueError("token dup")
+        tokens[token_id] = value
+        token_order.append(token_id)
+    if not tokens:
+        raise ValueError("tokens empty")
+    units.append("词元：" + " ".join(tokens[token_id] for token_id in token_order))
+
+    def refs(node):
+        values = required(node, "tokenIDs").split()
+        if (
+            not values
+            or len(set(values)) != len(values)
+            or any(value not in tokens for value in values)
+        ):
+            raise ValueError("token refs")
+        return values
+
+    def span(values):
+        return " ".join(tokens[value] for value in values)
+
+    seen_ids: set[str] = set()
+
+    def claim(node):
+        value = required(node, "ID")
+        if value in seen_ids:
+            raise ValueError("id dup")
+        seen_ids.add(value)
+        return value
+
+    if "sentences" in by_name:
+        node = by_name["sentences"]
+        no_text(node)
+        seen_spans = set()
+        for sentence in children_of(node, ("sentence",)):
+            if len(sentence) or (sentence.text or "").strip():
+                raise ValueError("sentence shape")
+            claim(sentence)
+            values = refs(sentence)
+            key = tuple(values)
+            if key in seen_spans:
+                raise ValueError("sentence dup")
+            seen_spans.add(key)
+            units.append(f"句子：{span(values)}")
+        if not seen_spans:
+            raise ValueError("sentences empty")
+    if "lemmas" in by_name:
+        node = by_name["lemmas"]
+        no_text(node)
+        count = 0
+        for lemma in children_of(node, ("lemma",)):
+            if len(lemma):
+                raise ValueError("lemma shape")
+            claim(lemma)
+            values = refs(lemma)
+            value = clean(lemma.text)
+            if not value:
+                raise ValueError("lemma empty")
+            units.append(f"词元形 {span(values)} → {value}")
+            count += 1
+        if not count:
+            raise ValueError("lemmas empty")
+    if "POStags" in by_name:
+        node = by_name["POStags"]
+        no_text(node)
+        tagset = clean(node.get("tagset"))
+        count = 0
+        for tag in children_of(node, ("tag",)):
+            if len(tag):
+                raise ValueError("tag shape")
+            claim(tag)
+            values = refs(tag)
+            value = clean(tag.text)
+            if not value:
+                raise ValueError("tag empty")
+            prefix = f"词性[{tagset}]" if tagset else "词性"
+            units.append(f"{prefix} {span(values)} = {value}")
+            count += 1
+        if not count:
+            raise ValueError("tags empty")
+    if "namedEntities" in by_name:
+        node = by_name["namedEntities"]
+        no_text(node)
+        count = 0
+        seen_exact = set()
+        for entity in children_of(node, ("entity",)):
+            if len(entity) or (entity.text or "").strip():
+                raise ValueError("entity shape")
+            claim(entity)
+            values = refs(entity)
+            kind = required(entity, "class")
+            exact = (kind, tuple(values))
+            if exact in seen_exact:
+                raise ValueError("entity dup")
+            seen_exact.add(exact)
+            units.append(f"实体 {kind} 「{span(values)}」")
+            count += 1
+        if not count:
+            raise ValueError("entities empty")
+    return units
+
+
+def _tcf_lines(document: Path) -> list[str]:
+    """一份 TCF 标注 → 标注行（坏回空）。
+
+    .tcf 是 WebLicht
+    Text Corpus Format
+    （D-Spin 命名空间）：
+    正文、词元与句子/
+    词元形/词性/实体层
+    经 tokenIDs 指词元。
+    严格对账：层序固定、
+    词元 ID 唯一、引用
+    存在且不重复、标注
+    ID 唯一。渲染正文与
+    逐层标注，只渲染不
+    做 NLP 分析。编码走
+    decode_local_text 单
+    点、XML 声明与
+    DOCTYPE 剥掉、ENTITY
+    拒绝；文件封顶
+    64MiB，行/字数封顶同
+    GATE。未知形态整份
+    拒绝；不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_TCF_LINES:
+        return []
+    if len(text) > _MAX_TCF_TEXT_CHARS:
+        return []
+    try:
+        units = _tcf_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"TCF 标注 {document.stem}", *units]
+    if len(lines) > _MAX_TCF_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_TCF_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_tcf(document: Path) -> list[tuple[str, str]]:
+    """展开 TCF 标注 → [(text, URL)]。
+
+    与 GATE 同缓存口径
+    （ADR-1146）：标注抽
+    成单个纯文本 .txt 进
+    typetype-import-tcf
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。
+    行/字数封顶同 GATE。
+    """
+    if not document.name.lower().endswith(TCF_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-tcf")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "tcf", _tcf_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -107126,6 +107414,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_gate(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(TCF_SUFFIXES):
+            # ADR-1146：TCF 抽成单
+            # 个文本进文本组（占原文
+            # 件在队列中的位置）；不
+            # 存在的无从展开、不按后
+            # 缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_tcf(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
