@@ -2764,6 +2764,13 @@ TRN_SUFFIXES = (".trn",)
 # name.lower().endswith；形不
 # 符整份拒绝，不调外部工具。
 TEXTGRID_SUFFIXES = (".textgrid",)
+# EAF 后缀（ADR-1131）：
+# .eaf 是 ELAN 标注（XML，
+# 时间槽/层/标注逐项对账）。
+# 判定一律
+# name.lower().endswith；形不
+# 符整份拒绝，不调外部工具。
+EAF_SUFFIXES = (".eaf",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4526,6 +4533,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_textgrid(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(EAF_SUFFIXES):
+                # ADR-1131：夹内 EAF 同
+                # 顶层口径展开，抽出的正
+                # 文占原文件位置。
+                for member_kind, member_url in _expand_eaf(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -100327,6 +100341,306 @@ def _expand_textgrid(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "textgrid", _textgrid_lines(document))
 
 
+# ---- EAF 展开（ADR-1131） ----
+_MAX_EAF_LINES = 100_000
+_MAX_EAF_TEXT_CHARS = 16_000_000
+_MAX_EAF_ELEMENTS = 200_000
+
+
+def _eaf_parse(text: str) -> list[str]:
+    """EAF 文本 → 单元行（坏抛 ValueError）。"""
+    if "<!ENTITY" in text:
+        raise ValueError("entity")
+    stripped = re.sub(r"^\s*<\?xml[^>]*\?>", "", text, count=1)
+    stripped = re.sub(r"<!DOCTYPE[^>\[]*(\[[^\]]*\])?\s*>", "", stripped, count=1)
+    try:
+        root = ElementTree.fromstring(stripped.encode("utf-8"))
+    except (ElementTree.ParseError, ValueError) as exc:
+        raise ValueError("xml") from exc
+    if sum(1 for _ in root.iter()) > _MAX_EAF_ELEMENTS:
+        raise ValueError("elements")
+    if root.tag != "ANNOTATION_DOCUMENT":
+        raise ValueError("root")
+    fmt = root.get("FORMAT", "")
+    if fmt not in ("2.7", "2.8", "3.0") or root.get("VERSION") != fmt:
+        raise ValueError("format")
+    if (root.text or "").strip():
+        raise ValueError("root text")
+    ranks = {
+        "HEADER": 0,
+        "TIME_ORDER": 1,
+        "TIER": 2,
+        "LINGUISTIC_TYPE": 3,
+        "LOCALE": 4,
+        "LANGUAGE": 5,
+        "CONSTRAINT": 6,
+        "CONTROLLED_VOCABULARY": 7,
+        "LEXICON_REF": 8,
+        "EXTERNAL_REF": 9,
+    }
+    children = list(root)
+    seen_rank = -1
+    for child in children:
+        if child.tag not in ranks or ranks[child.tag] < seen_rank:
+            raise ValueError("child order")
+        seen_rank = ranks[child.tag]
+        if (child.tail or "").strip():
+            raise ValueError("tail text")
+    headers = [c for c in children if c.tag == "HEADER"]
+    orders = [c for c in children if c.tag == "TIME_ORDER"]
+    tiers = [c for c in children if c.tag == "TIER"]
+    ling_types = [c for c in children if c.tag == "LINGUISTIC_TYPE"]
+    if len(headers) != 1 or len(orders) != 1 or not tiers or not ling_types:
+        raise ValueError("sections")
+    header = headers[0]
+    if header.get("TIME_UNITS", "milliseconds") != "milliseconds":
+        raise ValueError("time units")
+    if (header.text or "").strip():
+        raise ValueError("header text")
+    for child in header:
+        if child.tag not in (
+            "MEDIA_DESCRIPTOR",
+            "LINKED_FILE_DESCRIPTOR",
+            "PROPERTY",
+        ):
+            raise ValueError("header child")
+        if len(child) or (child.tail or "").strip():
+            raise ValueError("header child shape")
+        if child.tag == "PROPERTY" and not (child.get("NAME") or "").strip():
+            raise ValueError("property name")
+        if child.tag != "PROPERTY" and (child.text or "").strip():
+            raise ValueError("descriptor text")
+    slots: dict[str, int | None] = {}
+    last_value: int | None = None
+    order = orders[0]
+    if (order.text or "").strip() or not len(order):
+        raise ValueError("time order")
+    for slot in order:
+        if slot.tag != "TIME_SLOT" or len(slot):
+            raise ValueError("time slot")
+        if (slot.text or "").strip() or (slot.tail or "").strip():
+            raise ValueError("time slot text")
+        slot_id = (slot.get("TIME_SLOT_ID") or "").strip()
+        raw_value = slot.get("TIME_VALUE")
+        if not slot_id or slot_id in slots:
+            raise ValueError("time slot id")
+        if raw_value is None:
+            slots[slot_id] = None
+            continue
+        if not raw_value.isdigit():
+            raise ValueError("time value")
+        value = int(raw_value)
+        if last_value is not None and value < last_value:
+            raise ValueError("time order values")
+        last_value = value
+        slots[slot_id] = value
+    stereotypes: set[str] = set()
+    for child in children:
+        if child.tag != "CONSTRAINT":
+            continue
+        name = (child.get("STEREOTYPE") or "").strip()
+        if (
+            name
+            not in (
+                "Time_Subdivision",
+                "Symbolic_Subdivision",
+                "Symbolic_Association",
+                "Included_In",
+            )
+            or name in stereotypes
+        ):
+            raise ValueError("stereotype")
+        if not (child.get("DESCRIPTION") or "").strip() or len(child):
+            raise ValueError("constraint shape")
+        stereotypes.add(name)
+    alignable_by_type: dict[str, bool] = {}
+    for ling in ling_types:
+        type_id = (ling.get("LINGUISTIC_TYPE_ID") or "").strip()
+        alignable = ling.get("TIME_ALIGNABLE")
+        if not type_id or type_id in alignable_by_type:
+            raise ValueError("linguistic type id")
+        if alignable not in ("true", "false") or len(ling):
+            raise ValueError("linguistic type shape")
+        if (ling.text or "").strip():
+            raise ValueError("linguistic type text")
+        constraint = ling.get("CONSTRAINTS")
+        if constraint is not None and constraint not in stereotypes:
+            raise ValueError("linguistic constraint")
+        graphic = ling.get("GRAPHIC_REFERENCES")
+        if graphic is not None and graphic not in ("true", "false"):
+            raise ValueError("graphic references")
+        alignable_by_type[type_id] = alignable == "true"
+    tier_ids: set[str] = set()
+    for tier in tiers:
+        tier_id = (tier.get("TIER_ID") or "").strip()
+        if not tier_id or tier_id in tier_ids:
+            raise ValueError("tier id")
+        tier_ids.add(tier_id)
+    annotation_ids: set[str] = set()
+    parsed_tiers: list[tuple[str, str, list[tuple[str, str, str, str]]]] = []
+    for tier in tiers:
+        tier_id = (tier.get("TIER_ID") or "").strip()
+        type_ref = (tier.get("LINGUISTIC_TYPE_REF") or "").strip()
+        if type_ref not in alignable_by_type:
+            raise ValueError("tier type ref")
+        parent = (tier.get("PARENT_REF") or "").strip()
+        if parent and (parent not in tier_ids or parent == tier_id):
+            raise ValueError("tier parent")
+        participant = " ".join((tier.get("PARTICIPANT") or "").split())
+        if (tier.text or "").strip():
+            raise ValueError("tier text")
+        items: list[tuple[str, str, str, str]] = []
+        kinds: set[str] = set()
+        for annotation in tier:
+            if annotation.tag != "ANNOTATION" or len(annotation) != 1:
+                raise ValueError("annotation shape")
+            if (annotation.text or "").strip():
+                raise ValueError("annotation text")
+            if (annotation.tail or "").strip():
+                raise ValueError("annotation tail")
+            item = annotation[0]
+            if item.tag not in ("ALIGNABLE_ANNOTATION", "REF_ANNOTATION"):
+                raise ValueError("annotation kind")
+            if (item.text or "").strip() or (item.tail or "").strip():
+                raise ValueError("annotation item text")
+            if len(item) != 1 or item[0].tag != "ANNOTATION_VALUE":
+                raise ValueError("annotation value shape")
+            value_node = item[0]
+            if len(value_node) or (value_node.tail or "").strip():
+                raise ValueError("annotation value children")
+            value = " ".join((value_node.text or "").split())
+            if value and not value.isprintable():
+                raise ValueError("annotation value text")
+            ann_id = (item.get("ANNOTATION_ID") or "").strip()
+            if not ann_id or ann_id in annotation_ids:
+                raise ValueError("annotation id")
+            annotation_ids.add(ann_id)
+            kinds.add(item.tag)
+            if item.tag == "ALIGNABLE_ANNOTATION":
+                if not alignable_by_type[type_ref] or parent:
+                    raise ValueError("alignable tier")
+                ref1 = (item.get("TIME_SLOT_REF1") or "").strip()
+                ref2 = (item.get("TIME_SLOT_REF2") or "").strip()
+                if ref1 not in slots or ref2 not in slots:
+                    raise ValueError("slot ref")
+                start, end = slots[ref1], slots[ref2]
+                if start is not None and end is not None and end < start:
+                    raise ValueError("slot range")
+                if start is not None and end is not None:
+                    label = f"区间 {start / 1000:.3f}–{end / 1000:.3f}"
+                else:
+                    label = f"区间 {ref1}–{ref2}"
+                items.append((ann_id, label, value, ""))
+            else:
+                if alignable_by_type[type_ref] or not parent:
+                    raise ValueError("ref tier")
+                ref = (item.get("ANNOTATION_REF") or "").strip()
+                previous = (item.get("PREVIOUS_ANNOTATION") or "").strip()
+                if not ref or ref == ann_id:
+                    raise ValueError("annotation ref")
+                items.append((ann_id, f"引用 {ref}", value, previous))
+        if len(kinds) > 1:
+            raise ValueError("mixed tier")
+        parsed_tiers.append((tier_id, participant, items))
+    units: list[str] = []
+    labels = 0
+    for tier_id, participant, items in parsed_tiers:
+        tier_units: list[str] = []
+        for ann_id, label, value, previous in items:
+            if previous and previous not in annotation_ids:
+                raise ValueError("previous annotation")
+            if label.startswith("引用 "):
+                ref = label.removeprefix("引用 ")
+                if ref not in annotation_ids:
+                    raise ValueError("annotation ref target")
+            if value:
+                tier_units.append(f"{label}：{value}")
+                labels += 1
+        if tier_units:
+            suffix = f"（{participant}）" if participant else ""
+            units.append(f"层 {tier_id}{suffix}：")
+            units.extend(tier_units)
+    if not labels:
+        raise ValueError("no label")
+    return units
+
+
+def _eaf_lines(document: Path) -> list[str]:
+    """一份 ELAN EAF 标注 → 单元行（坏回空）。
+
+    .eaf 是 ELAN 的标注
+    格式（XML）：
+    ANNOTATION_DOCUMENT
+    根、HEADER 头、
+    TIME_ORDER 时间槽、
+    TIER 层（对齐标注/
+    引用标注）、
+    LINGUISTIC_TYPE 类型
+    声明。槽/层/类型/
+    标注 id 唯一、引用逐
+    项对账、时间值不倒
+    退、空标注跳过但结
+    构照验；至少一条非
+    空标注。只渲染不做
+    媒体播放。编码走
+    decode_local_text 单
+    点、XML 声明剥掉再解
+    析、ENTITY 拒绝；文
+    件封顶 64MiB，行/字
+    数封顶同 TextGrid。
+    未知形态整份拒绝；不
+    调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_EAF_LINES:
+        return []
+    if len(text) > _MAX_EAF_TEXT_CHARS:
+        return []
+    try:
+        units = _eaf_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"ELAN EAF 标注 {document.stem}", *units]
+    if len(lines) > _MAX_EAF_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_EAF_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_eaf(document: Path) -> list[tuple[str, str]]:
+    """展开 ELAN EAF 标注 → [(text, URL)]。
+
+    与 TextGrid 同缓存口
+    径（ADR-1131）：标注
+    抽成单个纯文本 .txt
+    进 typetype-import-eaf
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。行
+    /字数封顶同
+    TextGrid。
+    """
+    if not document.name.lower().endswith(EAF_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-eaf")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "eaf", _eaf_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -102924,6 +103238,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_textgrid(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(EAF_SUFFIXES):
+            # ADR-1131：EAF 抽成单个
+            # 文本进文本组（占原文件在
+            # 队列中的位置）；不存在的
+            # 无从展开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_eaf(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
