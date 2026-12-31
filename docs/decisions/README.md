@@ -1157,6 +1157,7 @@
 | 1138 | [FLExText .flextext 导入](./1138-flextext-import.md) | 2026-12-31 | accepted |
 | 1139 | [LIFT .lift 导入](./1139-lift-import.md) | 2026-12-31 | accepted |
 | 1140 | [SFM .sfm 导入](./1140-sfm-import.md) | 2026-12-31 | accepted |
+| 1141 | [CoNLL-U .conllu 导入](./1141-conllu-import.md) | 2026-12-31 | accepted |
 
 ---
 
