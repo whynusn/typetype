@@ -2757,6 +2757,13 @@ UEM_SUFFIXES = (".uem",)
 # name.lower().endswith；形不
 # 符整份拒绝，不调外部工具。
 TRN_SUFFIXES = (".trn",)
+# TextGrid 后缀（ADR-1130）：
+# .textgrid 是 Praat 标注
+# （ooTextFile 长格式，区间层/
+# 点层逐项对账）。判定一律
+# name.lower().endswith；形不
+# 符整份拒绝，不调外部工具。
+TEXTGRID_SUFFIXES = (".textgrid",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4512,6 +4519,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_trn(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(TEXTGRID_SUFFIXES):
+                # ADR-1130：夹内 TextGrid
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_textgrid(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -100110,6 +100124,209 @@ def _expand_trn(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "trn", _trn_lines(document))
 
 
+# ---- TextGrid 展开（ADR-1130） ----
+_MAX_TEXTGRID_LINES = 100_000
+_MAX_TEXTGRID_TEXT_CHARS = 16_000_000
+
+
+def _textgrid_parse(text: str) -> list[str]:
+    """TextGrid 文本 → 单元行（坏抛 ValueError）。"""
+    rows = [line.strip() for line in text.splitlines() if line.strip()]
+    pos = 0
+
+    def take(expected: str | None = None) -> str:
+        nonlocal pos
+        if pos >= len(rows):
+            raise ValueError("eof")
+        row = rows[pos]
+        pos += 1
+        if expected is not None and row != expected:
+            raise ValueError("shape")
+        return row
+
+    def field(name: str) -> str:
+        row = take()
+        prefix = name + " = "
+        if not row.startswith(prefix):
+            raise ValueError("field")
+        return row[len(prefix) :]
+
+    def number(name: str) -> float:
+        value = field(name)
+        if not value or any(ch not in "0123456789+-.eE" for ch in value):
+            raise ValueError("number")
+        result = float(value)
+        if not math.isfinite(result):
+            raise ValueError("number")
+        return result
+
+    def count(name: str) -> int:
+        value = field(name)
+        if not value.isdigit():
+            raise ValueError("count")
+        result = int(value)
+        if result > _MAX_TEXTGRID_LINES:
+            raise ValueError("count")
+        return result
+
+    def quoted(name: str) -> str:
+        value = field(name)
+        if len(value) < 2 or value[0] != chr(34) or value[-1] != chr(34):
+            raise ValueError("quoted")
+        inner = value[1:-1].replace(chr(34) * 2, chr(0))
+        if chr(34) in inner:
+            raise ValueError("quoted")
+        result = inner.replace(chr(0), chr(34))
+        if not result.isprintable():
+            raise ValueError("quoted")
+        return result
+
+    if take() != "File type = " + chr(34) + "ooTextFile" + chr(34):
+        raise ValueError("header")
+    if take() != "Object class = " + chr(34) + "TextGrid" + chr(34):
+        raise ValueError("header")
+    grid_xmin = number("xmin")
+    grid_xmax = number("xmax")
+    if grid_xmax <= grid_xmin:
+        raise ValueError("range")
+    take("tiers? <exists>")
+    tier_count = count("size")
+    if tier_count < 1:
+        raise ValueError("tiers")
+    take("item []:")
+    units: list[str] = []
+    labels = 0
+    for tier_index in range(1, tier_count + 1):
+        take(f"item [{tier_index}]:")
+        tier_class = quoted("class")
+        if tier_class not in ("IntervalTier", "TextTier"):
+            raise ValueError("tier class")
+        tier_name = quoted("name").strip()
+        if not tier_name:
+            raise ValueError("tier name")
+        tier_xmin = number("xmin")
+        tier_xmax = number("xmax")
+        if tier_xmax <= tier_xmin:
+            raise ValueError("tier range")
+        if tier_xmin < grid_xmin - 1e-9 or tier_xmax > grid_xmax + 1e-9:
+            raise ValueError("tier range")
+        tier_units: list[str] = []
+        if tier_class == "IntervalTier":
+            item_count = count("intervals: size")
+            prev_end: float | None = None
+            for item_index in range(1, item_count + 1):
+                take(f"intervals [{item_index}]:")
+                item_xmin = number("xmin")
+                item_xmax = number("xmax")
+                label = quoted("text").strip()
+                if item_xmax <= item_xmin:
+                    raise ValueError("interval range")
+                if item_xmin < tier_xmin - 1e-9:
+                    raise ValueError("interval range")
+                if item_xmax > tier_xmax + 1e-9:
+                    raise ValueError("interval range")
+                if prev_end is not None and item_xmin < prev_end - 1e-9:
+                    raise ValueError("interval overlap")
+                prev_end = item_xmax
+                if label:
+                    tier_units.append(f"区间 {item_xmin:.3f}–{item_xmax:.3f}：{label}")
+                    labels += 1
+        else:
+            item_count = count("points: size")
+            prev_time: float | None = None
+            for item_index in range(1, item_count + 1):
+                take(f"points [{item_index}]:")
+                moment = number("number")
+                label = quoted("mark").strip()
+                if moment < tier_xmin - 1e-9 or moment > tier_xmax + 1e-9:
+                    raise ValueError("point range")
+                if prev_time is not None and moment < prev_time:
+                    raise ValueError("point order")
+                prev_time = moment
+                if label:
+                    tier_units.append(f"点 {moment:.3f}：{label}")
+                    labels += 1
+        if tier_units:
+            units.append(f"层 {tier_name}：")
+            units.extend(tier_units)
+    if pos != len(rows):
+        raise ValueError("trailing")
+    if not labels:
+        raise ValueError("no label")
+    return units
+
+
+def _textgrid_lines(document: Path) -> list[str]:
+    """一份 Praat TextGrid 标注 → 单元行（坏回空）。
+
+    .textgrid 是 Praat 的
+    标注格式（长格式）：
+    ooTextFile/TextGrid 头、
+    全局 xmin/xmax、size 个
+    item 层（IntervalTier
+    区间层 / TextTier 点层），
+    层名与标注为双引号串
+    （内嵌引号双写）。计数、
+    序号、时间范围与区间
+    不重叠逐项对账，空标注
+    跳过但结构照验；至少一
+    条非空标注。只渲染不做
+    声学分析。编码走
+    decode_local_text 单
+    点；文件封顶 64MiB，行/
+    字数封顶同 TRN。未知形
+    态（含短格式）整份拒
+    绝；不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_TEXTGRID_LINES:
+        return []
+    if len(text) > _MAX_TEXTGRID_TEXT_CHARS:
+        return []
+    try:
+        units = _textgrid_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"Praat TextGrid 标注 {document.stem}", *units]
+    if len(lines) > _MAX_TEXTGRID_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_TEXTGRID_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_textgrid(document: Path) -> list[tuple[str, str]]:
+    """展开 Praat TextGrid 标注 → [(text, URL)]。
+
+    与 TRN 同缓存口径
+    （ADR-1130）：标注抽成
+    单个纯文本 .txt 进
+    typetype-import-textgrid
+    缓存；坏文件/形态对不
+    上回 []，调用方按空包
+    承接。只读本地文件，
+    不调外部工具。行/字数
+    封顶同 TRN。
+    """
+    if not document.name.lower().endswith(TEXTGRID_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-textgrid")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "textgrid", _textgrid_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -102696,6 +102913,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_trn(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(TEXTGRID_SUFFIXES):
+            # ADR-1130：TextGrid 抽成
+            # 单个文本进文本组（占原文
+            # 件在队列中的位置）；不存
+            # 在的无从展开、不按后缀照
+            # 收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_textgrid(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
