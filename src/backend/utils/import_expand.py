@@ -2806,6 +2806,13 @@ ANVIL_SUFFIXES = (".anvil",)
 # 一律 name.lower().endswith；
 # 形不符整份拒绝，不调外部工具。
 LAB_SUFFIXES = (".lab",)
+# TIMIT 对齐后缀（ADR-1137）：
+# .phn/.wrd 是 TIMIT 音素/
+# 词对齐（逐行起/止/标签，
+# 起止为采样点序号）。判定
+# 一律 name.lower().endswith；
+# 形不符整份拒绝，不调外部工具。
+TIMIT_SUFFIXES = (".phn", ".wrd")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4610,6 +4617,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 签同顶层口径展开，抽出
                 # 的正文占原文件位置。
                 for member_kind, member_url in _expand_lab(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(TIMIT_SUFFIXES):
+                # ADR-1137：夹内 TIMIT
+                # 对齐同顶层口径展开，抽
+                # 出的正文占原文件位置。
+                for member_kind, member_url in _expand_timit(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -101938,6 +101952,108 @@ def _expand_lab(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "lab", _lab_lines(document))
 
 
+# ---- TIMIT 对齐展开（ADR-1137） ----
+_MAX_TIMIT_LINES = 100_000
+_MAX_TIMIT_TEXT_CHARS = 16_000_000
+
+
+def _timit_parse(text: str) -> list[str]:
+    """TIMIT 对齐文本 → 单元行（坏抛 ValueError）。"""
+    units: list[str] = []
+    prev_end = 0
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        fields = line.split()
+        if len(fields) != 3:
+            raise ValueError("record shape")
+        if not fields[0].isdigit() or not fields[1].isdigit():
+            raise ValueError("record shape")
+        if not fields[2].isprintable():
+            raise ValueError("label printable")
+        start, end = int(fields[0]), int(fields[1])
+        if end < start or start < prev_end:
+            raise ValueError("sample range")
+        prev_end = end
+        units.append(f"[{start}–{end}] {fields[2]}")
+    if not units:
+        raise ValueError("no segment")
+    return units
+
+
+def _timit_lines(document: Path) -> list[str]:
+    """一份 TIMIT 对齐 → 单元行（坏回空）。
+
+    .phn/.wrd 是 TIMIT
+    对齐格式：逐行「起
+    止 标签」，起止是采
+    样点序号（.phn 标签
+    是音素、.wrd 是词）。
+    起止为非负整数、止
+    不早于起、后段起不
+    早于前段止（不重
+    叠，间隔允许）；每
+    行恰三字段。采样率
+    不在文件内，只渲染
+    采样点区间、不换算
+    秒、不做对齐/识别。
+    编码走 decode_local_text
+    单点；文件封顶 64MiB，
+    行/字数封顶同 LAB。
+    未知形态整份拒绝；不
+    调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_TIMIT_LINES:
+        return []
+    if len(text) > _MAX_TIMIT_TEXT_CHARS:
+        return []
+    try:
+        units = _timit_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    kind_label = "音素" if document.name.lower().endswith(".phn") else "词"
+    lines = [f"TIMIT 对齐 {document.stem}（{kind_label}）", *units]
+    if len(lines) > _MAX_TIMIT_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_TIMIT_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_timit(document: Path) -> list[tuple[str, str]]:
+    """展开 TIMIT 对齐 → [(text, URL)]。
+
+    与 LAB 同缓存口径
+    （ADR-1137）：对齐抽
+    成单个纯文本 .txt 进
+    typetype-import-timit
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。行
+    /字数封顶同 LAB。
+    """
+    if not document.name.lower().endswith(TIMIT_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-timit")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "timit", _timit_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -104596,6 +104712,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_lab(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(TIMIT_SUFFIXES):
+            # ADR-1137：TIMIT 对齐抽
+            # 成单个文本进文本组（占
+            # 原文件在队列中的位
+            # 置）；不存在的无从展
+            # 开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_timit(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
