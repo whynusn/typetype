@@ -2799,6 +2799,13 @@ TRS_SUFFIXES = (".trs",)
 # 律 name.lower().endswith；
 # 形不符整份拒绝，不调外部工具。
 ANVIL_SUFFIXES = (".anvil",)
+# HTK 标签后缀（ADR-1136）：
+# .lab 是 HTK 标签（逐行
+# 起/止/标签或单个标签，
+# 时间以 100ns 计）。判定
+# 一律 name.lower().endswith；
+# 形不符整份拒绝，不调外部工具。
+LAB_SUFFIXES = (".lab",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4596,6 +4603,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_anvil(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(LAB_SUFFIXES):
+                # ADR-1136：夹内 HTK 标
+                # 签同顶层口径展开，抽出
+                # 的正文占原文件位置。
+                for member_kind, member_url in _expand_lab(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -101806,6 +101820,124 @@ def _expand_anvil(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "anvil", _anvil_lines(document))
 
 
+# ---- HTK 标签展开（ADR-1136） ----
+_MAX_LAB_LINES = 100_000
+_MAX_LAB_TEXT_CHARS = 16_000_000
+
+
+def _lab_seconds(units: int) -> str:
+    """100ns 计数 → 秒串（至少三位小数）。"""
+    text = f"{units / 10_000_000:.7f}"
+    text = text.rstrip("0")
+    whole, _, frac = text.partition(".")
+    return f"{whole}.{frac.ljust(3, '0')}"
+
+
+def _lab_parse(text: str) -> list[str]:
+    """HTK 标签文本 → 单元行（坏抛 ValueError）。"""
+    units: list[str] = []
+    timed: bool | None = None
+    prev_end = 0
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        fields = line.split()
+        for field in fields:
+            if not field.isprintable():
+                raise ValueError("label printable")
+        if timed is None:
+            timed = len(fields) >= 3 and fields[0].isdigit() and fields[1].isdigit()
+            if not timed and len(fields) != 1:
+                raise ValueError("record shape")
+        if timed:
+            if len(fields) < 3 or not fields[0].isdigit() or not fields[1].isdigit():
+                raise ValueError("record shape")
+            start, end = int(fields[0]), int(fields[1])
+            if end < start or start < prev_end:
+                raise ValueError("time range")
+            prev_end = end
+            label = fields[2]
+            if len(fields) > 3:
+                label += "（辅：" + "、".join(fields[3:]) + "）"
+            units.append(f"[{_lab_seconds(start)}–{_lab_seconds(end)}] {label}")
+        else:
+            if len(fields) != 1:
+                raise ValueError("record shape")
+            units.append(fields[0])
+    if not units:
+        raise ValueError("no label")
+    return units
+
+
+def _lab_lines(document: Path) -> list[str]:
+    """一份 HTK 标签 → 单元行（坏回空）。
+
+    .lab 是 HTK 标签格式：
+    逐行「起 止 标签
+    [辅标签…]」，起止以
+    100ns 为单位；或逐行
+    单个标签（无时间）。
+    两种形态不混排：带时
+    间时起止为非负整数、
+    止不早于起、后段起不
+    早于前段止（不重叠）。
+    只渲染不做对齐/识别。
+    编码走 decode_local_text
+    单点；文件封顶 64MiB，
+    行/字数封顶同 ANVIL。
+    未知形态整份拒绝；不
+    调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_LAB_LINES:
+        return []
+    if len(text) > _MAX_LAB_TEXT_CHARS:
+        return []
+    try:
+        units = _lab_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"HTK 标签 {document.stem}", *units]
+    if len(lines) > _MAX_LAB_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_LAB_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_lab(document: Path) -> list[tuple[str, str]]:
+    """展开 HTK 标签 → [(text, URL)]。
+
+    与 ANVIL 同缓存口径
+    （ADR-1136）：标签抽
+    成单个纯文本 .txt 进
+    typetype-import-lab
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。行
+    /字数封顶同 ANVIL。
+    """
+    if not document.name.lower().endswith(LAB_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-lab")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "lab", _lab_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -104453,6 +104585,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_anvil(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(LAB_SUFFIXES):
+            # ADR-1136：HTK 标签抽成
+            # 单个文本进文本组（占原
+            # 文件在队列中的位置）；
+            # 不存在的无从展开、不按
+            # 后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_lab(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

@@ -1152,6 +1152,7 @@
 | 1133 | [CHA .cha 导入](./1133-cha-import.md) | 2026-12-31 | accepted |
 | 1134 | [TRS .trs 导入](./1134-trs-import.md) | 2026-12-31 | accepted |
 | 1135 | [ANVIL .anvil 导入](./1135-anvil-import.md) | 2026-12-31 | accepted |
+| 1136 | [HTK 标签 .lab 导入](./1136-lab-import.md) | 2026-12-31 | accepted |
 
 ---
 
