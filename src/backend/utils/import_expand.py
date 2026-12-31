@@ -2792,6 +2792,13 @@ CHA_SUFFIXES = (".cha",)
 # 一律 name.lower().endswith；
 # 形不符整份拒绝，不调外部工具。
 TRS_SUFFIXES = (".trs",)
+# ANVIL 后缀（ADR-1135）：
+# .anvil 是 ANVIL 多模态
+# 标注（XML，轨道/元素/
+# 属性逐项对账）。判定一
+# 律 name.lower().endswith；
+# 形不符整份拒绝，不调外部工具。
+ANVIL_SUFFIXES = (".anvil",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4582,6 +4589,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 顶层口径展开，抽出的正
                 # 文占原文件位置。
                 for member_kind, member_url in _expand_trs(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(ANVIL_SUFFIXES):
+                # ADR-1135：夹内 ANVIL
+                # 同顶层口径展开，抽出的
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_anvil(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -101562,6 +101576,236 @@ def _expand_trs(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "trs", _trs_lines(document))
 
 
+# ---- ANVIL 展开（ADR-1135） ----
+_MAX_ANVIL_LINES = 100_000
+_MAX_ANVIL_TEXT_CHARS = 16_000_000
+_MAX_ANVIL_ELEMENTS = 200_000
+_ANVIL_TRACK_TYPES = frozenset({"primary", "point", "singleton", "span", "subdivision"})
+_ANVIL_INFO_TYPES = frozenset({"String", "Boolean", "Number"})
+
+
+def _anvil_parse(text: str) -> list[str]:
+    """ANVIL 文本 → 单元行（坏抛 ValueError）。"""
+    if "<!ENTITY" in text:
+        raise ValueError("entity")
+    stripped = re.sub(r"^\s*<\?xml[^>]*\?>", "", text, count=1)
+    stripped = re.sub(r"<!DOCTYPE[^\[]*(\[[^\]]*\])?\s*>", "", stripped, count=1)
+    try:
+        root = ElementTree.fromstring(stripped.encode("utf-8"))
+    except (ElementTree.ParseError, ValueError) as exc:
+        raise ValueError("xml") from exc
+    if sum(1 for _ in root.iter()) > _MAX_ANVIL_ELEMENTS:
+        raise ValueError("elements")
+    if root.tag != "annotation":
+        raise ValueError("root")
+    if (root.text or "").strip():
+        raise ValueError("root text")
+
+    def children_of(node, allowed):
+        seen = []
+        for child in node:
+            if child.tag not in allowed:
+                raise ValueError("unknown child")
+            if (child.tail or "").strip():
+                raise ValueError("tail text")
+            seen.append(child)
+        return seen
+
+    def no_text(node):
+        if (node.text or "").strip():
+            raise ValueError("unexpected text")
+
+    def clean(value):
+        value = " ".join((value or "").split())
+        if value and not value.isprintable():
+            raise ValueError("text printable")
+        return value
+
+    def moment(node, attr):
+        raw = node.get(attr)
+        if raw is None or not raw.strip():
+            raise ValueError("time missing")
+        try:
+            value = float(raw)
+        except ValueError as exc:
+            raise ValueError("time shape") from exc
+        if not math.isfinite(value) or value < 0:
+            raise ValueError("time range")
+        return value
+
+    def empty_leaf(node):
+        if len(node) or (node.text or "").strip():
+            raise ValueError("leaf shape")
+
+    top = children_of(root, ("head", "body"))
+    if [c.tag for c in top] != ["head", "body"]:
+        raise ValueError("sections")
+    head, body = top
+    no_text(head)
+    no_text(body)
+    units: list[str] = []
+    spec_count = 0
+    media_count = 0
+    info_keys: set[str] = set()
+    for node in children_of(head, ("specification", "video", "audio", "info")):
+        if node.tag == "specification":
+            empty_leaf(node)
+            spec_count += 1
+            src = clean(node.get("src"))
+            if spec_count > 1 or not src:
+                raise ValueError("specification")
+            units.append(f"规格：{src}")
+        elif node.tag in ("video", "audio"):
+            empty_leaf(node)
+            media_count += 1
+            src = clean(node.get("src"))
+            if media_count > 1 or not src:
+                raise ValueError("media")
+            label = "视频" if node.tag == "video" else "音频"
+            units.append(f"{label}：{src}")
+        else:
+            if len(node):
+                raise ValueError("info shape")
+            key = clean(node.get("key"))
+            info_type = node.get("type", "String")
+            value = clean(node.text)
+            if not key or key in info_keys or not value:
+                raise ValueError("info key/value")
+            if info_type not in _ANVIL_INFO_TYPES:
+                raise ValueError("info type")
+            info_keys.add(key)
+            units.append(f"信息 {key}（{info_type}）：{value}")
+    tracks = children_of(body, ("track",))
+    if not tracks:
+        raise ValueError("no track")
+    track_names: set[str] = set()
+    values = 0
+    for track in tracks:
+        no_text(track)
+        name = clean(track.get("name"))
+        track_type = track.get("type", "primary")
+        if not name or name in track_names:
+            raise ValueError("track name")
+        if track_type not in _ANVIL_TRACK_TYPES:
+            raise ValueError("track type")
+        track_names.add(name)
+        elements = children_of(track, ("el",))
+        if track_type == "singleton" and len(elements) > 1:
+            raise ValueError("singleton count")
+        seen_index: set[int] = set()
+        rendered = []
+        for element in elements:
+            no_text(element)
+            raw_index = (element.get("index") or "").strip()
+            if not raw_index.isdigit():
+                raise ValueError("el index")
+            index = int(raw_index)
+            if index in seen_index:
+                raise ValueError("el index dup")
+            seen_index.add(index)
+            start = moment(element, "start")
+            end = moment(element, "end")
+            if end < start:
+                raise ValueError("el range")
+            if track_type == "point" and end != start:
+                raise ValueError("point range")
+            attrs = []
+            attr_names: set[str] = set()
+            for attr in children_of(element, ("attribute",)):
+                if len(attr):
+                    raise ValueError("attribute shape")
+                attr_name = clean(attr.get("name"))
+                attr_value = clean(attr.text)
+                if not attr_name or attr_name in attr_names or not attr_value:
+                    raise ValueError("attribute name/value")
+                attr_names.add(attr_name)
+                attrs.append(f"{attr_name}={attr_value}")
+                values += 1
+            if not attrs:
+                raise ValueError("el empty")
+            rendered.append((start, end, index, "；".join(attrs)))
+        if not rendered:
+            raise ValueError("track empty")
+        units.append(f"轨道 {name}（{track_type}）：")
+        for start, end, index, attrs_text in sorted(rendered):
+            units.append(f"  #{index} [{start:.3f}–{end:.3f}] {attrs_text}")
+    if not values:
+        raise ValueError("no values")
+    return units
+
+
+def _anvil_lines(document: Path) -> list[str]:
+    """一份 ANVIL 标注 → 单元行（坏回空）。
+
+    .anvil 是 ANVIL 多模态
+    标注格式（XML）：
+    annotation 根、head
+    规格/媒体/信息、body
+    轨道/元素/属性。轨道
+    名与元素 index 唯一、
+    轨道类型与元素时间逐
+    项对账、singleton 至
+    多一元素、point 起止
+    同刻、元素按时间渲
+    染，至少一条属性值。
+    只渲染不做媒体播放。
+    编码走 decode_local_text
+    单点、XML 声明与
+    DOCTYPE 剥掉再解析、
+    ENTITY 拒绝；文件封
+    顶 64MiB，行/字数封
+    顶同 TRS。未知形态整
+    份拒绝；不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_ANVIL_LINES:
+        return []
+    if len(text) > _MAX_ANVIL_TEXT_CHARS:
+        return []
+    try:
+        units = _anvil_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"ANVIL 标注 {document.stem}", *units]
+    if len(lines) > _MAX_ANVIL_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_ANVIL_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_anvil(document: Path) -> list[tuple[str, str]]:
+    """展开 ANVIL 标注 → [(text, URL)]。
+
+    与 TRS 同缓存口径
+    （ADR-1135）：标注抽
+    成单个纯文本 .txt 进
+    typetype-import-anvil
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。行
+    /字数封顶同 TRS。
+    """
+    if not document.name.lower().endswith(ANVIL_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-anvil")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "anvil", _anvil_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -104199,6 +104443,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_trs(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(ANVIL_SUFFIXES):
+            # ADR-1135：ANVIL 抽成单
+            # 个文本进文本组（占原文件
+            # 在队列中的位置）；不存在
+            # 的无从展开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_anvil(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
