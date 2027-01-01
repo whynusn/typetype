@@ -2949,6 +2949,13 @@ CONLL03_SUFFIXES = (".conll03",)
 # 形不符整份拒绝，不调
 # 外部工具。
 CONLL12_SUFFIXES = (".conll12",)
+# PENMAN 后缀（ADR-1156）：
+# .penman 是 AMR 图式
+# 标注形。判定一律
+# name.lower().endswith；
+# 形不符整份拒绝，不调
+# 外部工具。
+PENMAN_SUFFIXES = (".penman",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4890,6 +4897,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 口径展开，抽出的正文
                 # 占原文件位置。
                 for member_kind, member_url in _expand_conll12(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(PENMAN_SUFFIXES):
+                # ADR-1156：夹内
+                # PENMAN 同顶层
+                # 口径展开，抽出的正文
+                # 占原文件位置。
+                for member_kind, member_url in _expand_penman(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -106350,6 +106365,262 @@ def _expand_conll12(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "conll12", _conll12_lines(document))
 
 
+# ---- PENMAN 标注展开（ADR-1156） ----
+_MAX_PENMAN_LINES = 100_000
+_MAX_PENMAN_TEXT_CHARS = 16_000_000
+_PENMAN_VAR_RE = re.compile(r"[a-z][0-9]*")
+_PENMAN_ROLE_RE = re.compile(r":[A-Za-z][A-Za-z0-9-]*(?:~[0-9]+(?:\.[0-9]+)*)?")
+_PENMAN_NUMBER_RE = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")
+_PENMAN_META_RE = re.compile(r"# ::([a-z][a-z0-9-]*) (.+)")
+
+
+def _penman_tokens(text: str) -> list[str]:
+    tokens: list[str] = []
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char.isspace():
+            index += 1
+            continue
+        if char in "()/":
+            tokens.append(char)
+            index += 1
+            continue
+        if char == chr(34):
+            end = index + 1
+            pieces: list[str] = []
+            while end < len(text) and text[end] != chr(34):
+                if text[end] == chr(92):
+                    if end + 1 >= len(text) or text[end + 1] not in (
+                        chr(34),
+                        chr(92),
+                    ):
+                        raise ValueError("escape")
+                    pieces.append(text[end + 1])
+                    end += 2
+                elif text[end] in "\r\n":
+                    raise ValueError("string-newline")
+                else:
+                    pieces.append(text[end])
+                    end += 1
+            if end >= len(text):
+                raise ValueError("string-open")
+            tokens.append(text[index : end + 1])
+            index = end + 1
+            continue
+        end = index
+        while end < len(text) and not text[end].isspace() and text[end] not in "()":
+            end += 1
+        token = text[index:end]
+        if chr(34) in token or token.startswith("#"):
+            raise ValueError("atom")
+        tokens.append(token)
+        index = end
+    return tokens
+
+
+def _penman_parse(text: str) -> list[str]:
+    """PENMAN 文本 → 标注行（坏抛 ValueError）。"""
+    units: list[str] = []
+    blocks: list[list[str]] = []
+    block: list[str] = []
+    for line in text.splitlines():
+        if line.strip():
+            block.append(line.rstrip())
+        elif block:
+            blocks.append(block)
+            block = []
+    if block:
+        blocks.append(block)
+    if not blocks:
+        raise ValueError("empty")
+    for block in blocks:
+        meta: dict[str, str] = {}
+        graph_lines: list[str] = []
+        for line in block:
+            if line.startswith("#"):
+                if graph_lines:
+                    raise ValueError("meta-after-graph")
+                match = _PENMAN_META_RE.fullmatch(line)
+                if match is None:
+                    if not line.startswith("# "):
+                        raise ValueError("comment")
+                    continue
+                key, value = match.group(1), match.group(2).strip()
+                if not value or key in meta:
+                    raise ValueError("meta")
+                if key == "id" and any(char.isspace() for char in value):
+                    raise ValueError("meta-id")
+                meta[key] = value
+            else:
+                graph_lines.append(line)
+        if not graph_lines:
+            raise ValueError("no-graph")
+        tokens = _penman_tokens("\n".join(graph_lines))
+        pos = 0
+        defined: dict[str, str] = {}
+        edges: list[str] = []
+
+        def peek() -> str:
+            return tokens[pos] if pos < len(tokens) else ""
+
+        def take() -> str:
+            nonlocal pos
+            if pos >= len(tokens):
+                raise ValueError("eof")
+            token = tokens[pos]
+            pos += 1
+            return token
+
+        def parse_node(depth: int) -> tuple[str, str]:
+            if depth > 64:
+                raise ValueError("depth")
+            if take() != "(":
+                raise ValueError("open")
+            var = take()
+            if _PENMAN_VAR_RE.fullmatch(var) is None or var in defined:
+                raise ValueError("var")
+            if take() != "/":
+                raise ValueError("slash")
+            concept = take()
+            if (
+                not concept
+                or not (concept[0].isalpha() or concept[0] == "_")
+                or any(not (char.isalnum() or char in "_-.+") for char in concept)
+            ):
+                raise ValueError("concept")
+            defined[var] = concept
+            pending: list[str] = []
+            while peek() != ")":
+                role = take()
+                if _PENMAN_ROLE_RE.fullmatch(role) is None:
+                    raise ValueError("role")
+                if peek() == "(":
+                    child_var, child_concept = parse_node(depth + 1)
+                    pending.append(f"  {var} {role} {child_var} / {child_concept}")
+                    pending.extend(child_edges.pop())
+                else:
+                    value = take()
+                    if value.startswith(chr(34)):
+                        shown = value
+                    elif _PENMAN_NUMBER_RE.fullmatch(value) or value in (
+                        "-",
+                        "+",
+                    ):
+                        shown = value
+                    elif _PENMAN_VAR_RE.fullmatch(value):
+                        if value not in defined or value == var:
+                            raise ValueError("undefined-var")
+                        shown = value
+                    elif (
+                        value
+                        and (value[0].isalpha() or value[0] == "_")
+                        and all(char.isalnum() or char in "_-." for char in value)
+                    ):
+                        shown = value
+                    else:
+                        raise ValueError("value")
+                    pending.append(f"  {var} {role} {shown}")
+            take()
+            child_edges.append(pending)
+            return var, concept
+
+        child_edges: list[list[str]] = []
+        root_var, root_concept = parse_node(0)
+        if pos != len(tokens):
+            raise ValueError("trailing")
+        edges = child_edges.pop()
+        if "id" in meta:
+            units.append(f"图：{meta['id']}")
+        if "snt" in meta:
+            units.append(meta["snt"])
+        units.append(f"  {root_var} / {root_concept}")
+        units.extend(edges)
+    if not units:
+        raise ValueError("empty")
+    return units
+
+
+def _penman_lines(document: Path) -> list[str]:
+    """一份 PENMAN → 标注行（坏回空）。
+
+    .penman 是 AMR 图式
+    标注形（与 .conll12
+    列式共指、.mrg 树形
+    区分）：空行分图，图
+    前可有 # ::id / # ::snt
+    等元数据行，图体为
+    (变量 / 概念 :角色 值
+    ...) 嵌套括号形，值
+    为嵌套节点、已定义变
+    量引用、引号字符串、
+    数字或符号常量。严格
+    对账：变量小写字母加
+    可选数字且图内不重
+    复、变量引用必须已定
+    义、角色冒号形、括号
+    配平且每图恰一个根、
+    元数据不重复；越界整
+    份拒绝。逐图渲染原句
+    与逐边角色，只渲染不
+    做语义分析。编码走
+    decode_local_text 单
+    点；文件封顶 64MiB，
+    行/字数封顶同
+    CoNLL-2012。未知形态
+    整份拒绝；不调外部
+    工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_PENMAN_LINES:
+        return []
+    if len(text) > _MAX_PENMAN_TEXT_CHARS:
+        return []
+    try:
+        units = _penman_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"PENMAN 标注图 {document.stem}", *units]
+    if len(lines) > _MAX_PENMAN_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_PENMAN_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_penman(document: Path) -> list[tuple[str, str]]:
+    """展开 PENMAN → [(text, URL)]。
+
+    与 CoNLL-2012 同缓存
+    口径（ADR-1156）：标
+    注图抽成单个纯文本
+    .txt 进 typetype-
+    import-penman 缓存；
+    坏文件/形态对不上回
+    []，调用方按空包承
+    接。只读本地文件，不
+    调外部工具。行/字数
+    封顶同 CoNLL-2012。
+    """
+    if not document.name.lower().endswith(PENMAN_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-penman")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "penman", _penman_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -109217,6 +109488,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_conll12(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(PENMAN_SUFFIXES):
+            # ADR-1156：PENMAN
+            # 抽成单个文本进文本组
+            # （占原文件在队列中的
+            # 位置）；不存在的无从
+            # 展开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_penman(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
