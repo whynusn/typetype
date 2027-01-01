@@ -314,6 +314,7 @@ from .import_expand import (
     PENMAN_SUFFIXES,
     SDP_SUFFIXES,
     BIO_SUFFIXES,
+    BMES_SUFFIXES,
     TEXTGRID_SUFFIXES,
     TRN_SUFFIXES,
     UEM_SUFFIXES,
@@ -745,7 +746,8 @@ def usage_text(version: str) -> str:
         "  CoNLL-2012 .conll12 抽标注为文本（至多 20 个）、\n"
         "  PENMAN .penman 抽标注为文本（至多 20 个）、\n"
         "  SDP .sdp 抽标注为文本（至多 20 个）、\n"
-        "  BIO .bio 抽标注为文本（至多 20 个）\n"
+        "  BIO .bio 抽标注为文本（至多 20 个）、\n"
+        "  BMES .bmes 抽标注为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -4550,6 +4552,21 @@ def _open_arg_kind(
                 "不上的文件读不出文字）"
             )
         return "bio", None
+    if lowered.endswith(BMES_SUFFIXES):
+        # ADR-1159：BMES 与
+        # BIO 同口径预扫
+        # 分类单点，无可抽文
+        # 字/坏文件明说退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"BMES 里没有可导入的文本: {_echo(arg)}"
+                "（抽标注，损坏或形态对"
+                "不上的文件读不出文字）"
+            )
+        return "bmes", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -4973,6 +4990,7 @@ def evaluate_cli_args(
                 "penman",
                 "sdp",
                 "bio",
+                "bmes",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -5520,6 +5538,8 @@ def evaluate_cli_args(
                 if kind == "sdp"
                 else "BIO"
                 if kind == "bio"
+                else "BMES"
+                if kind == "bmes"
                 else _KIND_LABELS[kind]
             )
             return _error(

@@ -2970,6 +2970,13 @@ SDP_SUFFIXES = (".sdp",)
 # .endswith；形不符整
 # 份拒绝，不调外部工具。
 BIO_SUFFIXES = (".bio",)
+# BMES 后缀（ADR-1159）：
+# .bmes 是 BMES 序列
+# 标注形。判定
+# 一律 name.lower()
+# .endswith；形不符整
+# 份拒绝，不调外部工具。
+BMES_SUFFIXES = (".bmes",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4935,6 +4942,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 展开，抽出的正文占
                 # 原文件位置。
                 for member_kind, member_url in _expand_bio(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(BMES_SUFFIXES):
+                # ADR-1159：夹内
+                # BMES 同顶层口径
+                # 展开，抽出的正文占
+                # 原文件位置。
+                for member_kind, member_url in _expand_bmes(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -106947,6 +106962,182 @@ def _expand_bio(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "bio", _bio_lines(document))
 
 
+# ---- BMES 序列标注展开（ADR-1159） ----
+_MAX_BMES_LINES = 100_000
+_MAX_BMES_TEXT_CHARS = 16_000_000
+_BMES_LABEL_RE = re.compile(r"O|[BMES](?:-[A-Z][A-Z0-9]*(?:[-_][A-Z0-9]+)*)?")
+
+
+def _bmes_parse(text: str) -> list[str]:
+    """BMES 文本 → 标注行（坏抛 ValueError）。"""
+    units: list[str] = []
+    sentence: list[list[str]] = []
+    width: int | None = None
+    typed: bool | None = None
+    spans_total = 0
+
+    def flush() -> None:
+        nonlocal spans_total
+        if not sentence:
+            return
+        open_kind: str | None = None
+        spans: list[tuple[str, list[str]]] = []
+        for row in sentence:
+            label = row[-1]
+            if label == "O":
+                if open_kind is not None:
+                    raise ValueError("bmes unclosed")
+                continue
+            mark = label[0]
+            kind = label[2:] if len(label) > 1 else ""
+            if mark == "B":
+                if open_kind is not None:
+                    raise ValueError("bmes nested B")
+                open_kind = kind
+                spans.append((kind, [row[0]]))
+            elif mark == "M":
+                if open_kind is None or open_kind != kind:
+                    raise ValueError("bmes orphan M")
+                spans[-1][1].append(row[0])
+            elif mark == "E":
+                if open_kind is None or open_kind != kind:
+                    raise ValueError("bmes orphan E")
+                spans[-1][1].append(row[0])
+                open_kind = None
+            else:  # S
+                if open_kind is not None:
+                    raise ValueError("bmes S inside span")
+                spans.append((kind, [row[0]]))
+        if open_kind is not None:
+            raise ValueError("bmes unclosed at end")
+        spans_total += len(spans)
+        units.append(" ".join(row[0] for row in sentence))
+        for kind, tokens in spans:
+            units.append(f"  {kind or '词'}: {' '.join(tokens)}")
+        sentence.clear()
+
+    for raw in text.splitlines():
+        line = raw.rstrip("\r")
+        if not line.strip():
+            flush()
+            continue
+        if line == "-DOCSTART-" or line.startswith("-DOCSTART- "):
+            flush()
+            fields = line.split(" ")
+            if any(not field or not field.isprintable() for field in fields):
+                raise ValueError("docstart")
+            units.append("文档：" + " ".join(fields))
+            continue
+        fields = line.split(chr(9)) if chr(9) in line else line.split(" ")
+        if len(fields) not in (2, 3):
+            raise ValueError("columns")
+        if width is None:
+            width = len(fields)
+        elif len(fields) != width:
+            raise ValueError("width mix")
+        if any(not field or not field.isprintable() for field in fields):
+            raise ValueError("field")
+        if any(any(char.isspace() for char in field) for field in fields):
+            raise ValueError("field space")
+        if fields[0] == "-DOCSTART-":
+            raise ValueError("docstart token")
+        label = fields[-1]
+        if _BMES_LABEL_RE.fullmatch(label) is None:
+            raise ValueError("label")
+        if label != "O":
+            is_typed = len(label) > 1
+            if typed is None:
+                typed = is_typed
+            elif typed != is_typed:
+                raise ValueError("typed mix")
+        sentence.append(fields)
+    flush()
+    if spans_total == 0:
+        raise ValueError("no spans")
+    return units
+
+
+def _bmes_lines(document: Path) -> list[str]:
+    """一份 BMES → 标注行（坏回空）。
+
+    .bmes 是 BMES 序列
+    标注形（与 .bio 的
+    B-/I- 形区分）：每行
+    一个词元，制表符或单
+    空格分两列（词元/标
+    签）或三列（词元/词
+    性/标签），空行分句，
+    -DOCSTART- 行分文
+    档。标签只认 O 或
+    B/M/E/S 加可选大写
+    类型（带类型与裸标全
+    文件不混），B 必须由
+    同类型 M*/E 收口，
+    M/E 必须在打开的片
+    段内，S 独立成段，句
+    末未收口整份拒绝；全
+    文件至少一个片段。严
+    格对账：列数全文件一
+    致、字段非空无空白；
+    越界整份拒绝。逐句渲
+    染原句与逐片段类型，
+    只渲染不做实体分析。
+    编码走
+    decode_local_text 单
+    点；文件封顶 64MiB，
+    行/字数封顶同 BIO。
+    未知形态整份拒绝；不
+    调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_BMES_LINES:
+        return []
+    if len(text) > _MAX_BMES_TEXT_CHARS:
+        return []
+    try:
+        units = _bmes_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"BMES 序列标注 {document.stem}", *units]
+    if len(lines) > _MAX_BMES_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_BMES_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_bmes(document: Path) -> list[tuple[str, str]]:
+    """展开 BMES → [(text, URL)]。
+
+    与 BIO 同缓存口径
+    （ADR-1159）：标注抽
+    成单个纯文本 .txt 进
+    typetype-import-bmes
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。行/
+    字数封顶同 BIO。
+    """
+    if not document.name.lower().endswith(BMES_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-bmes")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "bmes", _bmes_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -109847,6 +110038,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_bio(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(BMES_SUFFIXES):
+            # ADR-1159：BMES 抽
+            # 成单个文本进文本组
+            # （占原文件在队列中的
+            # 位置）；不存在的无从
+            # 展开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_bmes(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
