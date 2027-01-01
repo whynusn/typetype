@@ -3017,6 +3017,11 @@ FASTA_SUFFIXES = (".fasta",)
 # .endswith；形不符整
 # 份拒绝，不调外部工具。
 FASTQ_SUFFIXES = (".fastq",)
+# SAM 后缀（ADR-1166）：.sam 是比对
+# 形。判定一律 name.lower()
+# .endswith；形不符整份拒绝，不调
+# 外部工具。
+SAM_SUFFIXES = (".sam",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -5038,6 +5043,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 径展开，抽出的正文
                 # 占原文件位置。
                 for member_kind, member_url in _expand_fastq(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(SAM_SUFFIXES):
+                # ADR-1166：夹内 SAM 同顶层口径展开，
+                # 抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_sam(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -108167,6 +108178,307 @@ def _expand_fastq(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "fastq", _fastq_lines(document))
 
 
+# ---- SAM 比对展开（ADR-1166） ----
+_MAX_SAM_LINES = 100_000
+_MAX_SAM_TEXT_CHARS = 16_000_000
+_SAM_WRAP = 60
+_SAM_HEADER_CODES = {"HD", "SQ", "RG", "PG", "CO"}
+_SAM_TAG_RE = re.compile(r"[A-Za-z][A-Za-z0-9]")
+_SAM_CIGAR_RE = re.compile(r"(?:[0-9]+[MIDNSHP=X])+")
+_SAM_CIGAR_OP_RE = re.compile(r"([0-9]+)([MIDNSHP=X])")
+_SAM_SEQ_RE = re.compile(r"[A-Za-z=.]+")
+_SAM_FLOAT_RE = re.compile(
+    r"[-+]?(?:[0-9]+\.[0-9]*|\.[0-9]+|[0-9]+)(?:[eE][-+]?[0-9]+)?"
+)
+_SAM_HEX_RE = re.compile(r"(?:[0-9A-Fa-f]{2})+")
+
+
+def _sam_int(value: str, low: int, high: int) -> bool:
+    """规范十进制整数且在范围内。"""
+    if not value.isdigit():
+        return False
+    if len(value) > 1 and value.startswith("0"):
+        return False
+    return low <= int(value) <= high
+
+
+def _sam_signed(value: str) -> bool:
+    """规范带符号十进制整数（无 -0/前导零）。"""
+    body = value[1:] if value.startswith("-") else value
+    if not body.isdigit():
+        return False
+    if len(body) > 1 and body.startswith("0"):
+        return False
+    return value != "-0"
+
+
+def _sam_printable(value: str) -> bool:
+    """可打印、无首尾/双空格。"""
+    return (
+        bool(value)
+        and value.isprintable()
+        and value == value.strip()
+        and "  " not in value
+    )
+
+
+def _sam_rname(value: str) -> bool:
+    """参考序列名形（首字非 * 与 =）。"""
+    return (
+        bool(value)
+        and value[0] not in "*="
+        and all(33 <= ord(char) <= 126 for char in value)
+    )
+
+
+def _sam_header(fields: list[str]) -> str:
+    """SAM 头行 → 渲染行（坏抛 ValueError）。"""
+    code = fields[0][1:]
+    if code not in _SAM_HEADER_CODES or len(fields) < 2:
+        raise ValueError("sam header code")
+    if code == "CO":
+        if len(fields) != 2 or not _sam_printable(fields[1]):
+            raise ValueError("sam header comment")
+        return "@CO " + fields[1]
+    tags: dict[str, str] = {}
+    for field in fields[1:]:
+        tag, sep, value = field.partition(":")
+        if (
+            not sep
+            or _SAM_TAG_RE.fullmatch(tag) is None
+            or tag in tags
+            or not _sam_printable(value)
+        ):
+            raise ValueError("sam header tag")
+        tags[tag] = value
+    if code == "HD" and "VN" not in tags:
+        raise ValueError("sam header version")
+    if code == "SQ" and (
+        "SN" not in tags
+        or not _sam_rname(tags["SN"])
+        or "LN" not in tags
+        or not _sam_int(tags["LN"], 1, 2**31 - 1)
+    ):
+        raise ValueError("sam header sequence")
+    return " ".join(fields)
+
+
+def _sam_optional(field: str) -> str:
+    """可选标签 → 原样（坏抛 ValueError）。"""
+    parts = field.split(":", 2)
+    if len(parts) != 3:
+        raise ValueError("sam optional shape")
+    tag, kind, value = parts
+    if _SAM_TAG_RE.fullmatch(tag) is None or not value:
+        raise ValueError("sam optional tag")
+    if kind == "A":
+        ok = len(value) == 1 and 33 <= ord(value) <= 126
+    elif kind == "i":
+        ok = _sam_signed(value)
+    elif kind == "f":
+        ok = _SAM_FLOAT_RE.fullmatch(value) is not None
+    elif kind == "Z":
+        ok = _sam_printable(value)
+    elif kind == "H":
+        ok = _SAM_HEX_RE.fullmatch(value) is not None
+    elif kind == "B":
+        items = value.split(",")
+        ok = (
+            len(items) >= 2
+            and items[0] in "cCsSiIf"
+            and all(
+                (
+                    _SAM_FLOAT_RE.fullmatch(item) is not None
+                    if items[0] == "f"
+                    else _sam_signed(item)
+                )
+                for item in items[1:]
+            )
+        )
+    else:
+        ok = False
+    if not ok:
+        raise ValueError("sam optional value")
+    return tag
+
+
+def _sam_alignment(fields: list[str]) -> list[str]:
+    """SAM 比对行 → 渲染行（坏抛 ValueError）。"""
+    if len(fields) < 11 or any(not field for field in fields):
+        raise ValueError("sam alignment shape")
+    (
+        qname,
+        flag,
+        rname,
+        pos,
+        mapq,
+        cigar,
+        rnext,
+        pnext,
+        tlen,
+        seq,
+        qual,
+    ) = fields[:11]
+    if (
+        len(qname) > 254
+        or not all(33 <= ord(char) <= 126 and char != "@" for char in qname)
+        or not _sam_int(flag, 0, 65535)
+        or not _sam_int(mapq, 0, 255)
+        or not _sam_signed(tlen)
+    ):
+        raise ValueError("sam alignment head")
+    if rname == "*":
+        if pos != "0" or cigar != "*":
+            raise ValueError("sam unplaced")
+    elif not _sam_rname(rname) or not _sam_int(pos, 1, 2**31 - 1):
+        raise ValueError("sam placed")
+    if cigar != "*" and _SAM_CIGAR_RE.fullmatch(cigar) is None:
+        raise ValueError("sam cigar")
+    if rnext == "*":
+        if pnext != "0":
+            raise ValueError("sam mate unplaced")
+    elif rnext != "=" and not _sam_rname(rnext):
+        raise ValueError("sam mate name")
+    elif not _sam_int(pnext, 0, 2**31 - 1):
+        raise ValueError("sam mate pos")
+    if seq != "*" and _SAM_SEQ_RE.fullmatch(seq) is None:
+        raise ValueError("sam sequence")
+    if qual != "*" and not all(33 <= ord(char) <= 126 for char in qual):
+        raise ValueError("sam quality")
+    if seq == "*" and qual != "*":
+        raise ValueError("sam quality without sequence")
+    if seq != "*" and qual != "*" and len(seq) != len(qual):
+        raise ValueError("sam quality length")
+    if seq != "*" and cigar != "*":
+        query = sum(
+            int(length)
+            for length, op in _SAM_CIGAR_OP_RE.findall(cigar)
+            if op in "MIS=X"
+        )
+        if query != len(seq):
+            raise ValueError("sam cigar length")
+    seen: set[str] = set()
+    for field in fields[11:]:
+        tag = _sam_optional(field)
+        if tag in seen:
+            raise ValueError("sam optional duplicate")
+        seen.add(tag)
+    units = [
+        qname,
+        " ".join(fields[1:9]),
+    ]
+    if seq != "*":
+        for offset in range(0, len(seq), _SAM_WRAP):
+            units.append(seq[offset : offset + _SAM_WRAP])
+    if qual != "*":
+        for offset in range(0, len(qual), _SAM_WRAP):
+            units.append(qual[offset : offset + _SAM_WRAP])
+    if len(fields) > 11:
+        units.append(" ".join(fields[11:]))
+    return units
+
+
+def _sam_parse(text: str) -> list[str]:
+    """SAM 文本 → 比对行（坏抛 ValueError）。"""
+    lines = [raw.rstrip("\r") for raw in text.splitlines()]
+    if not lines or any(not line for line in lines):
+        raise ValueError("sam blank line")
+    units: list[str] = []
+    records = 0
+    for line in lines:
+        fields = line.split("\t")
+        if line.startswith("@"):
+            if records:
+                raise ValueError("sam header after record")
+            units.append(_sam_header(fields))
+        else:
+            records += 1
+            units.extend(_sam_alignment(fields))
+    if not records:
+        raise ValueError("sam no record")
+    return units
+
+
+def _sam_lines(document: Path) -> list[str]:
+    """一份 SAM → 比对行（坏回空）。
+
+    .sam 是比对形：可选
+    @HD/@SQ/@RG/@PG/@CO
+    头行在前，其后每行一
+    条比对，十一个必备字
+    段制表分隔，可选标签
+    TAG:TYPE:VALUE 殿后。
+    严格对账：头标签不重
+    复、@HD 带 VN、@SQ
+    带 SN 与正整数 LN；
+    FLAG/MAPQ 范围、规范
+    整数、未放置时 POS 与
+    CIGAR 须为 0 与 *、伴
+    侣未放置时 PNEXT 为
+    0、CIGAR 形与查询消
+    耗长度对 SEQ、SEQ 与
+    QUAL 等长、可选标签
+    按类型校验且不重复、
+    至少一条比对、空行与
+    头行后置整份拒绝。逐
+    条渲染 QNAME、比对坐
+    标行、SEQ 与 QUAL 各
+    按 60 字折行、标签行，
+    只渲染不做比对换算。
+    编码走 decode_local_text
+    单点；文件封顶
+    64MiB，行/字数封顶同
+    FASTQ。不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_SAM_LINES:
+        return []
+    if len(text) > _MAX_SAM_TEXT_CHARS:
+        return []
+    try:
+        units = _sam_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"SAM 比对句 {document.stem}", *units]
+    if len(lines) > _MAX_SAM_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_SAM_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_sam(document: Path) -> list[tuple[str, str]]:
+    """展开 SAM → [(text, URL)]。
+
+    与 FASTQ 同缓存口径
+    （ADR-1166）：比对抽
+    成单个纯文本 .txt 进
+    typetype-import-sam
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。行/
+    字数封顶同 FASTQ。
+    """
+    if not document.name.lower().endswith(SAM_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-sam")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "sam", _sam_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -111150,6 +111462,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_fastq(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(SAM_SUFFIXES):
+            # ADR-1166：SAM 抽成单个文本进文本组
+            # （占原文件在队列中的位置）；不存在的
+            # 无从展开、不按后缀照收（同 FASTQ）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_sam(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
