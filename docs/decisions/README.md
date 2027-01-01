@@ -1181,6 +1181,7 @@
 | 1162 | [A1/A2 .a1/.a2 导入](./1162-a1a2-import.md) | 2027-01-01 | accepted |
 | 1163 | [PubTator .pubtator 导入](./1163-pubtator-import.md) | 2027-01-01 | accepted |
 | 1164 | [FASTA .fasta 导入](./1164-fasta-import.md) | 2027-01-01 | accepted |
+| 1165 | [FASTQ .fastq 导入](./1165-fastq-import.md) | 2027-01-01 | accepted |
 
 ---
 

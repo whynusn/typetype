@@ -3011,6 +3011,12 @@ PUBTATOR_SUFFIXES = (".pubtator",)
 # .endswith；形不符整
 # 份拒绝，不调外部工具。
 FASTA_SUFFIXES = (".fasta",)
+# FASTQ 后缀（ADR-1165）：
+# .fastq 是测序形。判
+# 定一律 name.lower()
+# .endswith；形不符整
+# 份拒绝，不调外部工具。
+FASTQ_SUFFIXES = (".fastq",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -5024,6 +5030,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 径展开，抽出的正文
                 # 占原文件位置。
                 for member_kind, member_url in _expand_fasta(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(FASTQ_SUFFIXES):
+                # ADR-1165：夹内
+                # FASTQ 同顶层口
+                # 径展开，抽出的正文
+                # 占原文件位置。
+                for member_kind, member_url in _expand_fastq(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -108026,6 +108040,133 @@ def _expand_fasta(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "fasta", _fasta_lines(document))
 
 
+# ---- FASTQ 测序展开（ADR-1165） ----
+_MAX_FASTQ_LINES = 100_000
+_MAX_FASTQ_TEXT_CHARS = 16_000_000
+_FASTQ_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.|:\-]*")
+_FASTQ_SEQ_RE = re.compile(r"(?=.*[A-Za-z])[-A-Za-z]+")
+_FASTQ_WRAP = 60
+
+
+def _fastq_parse(text: str) -> list[str]:
+    """FASTQ 文本 → 测序行（坏抛 ValueError）。"""
+    lines = [raw.rstrip("\r") for raw in text.splitlines()]
+    if not lines or len(lines) % 4:
+        raise ValueError("fastq record shape")
+    units: list[str] = []
+    for start in range(0, len(lines), 4):
+        header_line, sequence, plus, quality = lines[start : start + 4]
+        if not header_line.startswith("@"):
+            raise ValueError("fastq header")
+        body = header_line[1:]
+        ident, sep, description = body.partition(" ")
+        if _FASTQ_ID_RE.fullmatch(ident) is None:
+            raise ValueError("fastq id")
+        if sep and (
+            not description
+            or not description.isprintable()
+            or description != description.strip()
+            or "  " in description
+        ):
+            raise ValueError("fastq description")
+        if _FASTQ_SEQ_RE.fullmatch(sequence) is None:
+            raise ValueError("fastq sequence shape")
+        if plus not in ("+", "+" + body):
+            raise ValueError("fastq plus line")
+        if len(quality) != len(sequence) or not all(
+            33 <= ord(char) <= 126 for char in quality
+        ):
+            raise ValueError("fastq quality shape")
+        units.append(body)
+        for offset in range(0, len(sequence), _FASTQ_WRAP):
+            units.append(sequence[offset : offset + _FASTQ_WRAP])
+        for offset in range(0, len(quality), _FASTQ_WRAP):
+            units.append(quality[offset : offset + _FASTQ_WRAP])
+    if not units:
+        raise ValueError("fastq no record")
+    return units
+
+
+def _fastq_lines(document: Path) -> list[str]:
+    """一份 FASTQ → 测序行（坏回空）。
+
+    .fastq 是测序形：每
+    条记录严格四行——
+    @标识 可选说明、序
+    列行、+ 行（可复述
+    标识与说明）、与序
+    列等长的质量行。严
+    格对账：标识为无空
+    白标识符形、说明可
+    打印且无首尾/双空
+    格、序列行只含字母
+    与连字符缺口且至少
+    一个字母、质量行只
+    含可打印 ASCII 且
+    与序列等长、行数非
+    四的倍数整份拒绝。
+    逐条渲染标识与说
+    明、序列与质量，序
+    列与质量各按 60 字
+    折行，只渲染不做质
+    量换算。编码走
+    decode_local_text 单
+    点；文件封顶 64MiB，
+    行/字数封顶同
+    FASTA。不调外部工
+    具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_FASTQ_LINES:
+        return []
+    if len(text) > _MAX_FASTQ_TEXT_CHARS:
+        return []
+    try:
+        units = _fastq_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"FASTQ 测序句 {document.stem}", *units]
+    if len(lines) > _MAX_FASTQ_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_FASTQ_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_fastq(document: Path) -> list[tuple[str, str]]:
+    """展开 FASTQ → [(text, URL)]。
+
+    与 FASTA 同缓存口径
+    （ADR-1165）：测序
+    抽成单个纯文本 .txt
+    进
+    typetype-import-fastq
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地
+    文件，不调外部工
+    具。行/字数封顶同
+    FASTA。
+    """
+    if not document.name.lower().endswith(FASTQ_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-fastq")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "fastq", _fastq_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -110997,6 +111138,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_fasta(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(FASTQ_SUFFIXES):
+            # ADR-1165：FASTQ
+            # 抽成单个文本进文本
+            # 组（占原文件在队列
+            # 中的位置）；不存在
+            # 的无从展开、不按后
+            # 缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_fastq(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
