@@ -3027,6 +3027,11 @@ SAM_SUFFIXES = (".sam",)
 # .endswith；形不符整份拒绝，不调
 # 外部工具。
 GFF3_SUFFIXES = (".gff3",)
+# BED 后缀（ADR-1168）：.bed 是区间
+# 形。判定一律 name.lower()
+# .endswith；形不符整份拒绝，不调
+# 外部工具。
+BED_SUFFIXES = (".bed",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -5060,6 +5065,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1167：夹内 GFF3 同顶层口径展开，
                 # 抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_gff3(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(BED_SUFFIXES):
+                # ADR-1168：夹内 BED 同顶层口径展开，
+                # 抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_bed(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -108772,6 +108783,336 @@ def _expand_gff3(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "gff3", _gff3_lines(document))
 
 
+# ---- BED 区间展开（ADR-1168） ----
+_MAX_BED_LINES = 100_000
+_MAX_BED_TEXT_CHARS = 16_000_000
+_BED_CHROM_RE = re.compile(r"[A-Za-z0-9.:^*$@!+_?|\-]+")
+_BED_TOKEN_RE = re.compile(r"[A-Za-z0-9_.:\-]+")
+_BED_FLOAT_RE = re.compile(
+    r"[-+]?(?:[0-9]+\.[0-9]*|\.[0-9]+|[0-9]+)(?:[eE][-+]?[0-9]+)?"
+)
+_BED_TRACK_KEYS = {
+    "name",
+    "description",
+    "visibility",
+    "color",
+    "altColor",
+    "priority",
+    "offset",
+    "itemRgb",
+    "useScore",
+    "group",
+    "url",
+    "htmlUrl",
+    "db",
+    "type",
+}
+_BED_COLUMN_COUNTS = {3, 4, 5, 6, 8, 9, 12}
+
+
+def _bed_int(value: str, low: int, high: int | None = None) -> bool:
+    """规范十进制整数且落在区间内。"""
+    if not value.isdigit():
+        return False
+    if len(value) > 1 and value.startswith("0"):
+        return False
+    number = int(value)
+    return number >= low and (high is None or number <= high)
+
+
+def _bed_printable(value: str) -> bool:
+    """可打印、无首尾/双空格。"""
+    return (
+        bool(value)
+        and value.isprintable()
+        and value == value.strip()
+        and "  " not in value
+    )
+
+
+def _bed_rgb(value: str) -> bool:
+    """R,G,B 三元组（各 0-255 规范形）。"""
+    parts = value.split(",")
+    return len(parts) == 3 and all(_bed_int(part, 0, 255) for part in parts)
+
+
+def _bed_track(line: str) -> None:
+    """track 行对账（坏抛 ValueError）。"""
+    rest = line[len("track") :]
+    if not rest.startswith(" ") or rest != rest.rstrip():
+        raise ValueError("bed track shape")
+    rest = rest[1:]
+    attrs: dict[str, str] = {}
+    while rest:
+        key, sep, tail = rest.partition("=")
+        if not sep or key not in _BED_TRACK_KEYS or key in attrs or " " in key:
+            raise ValueError("bed track key")
+        if tail.startswith('"'):
+            closing = tail.find('"', 1)
+            if closing < 0:
+                raise ValueError("bed track quote")
+            value = tail[1:closing]
+            rest = tail[closing + 1 :]
+            if rest and not rest.startswith(" "):
+                raise ValueError("bed track separator")
+            rest = rest[1:] if rest else ""
+        else:
+            value, _, rest = tail.partition(" ")
+            if '"' in value:
+                raise ValueError("bed track quote")
+        if not _bed_printable(value):
+            raise ValueError("bed track value")
+        attrs[key] = value
+    if "name" not in attrs:
+        raise ValueError("bed track name")
+    visibility = attrs.get("visibility")
+    if visibility is not None and visibility not in (
+        "hide",
+        "dense",
+        "squish",
+        "pack",
+        "full",
+        "0",
+        "1",
+        "2",
+        "3",
+        "4",
+    ):
+        raise ValueError("bed track visibility")
+    for key in ("color", "altColor"):
+        if key in attrs and not _bed_rgb(attrs[key]):
+            raise ValueError("bed track color")
+    if "itemRgb" in attrs and attrs["itemRgb"] not in ("on", "off"):
+        raise ValueError("bed track itemRgb")
+    if "useScore" in attrs and attrs["useScore"] not in ("0", "1"):
+        raise ValueError("bed track useScore")
+    if "priority" in attrs and _BED_FLOAT_RE.fullmatch(attrs["priority"]) is None:
+        raise ValueError("bed track priority")
+    offset = attrs.get("offset")
+    if offset is not None and not (
+        _bed_int(offset, 0) or (offset.startswith("-") and _bed_int(offset[1:], 1))
+    ):
+        raise ValueError("bed track offset")
+
+
+def _bed_browser(line: str) -> None:
+    """browser 行对账（坏抛 ValueError）。"""
+    parts = line.split(" ")
+    if len(parts) < 3 or parts[0] != "browser" or any(not part for part in parts):
+        raise ValueError("bed browser shape")
+    if parts[1] == "position":
+        if len(parts) != 3:
+            raise ValueError("bed browser position")
+        chrom, sep, span = parts[2].rpartition(":")
+        start, dash, end = span.partition("-")
+        start = start.replace(",", "")
+        end = end.replace(",", "")
+        if (
+            not sep
+            or not dash
+            or _BED_CHROM_RE.fullmatch(chrom) is None
+            or not _bed_int(start, 1)
+            or not _bed_int(end, 1)
+            or int(start) >= int(end)
+        ):
+            raise ValueError("bed browser span")
+        return
+    if parts[1] not in ("hide", "dense", "squish", "pack", "full") or any(
+        _BED_TOKEN_RE.fullmatch(part) is None for part in parts[2:]
+    ):
+        raise ValueError("bed browser mode")
+
+
+def _bed_blocks(fields: list[str], start: int, end: int) -> None:
+    """BED12 块列对账（坏抛 ValueError）。"""
+    count_field, sizes_field, starts_field = fields[9], fields[10], fields[11]
+    if not _bed_int(count_field, 1):
+        raise ValueError("bed block count")
+    count = int(count_field)
+
+    def numbers(field: str, low: int) -> list[int]:
+        items = field.split(",")
+        if items and items[-1] == "":
+            items.pop()
+        if len(items) != count or any(not _bed_int(item, low) for item in items):
+            raise ValueError("bed block list")
+        return [int(item) for item in items]
+
+    sizes = numbers(sizes_field, 1)
+    starts = numbers(starts_field, 0)
+    length = end - start
+    if starts[0] != 0 or starts[-1] + sizes[-1] != length:
+        raise ValueError("bed block span")
+    for index in range(1, count):
+        if starts[index] < starts[index - 1] + sizes[index - 1]:
+            raise ValueError("bed block overlap")
+
+
+def _bed_record(fields: list[str]) -> list[str]:
+    """BED 记录行 → 渲染行（坏抛 ValueError）。"""
+    if len(fields) not in _BED_COLUMN_COUNTS or any(not field for field in fields):
+        raise ValueError("bed record shape")
+    chrom, start_field, end_field = fields[0], fields[1], fields[2]
+    if (
+        _BED_CHROM_RE.fullmatch(chrom) is None
+        or not _bed_int(start_field, 0)
+        or not _bed_int(end_field, 1)
+        or int(start_field) >= int(end_field)
+    ):
+        raise ValueError("bed record span")
+    start, end = int(start_field), int(end_field)
+    if len(fields) >= 4 and not _bed_printable(fields[3]):
+        raise ValueError("bed name")
+    if len(fields) >= 5 and fields[4] != "." and not _bed_int(fields[4], 0, 1000):
+        raise ValueError("bed score")
+    if len(fields) >= 6 and fields[5] not in ("+", "-", "."):
+        raise ValueError("bed strand")
+    if len(fields) >= 8:
+        thick_start, thick_end = fields[6], fields[7]
+        if (
+            not _bed_int(thick_start, start, end)
+            or not _bed_int(thick_end, start, end)
+            or int(thick_start) > int(thick_end)
+        ):
+            raise ValueError("bed thick span")
+    if len(fields) >= 9 and fields[8] != "0" and not _bed_rgb(fields[8]):
+        raise ValueError("bed itemRgb")
+    if len(fields) == 12:
+        _bed_blocks(fields, start, end)
+    units = [f"{chrom}:{start_field}-{end_field}"]
+    if len(fields) >= 6:
+        units[0] += f" {fields[5]}"
+    if len(fields) >= 4:
+        units.append(" ".join(fields[3:5]) if len(fields) >= 5 else fields[3])
+    if len(fields) >= 8:
+        thick = f"thick {fields[6]}-{fields[7]}"
+        if len(fields) >= 9:
+            thick += f" {fields[8]}"
+        units.append(thick)
+    if len(fields) == 12:
+        units.append(f"blocks {fields[9]} {fields[10]} {fields[11]}")
+    return units
+
+
+def _bed_parse(text: str) -> list[str]:
+    """BED 文本 → 区间行（坏抛 ValueError）。"""
+    lines = [raw.rstrip("\r") for raw in text.splitlines()]
+    if not lines or any(not line or line != line.strip() for line in lines):
+        raise ValueError("bed blank line")
+    units: list[str] = []
+    records = 0
+    columns: int | None = None
+    track_seen = False
+    for line in lines:
+        if line.startswith("#"):
+            if not _bed_printable(line[1:].lstrip()):
+                raise ValueError("bed comment")
+            units.append(line)
+            continue
+        if line == "track" or line.startswith("track "):
+            if records or track_seen:
+                raise ValueError("bed track position")
+            _bed_track(line)
+            track_seen = True
+            units.append(line)
+            continue
+        if line == "browser" or line.startswith("browser "):
+            if records:
+                raise ValueError("bed browser position")
+            _bed_browser(line)
+            units.append(line)
+            continue
+        fields = line.split("\t")
+        if columns is None:
+            columns = len(fields)
+        elif len(fields) != columns:
+            raise ValueError("bed column count drift")
+        units.extend(_bed_record(fields))
+        records += 1
+    if not records:
+        raise ValueError("bed no record")
+    return units
+
+
+def _bed_lines(document: Path) -> list[str]:
+    """一份 BED → 区间行（坏回空）。
+
+    .bed 是基因组区间
+    形：可选 browser /
+    track 头行与 # 注释，
+    其后每条记录 3-12 列
+    制表分隔（列数全文件
+    一致，不完整的厚段 /
+    块列组整份拒绝）。严
+    格对账：start 小于
+    end 且整数规范形、
+    score 为 . 或 0-1000、
+    strand 三形、thick 段
+    落在区间内、itemRgb
+    为 0 或 RGB 三元组、
+    BED12 块数与块大小 /
+    块起点三列互相对账
+    （首块起点 0、块不重
+    叠、末块收尾于 end）；
+    至少一条记录、空行整
+    份拒绝。逐条渲染坐标
+    行、名称分数行、thick
+    行与 blocks 行，只渲
+    染不做坐标换算。编码
+    走 decode_local_text
+    单点；文件封顶
+    64MiB，行/字数封顶同
+    GFF3。不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_BED_LINES:
+        return []
+    if len(text) > _MAX_BED_TEXT_CHARS:
+        return []
+    try:
+        units = _bed_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"BED 区间句 {document.stem}", *units]
+    if len(lines) > _MAX_BED_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_BED_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_bed(document: Path) -> list[tuple[str, str]]:
+    """展开 BED → [(text, URL)]。
+
+    与 GFF3 同缓存口径
+    （ADR-1168）：区间抽
+    成单个纯文本 .txt 进
+    typetype-import-bed
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。行/
+    字数封顶同 GFF3。
+    """
+    if not document.name.lower().endswith(BED_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-bed")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "bed", _bed_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -111773,6 +112114,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_gff3(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(BED_SUFFIXES):
+            # ADR-1168：BED 抽成单个文本进文本组
+            # （占原文件在队列中的位置）；不存在的
+            # 无从展开、不按后缀照收（同 GFF3）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_bed(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
