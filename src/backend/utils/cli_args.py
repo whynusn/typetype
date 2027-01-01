@@ -309,6 +309,7 @@ from .import_expand import (
     IOB_SUFFIXES,
     BIOES_SUFFIXES,
     CONLLUP_SUFFIXES,
+    CONLL03_SUFFIXES,
     TEXTGRID_SUFFIXES,
     TRN_SUFFIXES,
     UEM_SUFFIXES,
@@ -735,7 +736,8 @@ def usage_text(version: str) -> str:
         "  CoNLL-2009 .conll09 抽标注为文本（至多 20 个）、\n"
         "  IOB .iob/.iob2 抽标注为文本（至多 20 个）、\n"
         "  BIOES/BILOU .bioes/.bilou 抽标注为文本（至多 20 个）、\n"
-        "  CoNLL-U Plus .conllup 抽标注为文本（至多 20 个）\n"
+        "  CoNLL-U Plus .conllup 抽标注为文本（至多 20 个）、\n"
+        "  CoNLL-2003 .conll03 抽标注为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -4465,6 +4467,21 @@ def _open_arg_kind(
                 "不上的文件读不出文字）"
             )
         return "conllup", None
+    if lowered.endswith(CONLL03_SUFFIXES):
+        # ADR-1154：CoNLL-2003
+        # 与 CoNLL-U Plus 同口径
+        # 预扫分类单点，无可抽
+        # 文字/坏文件明说退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"CoNLL-2003 里没有可导入的文本: {_echo(arg)}"
+                "（抽标注，损坏或形态对"
+                "不上的文件读不出文字）"
+            )
+        return "conll03", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -4883,6 +4900,7 @@ def evaluate_cli_args(
                 "iob",
                 "bioes",
                 "conllup",
+                "conll03",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -5420,6 +5438,8 @@ def evaluate_cli_args(
                 if kind == "bioes"
                 else "CoNLL-U Plus"
                 if kind == "conllup"
+                else "CoNLL-2003"
+                if kind == "conll03"
                 else _KIND_LABELS[kind]
             )
             return _error(

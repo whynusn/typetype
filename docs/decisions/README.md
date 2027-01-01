@@ -1170,6 +1170,7 @@
 | 1151 | [IOB .iob/.iob2 导入](./1151-iob-import.md) | 2027-01-01 | accepted |
 | 1152 | [BIOES/BILOU .bioes/.bilou 导入](./1152-bioes-import.md) | 2027-01-01 | accepted |
 | 1153 | [CoNLL-U Plus .conllup 导入](./1153-conllup-import.md) | 2027-01-01 | accepted |
+| 1154 | [CoNLL-2003 .conll03 导入](./1154-conll03-import.md) | 2027-01-01 | accepted |
 
 ---
 

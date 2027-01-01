@@ -2935,6 +2935,13 @@ BIOES_SUFFIXES = (".bioes", ".bilou")
 # 形不符整份拒绝，不调
 # 外部工具。
 CONLLUP_SUFFIXES = (".conllup",)
+# CoNLL-2003 后缀（ADR-1154）：
+# .conll03 是四列实体
+# 标注形。判定一律
+# name.lower().endswith；
+# 形不符整份拒绝，不调
+# 外部工具。
+CONLL03_SUFFIXES = (".conll03",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4860,6 +4867,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 口径展开，抽出的正文
                 # 占原文件位置。
                 for member_kind, member_url in _expand_conllup(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(CONLL03_SUFFIXES):
+                # ADR-1154：夹内
+                # CoNLL-2003 同顶层
+                # 口径展开，抽出的正文
+                # 占原文件位置。
+                for member_kind, member_url in _expand_conll03(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -105910,6 +105925,202 @@ def _expand_conllup(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "conllup", _conllup_lines(document))
 
 
+# ---- CoNLL-2003 标注展开（ADR-1154） ----
+_MAX_CONLL03_LINES = 100_000
+_MAX_CONLL03_TEXT_CHARS = 16_000_000
+_CONLL03_POS = frozenset(
+    {
+        "CC",
+        "CD",
+        "DT",
+        "EX",
+        "FW",
+        "IN",
+        "JJ",
+        "JJR",
+        "JJS",
+        "LS",
+        "MD",
+        "NN",
+        "NNS",
+        "NNP",
+        "NNPS",
+        "PDT",
+        "POS",
+        "PRP",
+        "PRP$",
+        "RB",
+        "RBR",
+        "RBS",
+        "RP",
+        "SYM",
+        "TO",
+        "UH",
+        "VB",
+        "VBD",
+        "VBG",
+        "VBN",
+        "VBP",
+        "VBZ",
+        "WDT",
+        "WP",
+        "WP$",
+        "WRB",
+        "$",
+        "#",
+        "``",
+        "''",
+        "(",
+        ")",
+        ",",
+        ".",
+        ":",
+        "-LRB-",
+        "-RRB-",
+        "-LCB-",
+        "-RCB-",
+    }
+)
+_CONLL03_CHUNK_RE = re.compile(
+    r"O|[BI]-(?:NP|VP|PP|ADVP|ADJP|SBAR|PRT|INTJ|CONJ|LST|UCP)"
+)
+_CONLL03_NER_RE = re.compile(r"O|[BI]-(?:PER|LOC|ORG|MISC)")
+
+
+def _conll03_parse(text: str) -> list[str]:
+    """CoNLL-2003 文本 → 标注行（坏抛 ValueError）。"""
+    units: list[str] = []
+    sentence: list[list[str]] = []
+    sentences = 0
+
+    def flush() -> None:
+        nonlocal sentences
+        if not sentence:
+            return
+        sentences += 1
+        units.append(" ".join(row[0] for row in sentence))
+        for token, pos, chunk, ner in sentence:
+            parts = [token, pos]
+            if chunk != "O":
+                parts.append(chunk)
+            if ner != "O":
+                parts.append(ner)
+            units.append("  " + " / ".join(parts))
+        sentence.clear()
+
+    for raw in text.splitlines():
+        line = raw.rstrip("\r")
+        if not line.strip():
+            flush()
+            continue
+        if line == "-DOCSTART- -X- -X- O":
+            flush()
+            units.append("文档：-DOCSTART-")
+            continue
+        fields = line.split(" ")
+        if len(fields) != 4:
+            raise ValueError("columns")
+        token, pos, chunk, ner = fields
+        if not token or not token.isprintable():
+            raise ValueError("token")
+        if any(ch.isspace() for ch in token):
+            raise ValueError("token space")
+        if token == "-DOCSTART-":
+            raise ValueError("docstart shape")
+        if pos not in _CONLL03_POS:
+            raise ValueError("pos")
+        if not _CONLL03_CHUNK_RE.fullmatch(chunk):
+            raise ValueError("chunk")
+        if not _CONLL03_NER_RE.fullmatch(ner):
+            raise ValueError("ner")
+        sentence.append(fields)
+    flush()
+    if not sentences:
+        raise ValueError("no tokens")
+    return units
+
+
+def _conll03_lines(document: Path) -> list[str]:
+    """一份 CoNLL-2003 → 标注行（坏回空）。
+
+    .conll03 是命名实体
+    识别四列形（与 .iob
+    两/三列序列标注、.conll
+    列式依存区分）：每行
+    单空格分四列——词元、
+    Penn 词性、组块标签、
+    实体标签，空行分句，
+    -DOCSTART- -X- -X- O
+    分文档。严格对账：恰
+    四列、词元非空无空白、
+    词性走 Penn 白名单、
+    组块类型走 CoNLL-2003
+    白名单（NP/VP/PP 等）、
+    实体只认 PER/LOC/ORG/
+    MISC 的 B-/I- 形或 O；
+    列数不齐、制表分隔、
+    词性/组块/实体越界、
+    DOCSTART 形不合规整
+    份拒绝。逐句渲染正文
+    与逐词词性/组块/实体，
+    只渲染不做实体分析。
+    编码走 decode_local_
+    text 单点；文件封顶
+    64MiB，行/字数封顶同
+    CoNLL-U Plus。未知形
+    态整份拒绝；不调外部
+    工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_CONLL03_LINES:
+        return []
+    if len(text) > _MAX_CONLL03_TEXT_CHARS:
+        return []
+    try:
+        units = _conll03_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"CoNLL-2003 标注句 {document.stem}", *units]
+    if len(lines) > _MAX_CONLL03_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_CONLL03_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_conll03(document: Path) -> list[tuple[str, str]]:
+    """展开 CoNLL-2003 → [(text, URL)]。
+
+    与 CoNLL-U Plus 同缓
+    存口径（ADR-1154）：
+    标注句抽成单个纯文本
+    .txt 进 typetype-
+    import-conll03 缓存；
+    坏文件/形态对不上回
+    []，调用方按空包承接。
+    只读本地文件，不调外
+    部工具。行/字数封顶同
+    CoNLL-U Plus。
+    """
+    if not document.name.lower().endswith(CONLL03_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-conll03")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "conll03", _conll03_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -108755,6 +108966,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_conllup(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(CONLL03_SUFFIXES):
+            # ADR-1154：CoNLL-2003
+            # 抽成单个文本进文本组
+            # （占原文件在队列中的
+            # 位置）；不存在的无从
+            # 展开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_conll03(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

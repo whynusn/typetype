@@ -222,7 +222,8 @@ def test_text_dialog_bioes_expands_and_filter_lists_it(tmp_path):
     bridge.openTextFileDialog()
 
     assert (
-        "*.iob *.iob2 *.bioes *.bilou *.conllup *.txt.gz" in _FakeFileDialog.filters[0]
+        "*.iob *.iob2 *.bioes *.bilou *.conllup *.conll03 *.txt.gz"
+        in _FakeFileDialog.filters[0]
     )
     assert [Path(file_url_to_path(u) or u).name for u in previews] == ["ref.txt"]
     assert Bridge._dialog_import_paths([str(path)], "font") == []
