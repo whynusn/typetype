@@ -1,0 +1,222 @@
+"""PubTator .pubtator 导入（ADR-1163）。
+
+盘点：标注族已认至
+A1/A2，唯 PubTator
+文献标注 .pubtator
+全路不认。严格对账单
+元：PMID|t|标题恰一
+条、PMID|a|摘要在标
+注之前、标注行起止下
+标与提及原文逐字对
+账、PMID 全篇一致、
+篇间空行分隔多篇；抽
+成单个纯文本 .txt 进
+同一缓存与文本预览队
+列，不做实体链接；顶
+层拖放/粘贴/命令行/
+转发、文本对话框、文
+件夹内成员都认；压缩
+包内成员不递归。测试
+数据手写同形结构（含
+GBK）。
+"""
+
+import zipfile
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+from PySide6.QtCore import QObject
+
+from src.backend.presentation.bridge import Bridge
+from src.backend.utils.cli_args import evaluate_cli_args, usage_text
+from src.backend.utils.import_expand import classify_import_urls, file_url_to_path
+
+
+def _names(groups):
+    return [
+        (kind, [Path(file_url_to_path(url)).name for url in urls])
+        for kind, urls in groups
+    ]
+
+
+def _lines(path):
+    groups = classify_import_urls([path.as_uri()])
+    assert len(groups) == 1 and groups[0][0] == "text"
+    return (
+        Path(file_url_to_path(groups[0][1][0])).read_text(encoding="utf-8").splitlines()
+    )
+
+
+_DOCUMENT = (
+    "19894136|t|BRCA1 mutations in breast cancer\n"
+    "19894136|a|TP53 expression was measured.\n"
+    "19894136\t0\t5\tBRCA1\tGene\t672\n"
+    "19894136\t19\t32\tbreast cancer\tDisease\tMESH:D001943\n"
+    "19894136\t33\t37\tTP53\tGene\t7157\n"
+    "\n"
+    "12345|t|Aspirin for pain\n"
+    "12345\t0\t7\tAspirin\tChemical\tMESH:D001241\n"
+)
+_EXPECTED = [
+    "PubTator 标注句 ref",
+    "19894136 标题: BRCA1 mutations in breast cancer",
+    "19894136 摘要: TP53 expression was measured.",
+    "19894136 [0 5] Gene BRCA1 (672)",
+    "19894136 [19 32] Disease breast cancer (MESH:D001943)",
+    "19894136 [33 37] Gene TP53 (7157)",
+    "12345 标题: Aspirin for pain",
+    "12345 [0 7] Chemical Aspirin (MESH:D001241)",
+]
+
+
+def _write_doc(path, document=_DOCUMENT):
+    path.write_text(document, encoding="utf-8")
+    return path
+
+
+def test_demo_pubtator(tmp_path):
+    path = _write_doc(tmp_path / "ref.PUBTATOR")
+    assert _lines(path) == _EXPECTED
+
+
+def test_title_only_no_annotation(tmp_path):
+    path = _write_doc(tmp_path / "ref.pubtator", "999|t|Only a title\n")
+    assert _lines(path)[1:] == ["999 标题: Only a title"]
+
+
+def test_gbk_pubtator(tmp_path):
+    document = "999|t|蛋白研究\n999\t0\t2\t蛋白\tGene\t1\n"
+    path = tmp_path / "ref.pubtator"
+    path.write_bytes(document.encode("gbk"))
+    assert _lines(path)[1:] == ["999 标题: 蛋白研究", "999 [0 2] Gene 蛋白 (1)"]
+
+
+def test_a1a2_shape_rejected(tmp_path):
+    path = _write_doc(tmp_path / "ref.pubtator", "T1\tProtein 0 5\tBRCA1\n")
+    assert classify_import_urls([path.as_uri()]) == []
+
+
+def test_bad_shape_rejected(tmp_path):
+    good = "999|t|BRCA1 study\n999\t0\t5\tBRCA1\tGene\t672\n"
+    cases = {
+        "empty.pubtator": "",
+        "no-title.pubtator": "999|a|Abstract only.\n",
+        "duplicate-title.pubtator": good + "999|t|Second title\n",
+        "pmid-mismatch.pubtator": good.replace("999\t0", "888\t0"),
+        "span-mismatch.pubtator": good.replace("\tBRCA1\t", "\tTP53x\t"),
+        "span-length.pubtator": good.replace("\t5\t", "\t6\t"),
+        "span-reversed.pubtator": "999|t|BRCA1 study\n999\t5\t0\tBRCA1\tGene\t672\n",
+        "abstract-after-annotation.pubtator": good + "999|a|Late abstract.\n",
+        "bad-type.pubtator": good.replace("\tGene\t", "\tGene Type\t"),
+        "bad-concept.pubtator": good.replace("\t672\n", "\t67 2\n"),
+        "extra-field.pubtator": good.replace("\t672\n", "\t672\textra\n"),
+        "second-doc-bad.pubtator": good + "\n888|t|Other\n777\t0\t5\tOther\tGene\t1\n",
+        "comment.pubtator": "# note\n" + good,
+    }
+    for name, document in cases.items():
+        path = _write_doc(tmp_path / name, document)
+        assert classify_import_urls([path.as_uri()]) == [], name
+
+
+def test_folder_position_bad_skipped_and_dedupe(tmp_path):
+    folder = tmp_path / "data"
+    folder.mkdir()
+    (folder / "1.txt").write_text("第一章", encoding="utf-8")
+    doc_path = _write_doc(folder / "2.pubtator")
+    (folder / "3.pubtator").write_text("坏行\n", encoding="utf-8")
+    groups = classify_import_urls([folder.as_uri()])
+    assert _names(groups) == [("text", ["1.txt", "2.txt"])]
+    groups = classify_import_urls([folder.as_uri(), doc_path.as_uri()])
+    assert _names(groups) == [("text", ["1.txt", "2.txt"])]
+
+
+def test_pubtator_inside_archive_not_recursive(tmp_path):
+    inner = _write_doc(tmp_path / "ref.pubtator")
+    archive = tmp_path / "pack.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.write(inner, "ref.pubtator")
+        bundle.writestr("b.txt", "正文")
+    groups = classify_import_urls([archive.as_uri()])
+    assert _names(groups) == [("text", ["b.txt"])]
+
+
+def test_cli_pubtator_accepted_bad_and_cap(tmp_path):
+    path = _write_doc(tmp_path / "ref.pubtator")
+    decision = evaluate_cli_args([str(path)], "0.0.0")
+    assert decision.exit_code is None
+    assert decision.open_files == (str(path),)
+    assert "PubTator .pubtator" in usage_text("0.0.0")
+
+    bad = tmp_path / "bad.pubtator"
+    bad.write_text("坏行\n", encoding="utf-8")
+    decision = evaluate_cli_args([str(bad)], "0.0.0")
+    assert decision.exit_code == 2
+    assert "PubTator 里没有可导入的文本" in decision.stderr
+
+    decision = evaluate_cli_args([str(path)] * 21, "0.0.0")
+    assert decision.exit_code == 2
+    assert "一次至多打开 20 个PubTator" in decision.stderr
+
+
+class _FakeFileDialog:
+    exec_value = True
+    files_value: list[str] = []
+    filters: list[str] = []
+
+    class FileMode:
+        ExistingFile = 0
+        ExistingFiles = 1
+
+    def setFileMode(self, mode):
+        pass
+
+    def setNameFilter(self, name_filter):
+        _FakeFileDialog.filters.append(name_filter)
+
+    def setWindowTitle(self, title):
+        pass
+
+    def exec(self):
+        return _FakeFileDialog.exec_value
+
+    def selectedFiles(self):
+        return list(_FakeFileDialog.files_value)
+
+
+@pytest.fixture(autouse=True)
+def _fake_dialog(monkeypatch):
+    _FakeFileDialog.exec_value = True
+    _FakeFileDialog.files_value = []
+    _FakeFileDialog.filters = []
+    monkeypatch.setattr("PySide6.QtWidgets.QFileDialog", _FakeFileDialog)
+    yield
+
+
+def _build_bridge():
+    bridge = Bridge.__new__(Bridge)
+    QObject.__init__(bridge)
+    bridge._char_stats_adapter = MagicMock()
+    bridge._font_adapter = MagicMock()
+    return bridge
+
+
+def test_text_dialog_pubtator_expands_and_filter_lists_it(tmp_path):
+    path = _write_doc(tmp_path / "ref.pubtator")
+    _FakeFileDialog.files_value = [str(path)]
+    bridge = _build_bridge()
+    previews = []
+    bridge.textFilePathLoaded.connect(previews.append)
+
+    bridge.openTextFileDialog()
+
+    assert "*.a1 *.a2 *.pubtator *.txt.gz" in _FakeFileDialog.filters[0]
+    assert [Path(file_url_to_path(u) or u).name for u in previews] == ["ref.txt"]
+    assert Bridge._dialog_import_paths([str(path)], "font") == []
+
+
+def test_bridge_open_import_url_and_uppercase(tmp_path):
+    path = _write_doc(tmp_path / "ref.PUBTATOR", "999|t|Only a title\n")
+    bridge = _build_bridge()
+    assert bridge._open_import_url(str(path)) == path.resolve().as_uri()
+    assert _lines(path)[0] == "PubTator 标注句 ref"

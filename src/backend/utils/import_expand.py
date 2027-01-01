@@ -2998,6 +2998,13 @@ M2_SUFFIXES = (".m2",)
 # .endswith；形不符整
 # 份拒绝，不调外部工具。
 A1A2_SUFFIXES = (".a1", ".a2")
+# PubTator 后缀（ADR-1163）：
+# .pubtator 是文献
+# 标注形。判定一律
+# name.lower()
+# .endswith；形不符整
+# 份拒绝，不调外部工具。
+PUBTATOR_SUFFIXES = (".pubtator",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4995,6 +5002,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 口径展开，抽出的正
                 # 文占原文件位置。
                 for member_kind, member_url in _expand_a1a2(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(PUBTATOR_SUFFIXES):
+                # ADR-1163：夹内
+                # PubTator 同顶层
+                # 口径展开，抽出的正
+                # 文占原文件位置。
+                for member_kind, member_url in _expand_pubtator(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -107700,6 +107715,175 @@ def _expand_a1a2(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "a1a2", _a1a2_lines(document))
 
 
+# ---- PubTator 标注展开（ADR-1163） ----
+_MAX_PUBTATOR_LINES = 100_000
+_MAX_PUBTATOR_TEXT_CHARS = 16_000_000
+_PUBTATOR_PMID_RE = re.compile(r"[1-9][0-9]*")
+_PUBTATOR_INT_RE = re.compile(r"0|[1-9][0-9]*")
+_PUBTATOR_TYPE_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
+_PUBTATOR_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:;._/-]*|-")
+
+
+def _pubtator_parse(text: str) -> list[str]:
+    """PubTator 文本 → 文献行（坏抛 ValueError）。"""
+    units: list[str] = []
+    pmid = ""
+    title = ""
+    abstract = ""
+    seen_abstract = False
+    seen_annotation = False
+    docs = 0
+
+    def finish_doc() -> None:
+        if not pmid:
+            return
+        if not title:
+            raise ValueError("pubtator no title")
+        units.append(f"{pmid} 标题: {title}")
+        if abstract:
+            units.append(f"{pmid} 摘要: {abstract}")
+
+    pending: list[str] = []
+    for raw in text.splitlines():
+        line = raw.rstrip("\r")
+        if not line:
+            if pmid:
+                finish_doc()
+                units.extend(pending)
+                pending = []
+                pmid = title = abstract = ""
+                seen_abstract = seen_annotation = False
+            continue
+        head, sep, rest = line.partition("|")
+        if sep and rest[:2] in ("t|", "a|"):
+            kind, body = rest[0], rest[2:]
+            if _PUBTATOR_PMID_RE.fullmatch(head) is None:
+                raise ValueError("pubtator pmid")
+            if not body or not body.isprintable() or body != body.strip():
+                raise ValueError("pubtator text shape")
+            if kind == "t":
+                if pmid:
+                    raise ValueError("pubtator second title")
+                pmid, title = head, body
+                docs += 1
+            else:
+                if head != pmid or seen_abstract or seen_annotation:
+                    raise ValueError("pubtator abstract order")
+                abstract = body
+                seen_abstract = True
+            continue
+        fields = line.split("\t")
+        if len(fields) != 6:
+            raise ValueError("pubtator annotation fields")
+        doc, start_s, end_s, mention, entity_type, concept = fields
+        if doc != pmid or not title:
+            raise ValueError("pubtator annotation doc")
+        if (
+            _PUBTATOR_INT_RE.fullmatch(start_s) is None
+            or _PUBTATOR_INT_RE.fullmatch(end_s) is None
+            or _PUBTATOR_TYPE_RE.fullmatch(entity_type) is None
+            or _PUBTATOR_ID_RE.fullmatch(concept) is None
+            or not mention
+            or not mention.isprintable()
+        ):
+            raise ValueError("pubtator annotation shape")
+        start, end = int(start_s), int(end_s)
+        joined_space = title + " " + abstract if abstract else title
+        joined_plain = title + abstract
+        if (
+            not 0 <= start < end
+            or len(mention) != end - start
+            or (
+                joined_space[start:end] != mention
+                and joined_plain[start:end] != mention
+            )
+        ):
+            raise ValueError("pubtator span text")
+        seen_annotation = True
+        pending.append(f"{pmid} [{start} {end}] {entity_type} {mention} ({concept})")
+    if pmid:
+        finish_doc()
+        units.extend(pending)
+    if not docs or not units:
+        raise ValueError("pubtator no document")
+    return units
+
+
+def _pubtator_lines(document: Path) -> list[str]:
+    """一份 PubTator → 文献行（坏回空）。
+
+    .pubtator 是 PubTator
+    文献标注形：每篇以
+    PMID|t|标题起头，可
+    选 PMID|a|摘要，标注
+    行制表符分隔 PMID、
+    起止下标、提及原文、
+    实体类型与概念编号，
+    篇间空行分隔。严格对
+    账：PMID 全篇一致、
+    标题恰一条且在摘要与
+    标注之前、提及长度与
+    跨度等长且与标题+摘
+    要对应位置逐字相等；
+    未知形态整份拒绝。逐
+    篇渲染标题、摘要与标
+    注，只渲染不做实体链
+    接。编码走
+    decode_local_text 单
+    点；文件封顶 64MiB，
+    行/字数封顶同 A1/A2。
+    不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_PUBTATOR_LINES:
+        return []
+    if len(text) > _MAX_PUBTATOR_TEXT_CHARS:
+        return []
+    try:
+        units = _pubtator_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"PubTator 标注句 {document.stem}", *units]
+    if len(lines) > _MAX_PUBTATOR_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_PUBTATOR_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_pubtator(document: Path) -> list[tuple[str, str]]:
+    """展开 PubTator → [(text, URL)]。
+
+    与 A1/A2 同缓存口径
+    （ADR-1163）：标注抽
+    成单个纯文本 .txt 进
+    typetype-import-
+    pubtator 缓存；坏文件
+    /形态对不上回 []，调
+    用方按空包承接。只读
+    本地文件，不调外部工
+    具。行/字数封顶同
+    A1/A2。
+    """
+    if not document.name.lower().endswith(PUBTATOR_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-pubtator")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "pubtator", _pubtator_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -110647,6 +110831,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_a1a2(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(PUBTATOR_SUFFIXES):
+            # ADR-1163：PubTator
+            # 抽成单个文本进文本
+            # 组（占原文件在队列
+            # 中的位置）；不存在
+            # 的无从展开、不按后
+            # 缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_pubtator(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
