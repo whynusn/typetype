@@ -3005,6 +3005,12 @@ A1A2_SUFFIXES = (".a1", ".a2")
 # .endswith；形不符整
 # 份拒绝，不调外部工具。
 PUBTATOR_SUFFIXES = (".pubtator",)
+# FASTA 后缀（ADR-1164）：
+# .fasta 是序列形。判
+# 定一律 name.lower()
+# .endswith；形不符整
+# 份拒绝，不调外部工具。
+FASTA_SUFFIXES = (".fasta",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -5010,6 +5016,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 口径展开，抽出的正
                 # 文占原文件位置。
                 for member_kind, member_url in _expand_pubtator(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(FASTA_SUFFIXES):
+                # ADR-1164：夹内
+                # FASTA 同顶层口
+                # 径展开，抽出的正文
+                # 占原文件位置。
+                for member_kind, member_url in _expand_fasta(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -107884,6 +107898,134 @@ def _expand_pubtator(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "pubtator", _pubtator_lines(document))
 
 
+# ---- FASTA 序列展开（ADR-1164） ----
+_MAX_FASTA_LINES = 100_000
+_MAX_FASTA_TEXT_CHARS = 16_000_000
+_FASTA_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.|:\-]*")
+_FASTA_SEQ_RE = re.compile(r"(?=.*[A-Za-z])[-A-Za-z]+\*?")
+_FASTA_WRAP = 60
+
+
+def _fasta_parse(text: str) -> list[str]:
+    """FASTA 文本 → 序列行（坏抛 ValueError）。"""
+    units: list[str] = []
+    header = ""
+    sequence: list[str] = []
+    records = 0
+
+    def finish_record() -> None:
+        if not header:
+            return
+        joined = "".join(sequence)
+        if not joined:
+            raise ValueError("fasta no sequence")
+        units.append(header)
+        for start in range(0, len(joined), _FASTA_WRAP):
+            units.append(joined[start : start + _FASTA_WRAP])
+
+    for raw in text.splitlines():
+        line = raw.rstrip("\r")
+        if not line:
+            raise ValueError("fasta blank line")
+        if line.startswith(">"):
+            finish_record()
+            body = line[1:]
+            ident, sep, description = body.partition(" ")
+            if _FASTA_ID_RE.fullmatch(ident) is None:
+                raise ValueError("fasta id")
+            if sep and (
+                not description
+                or not description.isprintable()
+                or description != description.strip()
+                or "  " in description
+            ):
+                raise ValueError("fasta description")
+            header = f"{ident} {description}" if sep else ident
+            sequence = []
+            records += 1
+            continue
+        if not header or _FASTA_SEQ_RE.fullmatch(line) is None:
+            raise ValueError("fasta sequence shape")
+        sequence.append(line)
+    finish_record()
+    if not records or not units:
+        raise ValueError("fasta no record")
+    return units
+
+
+def _fasta_lines(document: Path) -> list[str]:
+    """一份 FASTA → 序列行（坏回空）。
+
+    .fasta 是序列形：每条
+    记录以 >标识 可选说明
+    起头，之后一至多行序
+    列（字母、连字符缺口、
+    末尾星号终止符）。严
+    格对账：标识为无空白
+    标识符形、说明可打印
+    且无首尾/双空格、每条
+    记录至少一行序列、序
+    列行不含数字与空格、
+    空行与注释行整份拒
+    绝。逐条渲染标识与说
+    明，序列拼接后按 60
+    字折行，只渲染不做比
+    对。编码走
+    decode_local_text 单
+    点；文件封顶 64MiB，
+    行/字数封顶同
+    PubTator。不调外部工
+    具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_FASTA_LINES:
+        return []
+    if len(text) > _MAX_FASTA_TEXT_CHARS:
+        return []
+    try:
+        units = _fasta_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"FASTA 序列句 {document.stem}", *units]
+    if len(lines) > _MAX_FASTA_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_FASTA_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_fasta(document: Path) -> list[tuple[str, str]]:
+    """展开 FASTA → [(text, URL)]。
+
+    与 PubTator 同缓存口径
+    （ADR-1164）：序列抽
+    成单个纯文本 .txt 进
+    typetype-import-fasta
+    缓存；坏文件/形态对不
+    上回 []，调用方按空包
+    承接。只读本地文件，
+    不调外部工具。行/字数
+    封顶同 PubTator。
+    """
+    if not document.name.lower().endswith(FASTA_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-fasta")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "fasta", _fasta_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -110843,6 +110985,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_pubtator(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(FASTA_SUFFIXES):
+            # ADR-1164：FASTA
+            # 抽成单个文本进文本
+            # 组（占原文件在队列
+            # 中的位置）；不存在
+            # 的无从展开、不按后
+            # 缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_fasta(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
