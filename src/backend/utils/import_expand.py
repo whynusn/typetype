@@ -2963,6 +2963,13 @@ PENMAN_SUFFIXES = (".penman",)
 # .endswith；形不符整
 # 份拒绝，不调外部工具。
 SDP_SUFFIXES = (".sdp",)
+# BIO 后缀（ADR-1158）：
+# .bio 是 BIO 序列
+# 标注形。判定
+# 一律 name.lower()
+# .endswith；形不符整
+# 份拒绝，不调外部工具。
+BIO_SUFFIXES = (".bio",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4920,6 +4927,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 展开，抽出的正文占
                 # 原文件位置。
                 for member_kind, member_url in _expand_sdp(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(BIO_SUFFIXES):
+                # ADR-1158：夹内
+                # BIO 同顶层口径
+                # 展开，抽出的正文占
+                # 原文件位置。
+                for member_kind, member_url in _expand_bio(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -106786,6 +106801,152 @@ def _expand_sdp(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "sdp", _sdp_lines(document))
 
 
+# ---- BIO 序列标注展开（ADR-1158） ----
+_MAX_BIO_LINES = 100_000
+_MAX_BIO_TEXT_CHARS = 16_000_000
+_BIO_LABEL_RE = re.compile(r"O|[BI]-[A-Z][A-Z0-9]*(?:[-_][A-Z0-9]+)*")
+
+
+def _bio_parse(text: str) -> list[str]:
+    """BIO 文本 → 标注行（坏抛 ValueError）。"""
+    units: list[str] = []
+    sentence: list[list[str]] = []
+    width: int | None = None
+    spans_total = 0
+
+    def flush() -> None:
+        nonlocal spans_total
+        if not sentence:
+            return
+        previous = "O"
+        spans: list[tuple[str, list[str]]] = []
+        for row in sentence:
+            label = row[-1]
+            if label.startswith("I-"):
+                kind = label[2:]
+                if previous not in (f"B-{kind}", f"I-{kind}"):
+                    raise ValueError("bio orphan I")
+                spans[-1][1].append(row[0])
+            elif label.startswith("B-"):
+                spans.append((label[2:], [row[0]]))
+            previous = label
+        spans_total += len(spans)
+        units.append(" ".join(row[0] for row in sentence))
+        for kind, tokens in spans:
+            units.append(f"  {kind}: {' '.join(tokens)}")
+        sentence.clear()
+
+    for raw in text.splitlines():
+        line = raw.rstrip("\r")
+        if not line.strip():
+            flush()
+            continue
+        if line == "-DOCSTART-" or line.startswith("-DOCSTART- "):
+            flush()
+            fields = line.split(" ")
+            if any(not field or not field.isprintable() for field in fields):
+                raise ValueError("docstart")
+            units.append("文档：" + " ".join(fields))
+            continue
+        fields = line.split(chr(9)) if chr(9) in line else line.split(" ")
+        if len(fields) not in (2, 3):
+            raise ValueError("columns")
+        if width is None:
+            width = len(fields)
+        elif len(fields) != width:
+            raise ValueError("width mix")
+        if any(not field or not field.isprintable() for field in fields):
+            raise ValueError("field")
+        if any(any(char.isspace() for char in field) for field in fields):
+            raise ValueError("field space")
+        if fields[0] == "-DOCSTART-":
+            raise ValueError("docstart token")
+        if _BIO_LABEL_RE.fullmatch(fields[-1]) is None:
+            raise ValueError("label")
+        sentence.append(fields)
+    flush()
+    if spans_total == 0:
+        raise ValueError("no spans")
+    return units
+
+
+def _bio_lines(document: Path) -> list[str]:
+    """一份 BIO → 标注行（坏回空）。
+
+    .bio 是 BIO 序列标注
+    形（与 .sdp 语义依存、
+    .iob/.iob2 区分）：每
+    行一个词元，制表符或
+    单空格分两列（词元/
+    标签）或三列（词元/
+    词性/标签），空行分
+    句，-DOCSTART- 行分
+    文档。标签只认 O 或
+    B-/I- 加大写类型，I-
+    必须紧跟同类型 B-/I-
+    （孤 I 整份拒绝），全
+    文件至少一个 B- 片
+    段。严格对账：列数全
+    文件一致、字段非空无
+    空白；越界整份拒绝。
+    逐句渲染原句与逐片段
+    类型，只渲染不做实体
+    分析。编码走
+    decode_local_text 单
+    点；文件封顶 64MiB，
+    行/字数封顶同 SDP。
+    未知形态整份拒绝；不
+    调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_BIO_LINES:
+        return []
+    if len(text) > _MAX_BIO_TEXT_CHARS:
+        return []
+    try:
+        units = _bio_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"BIO 序列标注 {document.stem}", *units]
+    if len(lines) > _MAX_BIO_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_BIO_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_bio(document: Path) -> list[tuple[str, str]]:
+    """展开 BIO → [(text, URL)]。
+
+    与 SDP 同缓存口径
+    （ADR-1158）：标注抽
+    成单个纯文本 .txt 进
+    typetype-import-bio
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。行/
+    字数封顶同 SDP。
+    """
+    if not document.name.lower().endswith(BIO_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-bio")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "bio", _bio_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -109675,6 +109836,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_sdp(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(BIO_SUFFIXES):
+            # ADR-1158：BIO 抽
+            # 成单个文本进文本组
+            # （占原文件在队列中的
+            # 位置）；不存在的无从
+            # 展开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_bio(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

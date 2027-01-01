@@ -1174,6 +1174,7 @@
 | 1155 | [CoNLL-2012 .conll12 导入](./1155-conll12-import.md) | 2027-01-01 | accepted |
 | 1156 | [PENMAN .penman 导入](./1156-penman-import.md) | 2027-01-01 | accepted |
 | 1157 | [SDP .sdp 导入](./1157-sdp-import.md) | 2027-01-01 | accepted |
+| 1158 | [BIO .bio 导入](./1158-bio-import.md) | 2027-01-01 | accepted |
 
 ---
 
