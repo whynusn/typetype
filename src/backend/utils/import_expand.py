@@ -2984,6 +2984,13 @@ BMES_SUFFIXES = (".bmes",)
 # .endswith；形不符整
 # 份拒绝，不调外部工具。
 CONLL02_SUFFIXES = (".conll02",)
+# M2 后缀（ADR-1161）：
+# .m2 是语法纠错编辑
+# 标注形。判定
+# 一律 name.lower()
+# .endswith；形不符整
+# 份拒绝，不调外部工具。
+M2_SUFFIXES = (".m2",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4965,6 +4972,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 口径展开，抽出的正
                 # 文占原文件位置。
                 for member_kind, member_url in _expand_conll02(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(M2_SUFFIXES):
+                # ADR-1161：夹内
+                # M2 同顶层
+                # 口径展开，抽出的正
+                # 文占原文件位置。
+                for member_kind, member_url in _expand_m2(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -107293,6 +107308,185 @@ def _expand_conll02(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "conll02", _conll02_lines(document))
 
 
+# ---- M2 标注展开（ADR-1161） ----
+_MAX_M2_LINES = 100_000
+_MAX_M2_TEXT_CHARS = 16_000_000
+_M2_TYPE_RE = re.compile(r"[A-Za-z][A-Za-z0-9:_-]*")
+_M2_INT_RE = re.compile(r"-?(?:0|[1-9][0-9]*)")
+
+
+def _m2_parse(text: str) -> list[str]:
+    """M2 文本 → 标注行（坏抛 ValueError）。"""
+    units: list[str] = []
+    tokens: list[str] | None = None
+    edits = 0
+    block_edits = 0
+    block_noop = False
+    seen_spans: dict[int, list[tuple[int, int]]] = {}
+
+    def close_block() -> None:
+        if tokens is not None and block_edits == 0:
+            raise ValueError("m2 block without edits")
+
+    for raw in text.splitlines():
+        line = raw.rstrip("\r")
+        if not line.strip():
+            close_block()
+            tokens = None
+            block_edits = 0
+            block_noop = False
+            seen_spans = {}
+            continue
+        if line.startswith("S "):
+            close_block()
+            body = line[2:]
+            tokens = body.split(" ")
+            if not body or any(not token for token in tokens):
+                raise ValueError("m2 sentence shape")
+            if any(
+                not token.isprintable() or any(char.isspace() for char in token)
+                for token in tokens
+            ):
+                raise ValueError("m2 token shape")
+            block_edits = 0
+            block_noop = False
+            seen_spans = {}
+            units.append(" ".join(tokens))
+            continue
+        if not line.startswith("A ") or tokens is None:
+            raise ValueError("m2 line shape")
+        fields = line[2:].split("|||")
+        if len(fields) != 6:
+            raise ValueError("m2 fields")
+        span, kind, correction, required, comment, annotator = fields
+        parts = span.split(" ")
+        if len(parts) != 2 or any(_M2_INT_RE.fullmatch(part) is None for part in parts):
+            raise ValueError("m2 span")
+        start, end = int(parts[0]), int(parts[1])
+        if required not in ("REQUIRED", "OPTIONAL") or comment != "-NONE-":
+            raise ValueError("m2 flags")
+        if _M2_INT_RE.fullmatch(annotator) is None or int(annotator) < 0:
+            raise ValueError("m2 annotator")
+        if kind == "noop":
+            if start != -1 or end != -1 or correction != "-NONE-" or block_edits != 0:
+                raise ValueError("m2 noop shape")
+            block_noop = True
+            block_edits += 1
+            units.append(f"  noop（标注者 {annotator}）")
+            continue
+        if block_noop:
+            raise ValueError("m2 noop mixed")
+        if _M2_TYPE_RE.fullmatch(kind) is None:
+            raise ValueError("m2 type")
+        if not 0 <= start <= end <= len(tokens):
+            raise ValueError("m2 span range")
+        if correction == "-NONE-" or "\t" in correction:
+            raise ValueError("m2 correction")
+        if correction:
+            fixed = correction.split(" ")
+            if any(not token for token in fixed) or any(
+                not token.isprintable() for token in fixed
+            ):
+                raise ValueError("m2 correction shape")
+        elif start == end:
+            raise ValueError("m2 empty edit")
+        who = int(annotator)
+        for prev_start, prev_end in seen_spans.get(who, []):
+            if start < prev_end and prev_start < end:
+                raise ValueError("m2 overlapping edits")
+            if start == end == prev_start == prev_end:
+                raise ValueError("m2 duplicate insertion")
+        seen_spans.setdefault(who, []).append((start, end))
+        original = " ".join(tokens[start:end]) or "∅"
+        units.append(
+            f"  {kind}（标注者 {annotator}）: {original} → {correction or '∅'}"
+        )
+        block_edits += 1
+        edits += 1
+    close_block()
+    if edits == 0:
+        raise ValueError("m2 no edits")
+    return units
+
+
+def _m2_lines(document: Path) -> list[str]:
+    """一份 M2 → 标注行（坏回空）。
+
+    .m2 是语法纠错（GEC）
+    编辑标注形（CoNLL-2013/
+    2014、BEA、ERRANT 同
+    形，与序列标注的逐词元
+    标签形区分）：空行分块，
+    每块 S 行给分词原句，
+    A 行给一处编辑——起止
+    词元下标、错误类型、改
+    正文本、REQUIRED/
+    OPTIONAL、-NONE-、
+    标注者编号，||| 分隔；
+    无编辑句用 -1 -1 的
+    noop 行且独占该块。严
+    格对账：下标在句内、同
+    标注者编辑不重叠、全文
+    至少一处真编辑；字段数
+    不齐、越界、重叠、noop
+    混排整份拒绝。逐句渲染
+    原句与逐编辑的原文到改
+    正，只渲染不做纠错分析。
+    编码走 decode_local_
+    text 单点；文件封顶
+    64MiB，行/字数封顶同
+    CoNLL-2002。未知形态
+    整份拒绝；不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_M2_LINES:
+        return []
+    if len(text) > _MAX_M2_TEXT_CHARS:
+        return []
+    try:
+        units = _m2_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"M2 标注句 {document.stem}", *units]
+    if len(lines) > _MAX_M2_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_M2_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_m2(document: Path) -> list[tuple[str, str]]:
+    """展开 M2 → [(text, URL)]。
+
+    与 CoNLL-2002 同缓存
+    口径（ADR-1161）：标注
+    抽成单个纯文本 .txt 进
+    typetype-import-m2
+    缓存；坏文件/形态对不
+    上回 []，调用方按空包
+    承接。只读本地文件，不
+    调外部工具。行/字数封
+    顶同 CoNLL-2002。
+    """
+    if not document.name.lower().endswith(M2_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-m2")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "m2", _m2_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -110216,6 +110410,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_conll02(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(M2_SUFFIXES):
+            # ADR-1161：M2
+            # 抽成单个文本进文本
+            # 组（占原文件在队列
+            # 中的位置）；不存在
+            # 的无从展开、不按后
+            # 缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_m2(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

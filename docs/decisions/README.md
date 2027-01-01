@@ -1177,6 +1177,7 @@
 | 1158 | [BIO .bio 导入](./1158-bio-import.md) | 2027-01-01 | accepted |
 | 1159 | [BMES .bmes 导入](./1159-bmes-import.md) | 2027-01-01 | accepted |
 | 1160 | [CoNLL-2002 .conll02 导入](./1160-conll02-import.md) | 2027-01-01 | accepted |
+| 1161 | [M2 .m2 导入](./1161-m2-import.md) | 2027-01-01 | accepted |
 
 ---
 
