@@ -2942,6 +2942,13 @@ CONLLUP_SUFFIXES = (".conllup",)
 # 形不符整份拒绝，不调
 # 外部工具。
 CONLL03_SUFFIXES = (".conll03",)
+# CoNLL-2012 后缀（ADR-1155）：
+# .conll12 是共指列式
+# 标注形。判定一律
+# name.lower().endswith；
+# 形不符整份拒绝，不调
+# 外部工具。
+CONLL12_SUFFIXES = (".conll12",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4875,6 +4882,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 口径展开，抽出的正文
                 # 占原文件位置。
                 for member_kind, member_url in _expand_conll03(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(CONLL12_SUFFIXES):
+                # ADR-1155：夹内
+                # CoNLL-2012 同顶层
+                # 口径展开，抽出的正文
+                # 占原文件位置。
+                for member_kind, member_url in _expand_conll12(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -106121,6 +106136,220 @@ def _expand_conll03(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "conll03", _conll03_lines(document))
 
 
+# ---- CoNLL-2012 标注展开（ADR-1155） ----
+_MAX_CONLL12_LINES = 100_000
+_MAX_CONLL12_TEXT_CHARS = 16_000_000
+_CONLL12_BEGIN_RE = re.compile(r"#begin document \(([^()\s]+)\); part ([0-9]{3})")
+_CONLL12_PARSE_RE = re.compile(r"[()A-Z0-9$#.,:'`\-]*\*[()A-Z0-9$#.,:'`\-]*")
+_CONLL12_FRAMESET_RE = re.compile(r"[0-9]{2}(?:\.[0-9]+)?")
+_CONLL12_SENSE_RE = re.compile(r"-|[0-9]+(?:\.[0-9]+)*")
+_CONLL12_NE_RE = re.compile(
+    r"\*|"
+    r"\((?:PERSON|NORP|FAC|ORG|GPE|LOC|PRODUCT|EVENT|WORK_OF_ART|LAW|"
+    r"LANGUAGE|DATE|TIME|PERCENT|MONEY|QUANTITY|ORDINAL|CARDINAL)\*\)?"
+    r"|\*\)"
+)
+_CONLL12_ARG_RE = re.compile(
+    r"\*|\*\)+|\((?:ARG[0-9]|ARGM-[A-Z]+|V|R-ARG[0-9]|C-ARG[0-9])\*\)*"
+)
+_CONLL12_COREF_RE = re.compile(r"-|(?=[0-9()|]*[0-9])[0-9()|]+")
+
+
+def _conll12_parse(text: str) -> list[str]:
+    """CoNLL-2012 文本 → 标注行（坏抛 ValueError）。"""
+    units: list[str] = []
+    sentence: list[list[str]] = []
+    sentences = 0
+    documents = 0
+    doc_id: str | None = None
+    part: int | None = None
+    doc_sentences = 0
+
+    def flush() -> None:
+        nonlocal sentences, doc_sentences
+        if not sentence:
+            return
+        width = len(sentence[0])
+        if any(len(row) != width for row in sentence):
+            raise ValueError("width")
+        predicates = sum(1 for row in sentence if row[6] != "-")
+        if width - 12 != predicates:
+            raise ValueError("predicate columns")
+        sentences += 1
+        doc_sentences += 1
+        units.append(" ".join(row[3] for row in sentence))
+        for row in sentence:
+            parts = [row[3], row[4]]
+            if row[6] != "-":
+                parts.append(row[6] + "." + row[7])
+            if row[10] != "*":
+                parts.append(row[10])
+            if row[-1] != "-":
+                parts.append(row[-1])
+            units.append("  " + " / ".join(parts))
+        sentence.clear()
+
+    for raw in text.splitlines():
+        line = raw.rstrip("\r")
+        if not line.strip():
+            flush()
+            continue
+        begin = _CONLL12_BEGIN_RE.fullmatch(line)
+        if begin is not None:
+            if doc_id is not None:
+                raise ValueError("nested document")
+            doc_id = begin.group(1)
+            part = int(begin.group(2))
+            doc_sentences = 0
+            documents += 1
+            units.append(f"文档：{doc_id} part {begin.group(2)}")
+            continue
+        if line == "#end document":
+            if doc_id is None:
+                raise ValueError("end without begin")
+            flush()
+            if not doc_sentences:
+                raise ValueError("empty document")
+            doc_id = None
+            part = None
+            continue
+        if doc_id is None or part is None:
+            raise ValueError("token outside document")
+        if line != line.strip():
+            raise ValueError("edge whitespace")
+        fields = line.split()
+        if len(fields) < 12:
+            raise ValueError("columns")
+        if fields[0] != doc_id:
+            raise ValueError("document id")
+        if not fields[1].isdigit() or int(fields[1]) != part:
+            raise ValueError("part")
+        if fields[2] != str(len(sentence)):
+            raise ValueError("word number")
+        word = fields[3]
+        if not word.isprintable():
+            raise ValueError("word")
+        if fields[4] not in _CONLL03_POS:
+            raise ValueError("pos")
+        if _CONLL12_PARSE_RE.fullmatch(fields[5]) is None:
+            raise ValueError("parse bit")
+        lemma, frameset = fields[6], fields[7]
+        if (lemma == "-") != (frameset == "-"):
+            raise ValueError("predicate pair")
+        if lemma != "-" and not lemma.isprintable():
+            raise ValueError("lemma")
+        if frameset != "-" and _CONLL12_FRAMESET_RE.fullmatch(frameset) is None:
+            raise ValueError("frameset")
+        if _CONLL12_SENSE_RE.fullmatch(fields[8]) is None:
+            raise ValueError("sense")
+        if not fields[9].isprintable():
+            raise ValueError("speaker")
+        if _CONLL12_NE_RE.fullmatch(fields[10]) is None:
+            raise ValueError("named entity")
+        for arg in fields[11:-1]:
+            if _CONLL12_ARG_RE.fullmatch(arg) is None:
+                raise ValueError("predicate argument")
+        if _CONLL12_COREF_RE.fullmatch(fields[-1]) is None:
+            raise ValueError("coreference")
+        sentence.append(fields)
+    flush()
+    if doc_id is not None:
+        raise ValueError("unclosed document")
+    if not documents or not sentences:
+        raise ValueError("no tokens")
+    return units
+
+
+def _conll12_lines(document: Path) -> list[str]:
+    """一份 CoNLL-2012 → 标注行（坏回空）。
+
+    .conll12 是 OntoNotes
+    列式标注形（与
+    .conll03 四列实体、
+    .conll09 语义角色区
+    分）：#begin document
+    (id); part NNN 与
+    #end document 分文
+    档，空行分句；词元行
+    至少十二列——文档、
+    部分、词序、词元、
+    Penn 词性、句法括号
+    位、谓词词元、框架
+    号、词义、说话人、
+    实体括号、谓词论元
+    列（每谓词一列）、
+    共指括号。严格对账：
+    文档/部分与头一致、
+    词序自 0 连续、词性
+    走 Penn 白名单、括号
+    位恰含一个 *、谓词
+    词元与框架号同有同
+    无、实体类型走
+    OntoNotes 白名单、
+    论元列数与句内谓词
+    数相等、共指只认数
+    字括号竖线；越界整
+    份拒绝。逐句渲染正
+    文与逐词词性/谓词/
+    实体/共指，只渲染不
+    做共指分析。编码走
+    decode_local_text 单
+    点；文件封顶 64MiB，
+    行/字数封顶同
+    CoNLL-2003。未知形态
+    整份拒绝；不调外部
+    工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_CONLL12_LINES:
+        return []
+    if len(text) > _MAX_CONLL12_TEXT_CHARS:
+        return []
+    try:
+        units = _conll12_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"CoNLL-2012 标注句 {document.stem}", *units]
+    if len(lines) > _MAX_CONLL12_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_CONLL12_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_conll12(document: Path) -> list[tuple[str, str]]:
+    """展开 CoNLL-2012 → [(text, URL)]。
+
+    与 CoNLL-2003 同缓存
+    口径（ADR-1155）：标
+    注句抽成单个纯文本
+    .txt 进 typetype-
+    import-conll12 缓存；
+    坏文件/形态对不上回
+    []，调用方按空包承
+    接。只读本地文件，不
+    调外部工具。行/字数
+    封顶同 CoNLL-2003。
+    """
+    if not document.name.lower().endswith(CONLL12_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-conll12")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "conll12", _conll12_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -108977,6 +109206,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_conll03(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(CONLL12_SUFFIXES):
+            # ADR-1155：CoNLL-2012
+            # 抽成单个文本进文本组
+            # （占原文件在队列中的
+            # 位置）；不存在的无从
+            # 展开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_conll12(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
