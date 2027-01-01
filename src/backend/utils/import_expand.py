@@ -2991,6 +2991,13 @@ CONLL02_SUFFIXES = (".conll02",)
 # .endswith；形不符整
 # 份拒绝，不调外部工具。
 M2_SUFFIXES = (".m2",)
+# A1/A2 后缀（ADR-1162）：
+# .a1/.a2 是 BioNLP
+# standoff 标注形。判定
+# 一律 name.lower()
+# .endswith；形不符整
+# 份拒绝，不调外部工具。
+A1A2_SUFFIXES = (".a1", ".a2")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4980,6 +4987,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 口径展开，抽出的正
                 # 文占原文件位置。
                 for member_kind, member_url in _expand_m2(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(A1A2_SUFFIXES):
+                # ADR-1162：夹内
+                # A1/A2 同顶层
+                # 口径展开，抽出的正
+                # 文占原文件位置。
+                for member_kind, member_url in _expand_a1a2(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -107487,6 +107502,204 @@ def _expand_m2(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "m2", _m2_lines(document))
 
 
+# ---- A1/A2 标注展开（ADR-1162） ----
+_MAX_A1A2_LINES = 100_000
+_MAX_A1A2_TEXT_CHARS = 16_000_000
+_A1A2_ID_RE = re.compile(r"([TERMA])([1-9][0-9]*)")
+_A1A2_TYPE_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
+_A1A2_INT_RE = re.compile(r"0|[1-9][0-9]*")
+_A1A2_REF_RE = re.compile(r"[TE][1-9][0-9]*")
+
+
+def _a1a2_parse(text: str) -> list[str]:
+    """A1/A2 文本 → 标注行（坏抛 ValueError）。"""
+    rows: list[tuple[str, str, str]] = []
+    seen: set[str] = set()
+    for raw in text.splitlines():
+        line = raw.rstrip("\r")
+        if not line:
+            continue
+        fields = line.split("\t")
+        if fields[0] == "*":
+            if len(fields) != 2:
+                raise ValueError("a1a2 equiv fields")
+            rows.append(("*", fields[1], ""))
+            continue
+        match = _A1A2_ID_RE.fullmatch(fields[0])
+        if match is None or fields[0] in seen:
+            raise ValueError("a1a2 id")
+        seen.add(fields[0])
+        if match.group(1) == "T":
+            if len(fields) != 3:
+                raise ValueError("a1a2 text-bound fields")
+        elif len(fields) != 2:
+            raise ValueError("a1a2 fields")
+        rows.append((fields[0], fields[1], fields[2] if len(fields) == 3 else ""))
+    if not any(row[0].startswith("T") for row in rows):
+        raise ValueError("a1a2 no text-bound")
+    units: list[str] = []
+    for ident, body, span_text in rows:
+        if ident == "*":
+            parts = body.split(" ")
+            if (
+                len(parts) < 3
+                or parts[0] != "Equiv"
+                or any(_A1A2_REF_RE.fullmatch(part) is None for part in parts[1:])
+                or any(part not in seen for part in parts[1:])
+            ):
+                raise ValueError("a1a2 equiv shape")
+            units.append(f"* Equiv: {' '.join(parts[1:])}")
+            continue
+        prefix = ident[0]
+        if prefix == "T":
+            head, _, spans = body.partition(" ")
+            if _A1A2_TYPE_RE.fullmatch(head) is None or not spans:
+                raise ValueError("a1a2 text-bound type")
+            total = 0
+            prev_end = -1
+            for span in spans.split(";"):
+                bounds = span.split(" ")
+                if len(bounds) != 2 or any(
+                    _A1A2_INT_RE.fullmatch(bound) is None for bound in bounds
+                ):
+                    raise ValueError("a1a2 span")
+                start, end = int(bounds[0]), int(bounds[1])
+                if not prev_end <= start < end:
+                    raise ValueError("a1a2 span range")
+                prev_end = end
+                total += end - start
+            if (
+                not span_text
+                or not span_text.isprintable()
+                or len(span_text) not in (total, total + spans.count(";"))
+            ):
+                raise ValueError("a1a2 span text length")
+            units.append(f"{ident} {head} [{spans}]: {span_text}")
+        elif prefix == "E":
+            parts = body.split(" ")
+            trigger, _, ref = parts[0].partition(":")
+            if (
+                _A1A2_TYPE_RE.fullmatch(trigger) is None
+                or _A1A2_REF_RE.fullmatch(ref) is None
+                or ref not in seen
+                or not ref.startswith("T")
+            ):
+                raise ValueError("a1a2 event trigger")
+            rendered = [f"{trigger}:{ref}"]
+            for part in parts[1:]:
+                role, _, target = part.partition(":")
+                if (
+                    _A1A2_TYPE_RE.fullmatch(role) is None
+                    or _A1A2_REF_RE.fullmatch(target) is None
+                    or target not in seen
+                ):
+                    raise ValueError("a1a2 event role")
+                rendered.append(f"{role}:{target}")
+            units.append(f"{ident} {' '.join(rendered)}")
+        elif prefix == "R":
+            parts = body.split(" ")
+            if len(parts) != 3 or _A1A2_TYPE_RE.fullmatch(parts[0]) is None:
+                raise ValueError("a1a2 relation shape")
+            rendered = []
+            for want, part in zip(("Arg1", "Arg2"), parts[1:], strict=True):
+                role, _, target = part.partition(":")
+                if (
+                    role != want
+                    or _A1A2_REF_RE.fullmatch(target) is None
+                    or target not in seen
+                ):
+                    raise ValueError("a1a2 relation args")
+                rendered.append(f"{role}:{target}")
+            units.append(f"{ident} {parts[0]} {' '.join(rendered)}")
+        else:
+            parts = body.split(" ")
+            if (
+                len(parts) not in (2, 3)
+                or _A1A2_TYPE_RE.fullmatch(parts[0]) is None
+                or _A1A2_REF_RE.fullmatch(parts[1]) is None
+                or parts[1] not in seen
+                or (len(parts) == 3 and not parts[2].isprintable())
+            ):
+                raise ValueError("a1a2 modifier shape")
+            units.append(f"{ident} {body}")
+    return units
+
+
+def _a1a2_lines(document: Path) -> list[str]:
+    """一份 A1/A2 → 标注行（坏回空）。
+
+    .a1/.a2 是 BioNLP
+    standoff 标注形（与
+    brat .ann 同族、.a1 只
+    有文本绑定、.a2 另有
+    事件/关系/修饰）：每行
+    编号、制表符、标注体，
+    T 行另带原文片段；E 行
+    触发词与角色引用 T/E，
+    R 行 Arg1/Arg2，M/A
+    行修饰引用，* 行 Equiv
+    等价组。严格对账：编号
+    不重复、引用都已定义、
+    跨度递增不重叠、单跨度
+    原文长度与跨度等长、全
+    文至少一条 T 行；未知
+    形态整份拒绝。逐行渲染
+    编号、类型与原文，只渲
+    染不做事件分析。编码走
+    decode_local_text 单
+    点；文件封顶 64MiB，
+    行/字数封顶同 M2。不调
+    外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_A1A2_LINES:
+        return []
+    if len(text) > _MAX_A1A2_TEXT_CHARS:
+        return []
+    try:
+        units = _a1a2_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"A1/A2 标注句 {document.stem}", *units]
+    if len(lines) > _MAX_A1A2_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_A1A2_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_a1a2(document: Path) -> list[tuple[str, str]]:
+    """展开 A1/A2 → [(text, URL)]。
+
+    与 M2 同缓存口径
+    （ADR-1162）：标注抽
+    成单个纯文本 .txt 进
+    typetype-import-a1a2
+    缓存；坏文件/形态对不
+    上回 []，调用方按空包
+    承接。只读本地文件，不
+    调外部工具。行/字数封
+    顶同 M2。
+    """
+    if not document.name.lower().endswith(A1A2_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-a1a2")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "a1a2", _a1a2_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -110422,6 +110635,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_m2(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(A1A2_SUFFIXES):
+            # ADR-1162：A1/A2
+            # 抽成单个文本进文本
+            # 组（占原文件在队列
+            # 中的位置）；不存在
+            # 的无从展开、不按后
+            # 缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_a1a2(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
