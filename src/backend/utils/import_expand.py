@@ -2956,6 +2956,13 @@ CONLL12_SUFFIXES = (".conll12",)
 # 形不符整份拒绝，不调
 # 外部工具。
 PENMAN_SUFFIXES = (".penman",)
+# SDP 后缀（ADR-1157）：
+# .sdp 是 SemEval 语义
+# 依存列式标注形。判定
+# 一律 name.lower()
+# .endswith；形不符整
+# 份拒绝，不调外部工具。
+SDP_SUFFIXES = (".sdp",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4905,6 +4912,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 口径展开，抽出的正文
                 # 占原文件位置。
                 for member_kind, member_url in _expand_penman(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(SDP_SUFFIXES):
+                # ADR-1157：夹内
+                # SDP 同顶层口径
+                # 展开，抽出的正文占
+                # 原文件位置。
+                for member_kind, member_url in _expand_sdp(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -106621,6 +106636,156 @@ def _expand_penman(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "penman", _penman_lines(document))
 
 
+# ---- SDP 标注展开（ADR-1157） ----
+_MAX_SDP_LINES = 100_000
+_MAX_SDP_TEXT_CHARS = 16_000_000
+_SDP_LABEL_RE = re.compile(r"[A-Za-z][A-Za-z0-9_/-]*")
+
+
+def _sdp_parse(text: str) -> list[str]:
+    """SDP 文本 → 标注行（坏抛 ValueError）。"""
+    units: list[str] = []
+    blocks: list[list[str]] = []
+    block: list[str] = []
+    for line in text.splitlines():
+        if line.strip():
+            block.append(line.rstrip())
+        elif block:
+            blocks.append(block)
+            block = []
+    if block:
+        blocks.append(block)
+    if not blocks:
+        raise ValueError("empty")
+    for block in blocks:
+        rows: list[list[str]] = []
+        for line in block:
+            if line.startswith("#"):
+                raise ValueError("comment")
+            cells = line.split(chr(9))
+            if len(cells) < 7:
+                raise ValueError("columns")
+            if any(not cell or cell != cell.strip() for cell in cells):
+                raise ValueError("cell")
+            if any(any(char.isspace() for char in cell) for cell in cells[:7]):
+                raise ValueError("fixed-cell-space")
+            rows.append(cells)
+        predicates = [index for index, row in enumerate(rows) if row[5] == "+"]
+        if not predicates:
+            raise ValueError("no-predicate")
+        width = 7 + len(predicates)
+        if any(len(row) != width for row in rows):
+            raise ValueError("width")
+        if not any(row[4] == "+" for row in rows):
+            raise ValueError("no-top")
+        for index, row in enumerate(rows):
+            if row[0] != str(index + 1):
+                raise ValueError("id")
+            if row[4] not in ("+", "-") or row[5] not in ("+", "-"):
+                raise ValueError("flags")
+            if row[5] == "+" and row[6] == "_":
+                raise ValueError("frame-missing")
+            if row[5] == "-" and row[6] != "_":
+                raise ValueError("frame-on-nonpredicate")
+            for column, cell in enumerate(row[7:]):
+                if cell == "_":
+                    continue
+                if _SDP_LABEL_RE.fullmatch(cell) is None:
+                    raise ValueError("label")
+                if predicates[column] == index:
+                    raise ValueError("self-argument")
+        units.append(" ".join(row[1] for row in rows))
+        for row in rows:
+            if row[4] == "+":
+                units.append(f"  TOP {row[1]}")
+        for column, pred_index in enumerate(predicates):
+            pred = rows[pred_index]
+            for row in rows:
+                label = row[7 + column]
+                if label != "_":
+                    units.append(f"  {pred[1]} ({pred[6]}) -{label}-> {row[1]}")
+    if not units:
+        raise ValueError("empty")
+    return units
+
+
+def _sdp_lines(document: Path) -> list[str]:
+    """一份 SDP → 标注行（坏回空）。
+
+    .sdp 是 SemEval 语义
+    依存列式标注形（与
+    .penman 图式、.conll12
+    列式共指区分）：空行
+    分句，每行制表符分列
+    ID/FORM/LEMMA/POS/
+    TOP/PRED/FRAME，其后
+    每谓词一列论元标签。
+    严格对账：ID 句内从
+    1 连续、TOP/PRED 只
+    认 +/-、谓词 FRAME
+    非空且非谓词 FRAME
+    为 _、列数恰为 7 加
+    谓词数、每句至少一个
+    谓词与一个 TOP、论元
+    标签形且不自指；越界
+    整份拒绝。逐句渲染原
+    句、TOP 与逐边论元，
+    只渲染不做语义分析。
+    编码走 decode_local_text
+    单点；文件封顶 64MiB，
+    行/字数封顶同 PENMAN。
+    未知形态整份拒绝；不
+    调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_SDP_LINES:
+        return []
+    if len(text) > _MAX_SDP_TEXT_CHARS:
+        return []
+    try:
+        units = _sdp_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"SDP 语义依存标注 {document.stem}", *units]
+    if len(lines) > _MAX_SDP_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_SDP_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_sdp(document: Path) -> list[tuple[str, str]]:
+    """展开 SDP → [(text, URL)]。
+
+    与 PENMAN 同缓存口径
+    （ADR-1157）：标注抽
+    成单个纯文本 .txt 进
+    typetype-import-sdp
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。行/
+    字数封顶同 PENMAN。
+    """
+    if not document.name.lower().endswith(SDP_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-sdp")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "sdp", _sdp_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -109499,6 +109664,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_penman(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(SDP_SUFFIXES):
+            # ADR-1157：SDP 抽
+            # 成单个文本进文本组
+            # （占原文件在队列中的
+            # 位置）；不存在的无从
+            # 展开、不按后缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_sdp(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
