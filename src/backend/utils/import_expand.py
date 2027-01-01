@@ -2977,6 +2977,13 @@ BIO_SUFFIXES = (".bio",)
 # .endswith；形不符整
 # 份拒绝，不调外部工具。
 BMES_SUFFIXES = (".bmes",)
+# CoNLL-2002 后缀（ADR-1160）：
+# .conll02 是两列实体
+# 标注形。判定
+# 一律 name.lower()
+# .endswith；形不符整
+# 份拒绝，不调外部工具。
+CONLL02_SUFFIXES = (".conll02",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -4950,6 +4957,14 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 展开，抽出的正文占
                 # 原文件位置。
                 for member_kind, member_url in _expand_bmes(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(CONLL02_SUFFIXES):
+                # ADR-1160：夹内
+                # CoNLL-2002 同顶层
+                # 口径展开，抽出的正
+                # 文占原文件位置。
+                for member_kind, member_url in _expand_conll02(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -107138,6 +107153,146 @@ def _expand_bmes(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "bmes", _bmes_lines(document))
 
 
+# ---- CoNLL-2002 标注展开（ADR-1160） ----
+_MAX_CONLL02_LINES = 100_000
+_MAX_CONLL02_TEXT_CHARS = 16_000_000
+_CONLL02_NER_RE = re.compile(r"O|[BI]-(?:PER|LOC|ORG|MISC)")
+
+
+def _conll02_parse(text: str) -> list[str]:
+    """CoNLL-2002 文本 → 标注行（坏抛 ValueError）。"""
+    units: list[str] = []
+    sentence: list[list[str]] = []
+    spans_total = 0
+
+    def flush() -> None:
+        nonlocal spans_total
+        if not sentence:
+            return
+        spans: list[tuple[str, list[str]]] = []
+        prev_kind: str | None = None
+        for token, ner in sentence:
+            if ner == "O":
+                prev_kind = None
+                continue
+            mark, kind = ner[0], ner[2:]
+            if mark == "B":
+                spans.append((kind, [token]))
+            elif prev_kind == kind:
+                spans[-1][1].append(token)
+            else:
+                raise ValueError("conll02 orphan I")
+            prev_kind = kind
+        spans_total += len(spans)
+        units.append(" ".join(row[0] for row in sentence))
+        for kind, tokens in spans:
+            units.append(f"  {kind}: {' '.join(tokens)}")
+        sentence.clear()
+
+    for raw in text.splitlines():
+        line = raw.rstrip("\r")
+        if not line.strip():
+            flush()
+            continue
+        if line == "-DOCSTART- O":
+            flush()
+            units.append("文档：-DOCSTART-")
+            continue
+        fields = line.split(" ")
+        if len(fields) != 2:
+            raise ValueError("columns")
+        token, ner = fields
+        if not token or not token.isprintable():
+            raise ValueError("token")
+        if any(char.isspace() for char in token):
+            raise ValueError("token space")
+        if token == "-DOCSTART-":
+            raise ValueError("docstart shape")
+        if _CONLL02_NER_RE.fullmatch(ner) is None:
+            raise ValueError("ner")
+        sentence.append(fields)
+    flush()
+    if spans_total == 0:
+        raise ValueError("no spans")
+    return units
+
+
+def _conll02_lines(document: Path) -> list[str]:
+    """一份 CoNLL-2002 → 标注行（坏回空）。
+
+    .conll02 是命名实体
+    识别两列形（与 .conll03
+    四列实体、.bio 两/三列
+    序列标注区分）：每行单
+    空格分两列——词元、实
+    体标签，空行分句，
+    -DOCSTART- O 分文档。
+    严格对账：恰两列、词元
+    非空无空白、实体只认
+    PER/LOC/ORG/MISC 的
+    B-/I- 形或 O，I- 必须
+    紧接同类型 B-/I-，全
+    文件至少一个实体；列
+    数不齐、制表分隔、实体
+    越界、孤 I-、DOCSTART
+    形不合规整份拒绝。逐句
+    渲染正文与逐实体类型，
+    只渲染不做实体分析。
+    编码走 decode_local_
+    text 单点；文件封顶
+    64MiB，行/字数封顶同
+    BMES。未知形态整份拒
+    绝；不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_CONLL02_LINES:
+        return []
+    if len(text) > _MAX_CONLL02_TEXT_CHARS:
+        return []
+    try:
+        units = _conll02_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"CoNLL-2002 标注句 {document.stem}", *units]
+    if len(lines) > _MAX_CONLL02_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_CONLL02_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_conll02(document: Path) -> list[tuple[str, str]]:
+    """展开 CoNLL-2002 → [(text, URL)]。
+
+    与 BMES 同缓存口径
+    （ADR-1160）：标注抽
+    成单个纯文本 .txt 进
+    typetype-import-
+    conll02 缓存；坏文件/
+    形态对不上回 []，调用
+    方按空包承接。只读本地
+    文件，不调外部工具。
+    行/字数封顶同 BMES。
+    """
+    if not document.name.lower().endswith(CONLL02_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-conll02")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "conll02", _conll02_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -110049,6 +110204,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_bmes(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(CONLL02_SUFFIXES):
+            # ADR-1160：CoNLL-2002
+            # 抽成单个文本进文本
+            # 组（占原文件在队列
+            # 中的位置）；不存在
+            # 的无从展开、不按后
+            # 缀照收。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_conll02(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

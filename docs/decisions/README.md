@@ -1176,6 +1176,7 @@
 | 1157 | [SDP .sdp 导入](./1157-sdp-import.md) | 2027-01-01 | accepted |
 | 1158 | [BIO .bio 导入](./1158-bio-import.md) | 2027-01-01 | accepted |
 | 1159 | [BMES .bmes 导入](./1159-bmes-import.md) | 2027-01-01 | accepted |
+| 1160 | [CoNLL-2002 .conll02 导入](./1160-conll02-import.md) | 2027-01-01 | accepted |
 
 ---
 
