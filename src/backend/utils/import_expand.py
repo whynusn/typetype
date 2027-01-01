@@ -3022,6 +3022,11 @@ FASTQ_SUFFIXES = (".fastq",)
 # .endswith；形不符整份拒绝，不调
 # 外部工具。
 SAM_SUFFIXES = (".sam",)
+# GFF3 后缀（ADR-1167）：.gff3 是标注
+# 形。判定一律 name.lower()
+# .endswith；形不符整份拒绝，不调
+# 外部工具。
+GFF3_SUFFIXES = (".gff3",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -5049,6 +5054,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1166：夹内 SAM 同顶层口径展开，
                 # 抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_sam(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(GFF3_SUFFIXES):
+                # ADR-1167：夹内 GFF3 同顶层口径展开，
+                # 抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_gff3(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -108479,6 +108490,288 @@ def _expand_sam(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "sam", _sam_lines(document))
 
 
+# ---- GFF3 标注展开（ADR-1167） ----
+_MAX_GFF3_LINES = 100_000
+_MAX_GFF3_TEXT_CHARS = 16_000_000
+_GFF3_WRAP = 60
+_GFF3_SEQID_RE = re.compile(r"[A-Za-z0-9.:^*$@!+_?|\-]+")
+_GFF3_TYPE_RE = re.compile(r"[A-Za-z0-9_:\-.]+")
+_GFF3_KEY_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
+_GFF3_FLOAT_RE = re.compile(
+    r"[-+]?(?:[0-9]+\.[0-9]*|\.[0-9]+|[0-9]+)(?:[eE][-+]?[0-9]+)?"
+)
+_GFF3_ESCAPE_RE = re.compile(r"%(?![0-9A-Fa-f]{2})")
+_GFF3_SEQ_RE = re.compile(r"[A-Za-z\-*]+")
+
+
+def _gff3_int(value: str, low: int) -> bool:
+    """规范十进制整数且不小于 low。"""
+    if not value.isdigit():
+        return False
+    if len(value) > 1 and value.startswith("0"):
+        return False
+    return int(value) >= low
+
+
+def _gff3_printable(value: str) -> bool:
+    """可打印、无首尾/双空格。"""
+    return (
+        bool(value)
+        and value.isprintable()
+        and value == value.strip()
+        and "  " not in value
+    )
+
+
+def _gff3_attributes(field: str) -> dict[str, list[str]]:
+    """属性列 → 键值表（坏抛 ValueError）。"""
+    if field == ".":
+        return {}
+    attrs: dict[str, list[str]] = {}
+    for item in field.split(";"):
+        key, sep, value = item.partition("=")
+        if not sep or _GFF3_KEY_RE.fullmatch(key) is None or key in attrs or not value:
+            raise ValueError("gff3 attribute shape")
+        values = value.split(",")
+        for entry in values:
+            if (
+                not entry
+                or any(char in entry for char in ";=& \t")
+                or not entry.isprintable()
+                or _GFF3_ESCAPE_RE.search(entry) is not None
+            ):
+                raise ValueError("gff3 attribute value")
+        attrs[key] = values
+    return attrs
+
+
+def _gff3_record(fields: list[str]) -> tuple[list[str], dict[str, list[str]]]:
+    """GFF3 记录行 → 渲染行与属性（坏抛 ValueError）。"""
+    if len(fields) != 9 or any(not field for field in fields):
+        raise ValueError("gff3 record shape")
+    seqid, source, kind, start, end, score, strand, phase, attr = fields
+    if (
+        _GFF3_SEQID_RE.fullmatch(seqid) is None
+        or not _gff3_printable(source)
+        or " " in source
+        or _GFF3_TYPE_RE.fullmatch(kind) is None
+        or not _gff3_int(start, 1)
+        or not _gff3_int(end, 1)
+        or int(start) > int(end)
+        or (score != "." and _GFF3_FLOAT_RE.fullmatch(score) is None)
+        or strand not in ("+", "-", ".", "?")
+    ):
+        raise ValueError("gff3 record head")
+    if kind == "CDS":
+        if phase not in ("0", "1", "2"):
+            raise ValueError("gff3 cds phase")
+    elif phase != ".":
+        raise ValueError("gff3 phase")
+    attrs = _gff3_attributes(attr)
+    units = [
+        f"{seqid}:{start}-{end} {strand}",
+        f"{source} {kind} {score} {phase}",
+    ]
+    if attr != ".":
+        units.append(attr)
+    return units, attrs
+
+
+def _gff3_parse(text: str) -> list[str]:
+    """GFF3 文本 → 标注行（坏抛 ValueError）。"""
+    lines = [raw.rstrip("\r") for raw in text.splitlines()]
+    if not lines or any(not line for line in lines):
+        raise ValueError("gff3 blank line")
+    if lines[0] != "##gff-version 3":
+        raise ValueError("gff3 version")
+    units: list[str] = []
+    regions: dict[str, tuple[int, int]] = {}
+    ids: set[str] = set()
+    parents: list[tuple[str, str]] = []
+    records = 0
+    fasta = False
+    fasta_records = 0
+    sequence: list[str] = []
+
+    def flush_sequence() -> None:
+        if fasta_records and not sequence:
+            raise ValueError("gff3 fasta empty")
+        joined = "".join(sequence)
+        for offset in range(0, len(joined), _GFF3_WRAP):
+            units.append(joined[offset : offset + _GFF3_WRAP])
+        sequence.clear()
+
+    for line in lines:
+        if fasta:
+            if line.startswith(">"):
+                flush_sequence()
+                name = line[1:]
+                if not _gff3_printable(name) or name.startswith(">"):
+                    raise ValueError("gff3 fasta header")
+                fasta_records += 1
+                units.append(line)
+            elif _GFF3_SEQ_RE.fullmatch(line) is not None:
+                if not fasta_records:
+                    raise ValueError("gff3 fasta orphan")
+                sequence.append(line)
+            else:
+                raise ValueError("gff3 fasta sequence")
+            continue
+        if line == "##FASTA":
+            if not records:
+                raise ValueError("gff3 fasta before record")
+            fasta = True
+            units.append(line)
+            continue
+        if line.startswith("##"):
+            body = line[2:]
+            key, sep, value = body.partition(" ")
+            if not key or (sep and not _gff3_printable(value)):
+                raise ValueError("gff3 directive")
+            if key == "gff-version" and line != lines[0]:
+                raise ValueError("gff3 version repeat")
+            if key == "sequence-region":
+                parts = value.split(" ")
+                if (
+                    len(parts) != 3
+                    or _GFF3_SEQID_RE.fullmatch(parts[0]) is None
+                    or parts[0] in regions
+                    or not _gff3_int(parts[1], 1)
+                    or not _gff3_int(parts[2], 1)
+                    or int(parts[1]) > int(parts[2])
+                ):
+                    raise ValueError("gff3 sequence region")
+                regions[parts[0]] = (int(parts[1]), int(parts[2]))
+            units.append(line)
+            continue
+        if line.startswith("#"):
+            if not _gff3_printable(line[1:].lstrip()):
+                raise ValueError("gff3 comment")
+            units.append(line)
+            continue
+        fields = line.split("\t")
+        rendered, attrs = _gff3_record(fields)
+        records += 1
+        region = regions.get(fields[0])
+        if region is not None and not (
+            region[0] <= int(fields[3]) and int(fields[4]) <= region[1]
+        ):
+            raise ValueError("gff3 outside region")
+        own = attrs.get("ID", [])
+        if len(own) > 1 or (own and own[0] in ids):
+            raise ValueError("gff3 id duplicate")
+        if own:
+            ids.add(own[0])
+        for parent in attrs.get("Parent", []):
+            if own and parent == own[0]:
+                raise ValueError("gff3 parent self")
+            parents.append((own[0] if own else "", parent))
+        units.extend(rendered)
+    if fasta:
+        flush_sequence()
+        if not fasta_records:
+            raise ValueError("gff3 fasta empty section")
+    if not records:
+        raise ValueError("gff3 no record")
+    for _, parent in parents:
+        if parent not in ids:
+            raise ValueError("gff3 parent unknown")
+    graph: dict[str, list[str]] = {}
+    for child, parent in parents:
+        if child:
+            graph.setdefault(child, []).append(parent)
+    for child in graph:
+        seen: set[str] = set()
+        stack = list(graph[child])
+        while stack:
+            node = stack.pop()
+            if node == child:
+                raise ValueError("gff3 parent cycle")
+            if node not in seen:
+                seen.add(node)
+                stack.extend(graph.get(node, []))
+    return units
+
+
+def _gff3_lines(document: Path) -> list[str]:
+    """一份 GFF3 → 标注行（坏回空）。
+
+    .gff3 是基因组标注形：
+    首行 ##gff-version 3，
+    其后 ## 指令与 # 注释，
+    每条记录九列制表分
+    隔，尾部可带 ##FASTA
+    嵌入序列。严格对账：
+    sequence-region 不重
+    复且记录坐标落在区内；
+    start 不大于 end、score
+    为 . 或浮点、strand 四
+    形、phase 只在 CDS 出
+    现且为 0/1/2；属性
+    key=value 分号分隔、
+    键不重复、百分号转义
+    合法、ID 全局唯一、
+    Parent 指向已定义 ID
+    且无环；至少一条记
+    录、空行整份拒绝。逐
+    条渲染坐标行、来源类
+    型行与属性行，嵌入序
+    列按 60 字折行，只渲
+    染不做坐标换算。编码
+    走 decode_local_text
+    单点；文件封顶
+    64MiB，行/字数封顶同
+    SAM。不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_GFF3_LINES:
+        return []
+    if len(text) > _MAX_GFF3_TEXT_CHARS:
+        return []
+    try:
+        units = _gff3_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"GFF3 标注句 {document.stem}", *units]
+    if len(lines) > _MAX_GFF3_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_GFF3_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_gff3(document: Path) -> list[tuple[str, str]]:
+    """展开 GFF3 → [(text, URL)]。
+
+    与 SAM 同缓存口径
+    （ADR-1167）：标注抽
+    成单个纯文本 .txt 进
+    typetype-import-gff3
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。行/
+    字数封顶同 SAM。
+    """
+    if not document.name.lower().endswith(GFF3_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-gff3")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "gff3", _gff3_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -111471,6 +111764,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_sam(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(GFF3_SUFFIXES):
+            # ADR-1167：GFF3 抽成单个文本进文本组
+            # （占原文件在队列中的位置）；不存在的
+            # 无从展开、不按后缀照收（同 SAM）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_gff3(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
