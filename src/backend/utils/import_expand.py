@@ -3077,6 +3077,11 @@ MOL2_SUFFIXES = (".mol2",)
 # 一律 name.lower().endswith；
 # 形不符整份拒绝，不调外部工具。
 CIF_SUFFIXES = (".cif",)
+# GRO 后缀（ADR-1178）：.gro
+# 是 GROMACS 定列结构形。判定
+# 一律 name.lower().endswith；
+# 形不符整份拒绝，不调外部工具。
+GRO_SUFFIXES = (".gro",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -5170,6 +5175,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1177：夹内 CIF 同顶层口径展开，
                 # 抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_cif(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(GRO_SUFFIXES):
+                # ADR-1178：夹内 GRO 同顶层口径展开，
+                # 抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_gro(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -112075,6 +112086,199 @@ def _expand_cif(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "cif", _cif_lines(document))
 
 
+# ---- GRO 结构展开（ADR-1178） ----
+_MAX_GRO_LINES = 100_000
+_MAX_GRO_TEXT_CHARS = 16_000_000
+_GRO_COUNT_RE = re.compile(r"[0-9]+")
+_GRO_FIXED_RE = re.compile(r"[+-]?[0-9]+\.[0-9]+")
+_GRO_RESNAME_RE = re.compile(r"[A-Za-z0-9+\-_]+")
+_GRO_ATOMNAME_RE = re.compile(r"[A-Za-z0-9'\"+\-_*]+")
+_GRO_TIME_RE = re.compile(r"(?:^|[\s,])t=\s*([^\s]+)")
+
+
+def _gro_fixed(value: str, what: str) -> str:
+    field = value.strip()
+    if _GRO_FIXED_RE.fullmatch(field) is None:
+        raise ValueError(f"gro {what}")
+    if not math.isfinite(float(field)):
+        raise ValueError(f"gro {what}")
+    return field
+
+
+def _gro_atom(line: str, index: int) -> tuple[int, str, str, list[str]]:
+    """定列原子行 → (残基号, 残基名, 原子名, 渲染字段)。"""
+    if len(line) < 44:
+        raise ValueError("gro atom short")
+    resid_field = line[0:5].strip()
+    if _GRO_COUNT_RE.fullmatch(resid_field) is None:
+        raise ValueError("gro resid")
+    resname = line[5:10].strip()
+    if _GRO_RESNAME_RE.fullmatch(resname) is None:
+        raise ValueError("gro resname")
+    atomname = line[10:15].strip()
+    if _GRO_ATOMNAME_RE.fullmatch(atomname) is None:
+        raise ValueError("gro atomname")
+    atomnr_field = line[15:20].strip()
+    if _GRO_COUNT_RE.fullmatch(atomnr_field) is None:
+        raise ValueError("gro atomnr")
+    if int(atomnr_field) != (index + 1) % 100000:
+        raise ValueError("gro atomnr sequence")
+    fields = [
+        _gro_fixed(line[20:28], "x"),
+        _gro_fixed(line[28:36], "y"),
+        _gro_fixed(line[36:44], "z"),
+    ]
+    tail = line[44:]
+    if tail.strip():
+        if len(line) < 68 or line[68:].strip():
+            raise ValueError("gro velocity width")
+        fields += [
+            _gro_fixed(line[44:52], "vx"),
+            _gro_fixed(line[52:60], "vy"),
+            _gro_fixed(line[60:68], "vz"),
+        ]
+    return int(resid_field), resname, atomname, fields
+
+
+def _gro_frame(lines: list[str], pos: int, number: int) -> tuple[list[str], int]:
+    """一帧（标题/计数/原子/盒子）→ 渲染行与下一帧位置。"""
+    if pos + 1 >= len(lines):
+        raise ValueError("gro frame head")
+    title = lines[pos].strip()
+    time_match = _GRO_TIME_RE.search(title)
+    if time_match is not None:
+        _xyz_float(time_match.group(1), "gro time")
+    count_field = lines[pos + 1].strip()
+    if _GRO_COUNT_RE.fullmatch(count_field) is None:
+        raise ValueError("gro count")
+    count = int(count_field)
+    if count < 1:
+        raise ValueError("gro count")
+    start = pos + 2
+    if start + count >= len(lines):
+        raise ValueError("gro truncated")
+    atoms = [_gro_atom(lines[start + i], i) for i in range(count)]
+    velocities = {len(fields) for _r, _n, _a, fields in atoms}
+    if len(velocities) != 1:
+        raise ValueError("gro velocity mixed")
+    box = lines[start + count].split()
+    if len(box) not in (3, 9):
+        raise ValueError("gro box width")
+    values = [_xyz_float(token, "gro box") for token in box]
+    if values[0] <= 0 or values[1] <= 0 or values[2] <= 0:
+        raise ValueError("gro box diagonal")
+    rendered = [f"帧 {number}：{count} 个原子"]
+    if title:
+        rendered.append(f"标题 {title}")
+    index = 0
+    while index < count:
+        resid, resname = atoms[index][0], atoms[index][1]
+        end = index
+        while end < count and (atoms[end][0], atoms[end][1]) == (resid, resname):
+            end += 1
+        rendered.append(f"残基 {resid} {resname}：{end - index} 个原子")
+        for _r, _n, atomname, fields in atoms[index:end]:
+            line = f"原子 {atomname} {' '.join(fields[:3])}"
+            if len(fields) == 6:
+                line += f" 速度 {' '.join(fields[3:])}"
+            rendered.append(line)
+        index = end
+    rendered.append(f"盒子 {' '.join(box)}")
+    return rendered, start + count + 1
+
+
+def _gro_parse(text: str) -> list[str]:
+    lines = text.splitlines()
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if not lines:
+        raise ValueError("gro empty")
+    rendered: list[str] = []
+    pos = 0
+    number = 1
+    while pos < len(lines):
+        frame, pos = _gro_frame(lines, pos, number)
+        rendered += frame
+        number += 1
+    return rendered
+
+
+def _gro_lines(document: Path) -> list[str]:
+    """一份 GRO → 结构行（坏回空）。
+
+    .gro 是 GROMACS 定
+    列结构形：标题行、
+    原子计数行、定列原
+    子行（残基号/残基
+    名/原子名/原子号/
+    坐标三元组、可选速
+    度三元组）、盒子行，
+    多帧可连排。严格对
+    账：计数与原子行数
+    相等、原子号逐行递
+    增（十万回绕）、坐
+    标/速度定列小数有
+    限、速度全有或全无、
+    盒子 3 或 9 个数且
+    对角为正、标题 t=
+    时间数值合法。逐帧
+    渲染只渲染不做结构
+    计算。编码走
+    decode_local_text
+    单点；文件封顶
+    64MiB，行/字数封顶
+    同 CIF。不调外部
+    工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_GRO_LINES:
+        return []
+    if len(text) > _MAX_GRO_TEXT_CHARS:
+        return []
+    try:
+        units = _gro_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"GRO 结构 {document.stem}", *units]
+    if len(lines) > _MAX_GRO_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_GRO_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_gro(document: Path) -> list[tuple[str, str]]:
+    """展开 GRO → [(text, URL)]。
+
+    与 CIF 同缓存口径
+    （ADR-1178）：结构
+    抽成单个纯文本 .txt
+    进 typetype-import-gro
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。
+    行/字数封顶同 CIF。
+    """
+    if not document.name.lower().endswith(GRO_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-gro")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "gro", _gro_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -115166,6 +115370,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_cif(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(GRO_SUFFIXES):
+            # ADR-1178：GRO 抽成单个文本进文本组
+            # （占原文件在队列中的位置）；不存在的
+            # 无从展开、不按后缀照收（同 CIF）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_gro(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
