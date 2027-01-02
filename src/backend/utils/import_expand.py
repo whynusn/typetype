@@ -3072,6 +3072,11 @@ MOL_SUFFIXES = (".mol", ".sdf")
 # 一律 name.lower().endswith；
 # 形不符整份拒绝，不调外部工具。
 MOL2_SUFFIXES = (".mol2",)
+# CIF 后缀（ADR-1177）：.cif
+# 是晶体学信息交换形。判定
+# 一律 name.lower().endswith；
+# 形不符整份拒绝，不调外部工具。
+CIF_SUFFIXES = (".cif",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -5159,6 +5164,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1176：夹内 MOL2 同顶层口径展开，
                 # 抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_mol2(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(CIF_SUFFIXES):
+                # ADR-1177：夹内 CIF 同顶层口径展开，
+                # 抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_cif(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -111679,6 +111690,391 @@ def _expand_mol2(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "mol2", _mol2_lines(document))
 
 
+# ---- CIF 结构展开（ADR-1177） ----
+_MAX_CIF_LINES = 100_000
+_MAX_CIF_TEXT_CHARS = 16_000_000
+_CIF_TAG_RE = re.compile(r"_[A-Za-z0-9_]+(?:\.[A-Za-z0-9_\-]+)?")
+_CIF_BLOCK_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.\-]*")
+_CIF_NUMBER_RE = re.compile(
+    r"([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eEdD][+-]?[0-9]+)?)"
+    r"(?:\([0-9]+\))?"
+)
+_CIF_TYPE_SYMBOL_RE = re.compile(r"([A-Za-z]{1,2})(?:[0-9]*[+-])?")
+_CIF_CELL_LENGTHS = ("length_a", "length_b", "length_c")
+_CIF_CELL_ANGLES = ("angle_alpha", "angle_beta", "angle_gamma")
+_CIF_SCALAR_LABELS = {
+    "_entry.id": "条目",
+    "_chemical.name": "名称",
+    "_chemical_name_systematic": "名称",
+    "_chemical_name_common": "名称",
+    "_chemical_formula_sum": "化学式",
+    "_chemical.formula_sum": "化学式",
+    "_chemical_formula_moiety": "化学式",
+    "_chemical.formula_moiety": "化学式",
+    "_symmetry.space_group_name_h-m": "空间群",
+    "_space_group_name_h-m_alt": "空间群",
+    "_symmetry_space_group_name_h-m": "空间群",
+    "_symmetry.int_tables_number": "空间群号",
+    "_space_group.it_number": "空间群号",
+    "_symmetry_int_tables_number": "空间群号",
+}
+
+
+def _cif_number(value: str, what: str) -> float:
+    match = _CIF_NUMBER_RE.fullmatch(value)
+    if match is None:
+        raise ValueError(f"cif {what}")
+    return _xyz_float(match.group(1), f"cif {what}")
+
+
+def _cif_tokens(text: str) -> list[tuple[str, str]]:
+    """CIF 文本 → (种类, 值) 词表，种类 data/tag/loop/stop/value。"""
+    tokens: list[tuple[str, str]] = []
+    lines = text.splitlines()
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        index += 1
+        if not all(ch.isprintable() or ch in " \t" for ch in line):
+            raise ValueError("cif chars")
+        if line.startswith(";"):
+            body = [line[1:]] if line[1:].strip() else []
+            closed = False
+            while index < len(lines):
+                inner = lines[index]
+                index += 1
+                if inner.rstrip() == ";":
+                    closed = True
+                    break
+                if not all(ch.isprintable() or ch == " " for ch in inner):
+                    raise ValueError("cif chars")
+                body.append(inner.rstrip())
+            if not closed:
+                raise ValueError("cif text field")
+            tokens.append(("value", "\n".join(body).strip("\n")))
+            continue
+        pos = 0
+        while pos < len(line):
+            while pos < len(line) and line[pos] in " \t":
+                pos += 1
+            if pos >= len(line) or line[pos] == "#":
+                break
+            char = line[pos]
+            if char in "'\"":
+                end = pos + 1
+                found = -1
+                while end < len(line):
+                    if line[end] == char and (
+                        end + 1 >= len(line) or line[end + 1] in " \t"
+                    ):
+                        found = end
+                        break
+                    end += 1
+                if found < 0:
+                    raise ValueError("cif quote")
+                tokens.append(("value", line[pos + 1 : found]))
+                pos = found + 1
+                continue
+            end = pos
+            while end < len(line) and line[end] not in " \t":
+                end += 1
+            word = line[pos:end]
+            pos = end
+            lowered = word.lower()
+            if lowered.startswith("data_"):
+                name = word[5:]
+                if _CIF_BLOCK_RE.fullmatch(name) is None:
+                    raise ValueError("cif block name")
+                tokens.append(("data", name))
+            elif lowered == "loop_":
+                tokens.append(("loop", word))
+            elif lowered == "stop_":
+                tokens.append(("stop", word))
+            elif lowered.startswith(("save_", "global_")):
+                raise ValueError("cif save/global")
+            elif word.startswith("_"):
+                if _CIF_TAG_RE.fullmatch(word) is None:
+                    raise ValueError("cif tag")
+                tokens.append(("tag", word))
+            elif word.startswith(";"):
+                raise ValueError("cif stray semicolon")
+            else:
+                tokens.append(("value", word))
+    return tokens
+
+
+def _cif_cell(scalars: dict[str, str]) -> list[str] | None:
+    """晶胞六参数对账（边长/夹角各成套出现），回渲染行或 None。"""
+
+    def pick(item: str) -> str | None:
+        for key in (f"_cell.{item}", f"_cell_{item}"):
+            if key in scalars:
+                return scalars[key]
+        return None
+
+    lengths = [pick(item) for item in _CIF_CELL_LENGTHS]
+    angles = [pick(item) for item in _CIF_CELL_ANGLES]
+    if all(value is None for value in lengths + angles):
+        return None
+    if any(value is None for value in lengths):
+        raise ValueError("cif cell lengths")
+    if any(value is None for value in angles) and any(
+        value is not None for value in angles
+    ):
+        raise ValueError("cif cell angles")
+    for value in lengths:
+        if _cif_number(value or "", "cell length") <= 0:
+            raise ValueError("cif cell length")
+    for value in angles:
+        if value is not None and not 0 < _cif_number(value, "cell angle") < 180:
+            raise ValueError("cif cell angle")
+    shown = [value or "" for value in lengths]
+    if angles[0] is not None:
+        shown += [value or "" for value in angles]
+    return ["晶胞 " + " ".join(shown)]
+
+
+def _cif_atom_site(tags: list[str], rows: list[list[str]]) -> list[str]:
+    """atom_site 循环对账渲染：坐标三元组、元素型、占有率、编号不重。"""
+    items = [tag.split(".", 1)[1].lower() for tag in tags]
+    column = {item: pos for pos, item in enumerate(items)}
+    axes = None
+    for prefix in ("fract", "cartn"):
+        if all(f"{prefix}_{axis}" in column for axis in "xyz"):
+            axes = [column[f"{prefix}_{axis}"] for axis in "xyz"]
+            break
+    if axes is None:
+        raise ValueError("cif atom coords")
+    label = None
+    for item in ("label_atom_id", "auth_atom_id", "id"):
+        if item in column:
+            label = column[item]
+            break
+    if label is None:
+        raise ValueError("cif atom label")
+    units = [f"原子位点：{len(rows)} 行"]
+    seen_ids: set[str] = set()
+    for row in rows:
+        for pos in axes:
+            _cif_number(row[pos], "atom coord")
+        rendered = f"原子 {row[label]}"
+        if "type_symbol" in column:
+            symbol = row[column["type_symbol"]]
+            match = _CIF_TYPE_SYMBOL_RE.fullmatch(symbol)
+            if match is None or match.group(1).upper() not in _PDB_ELEMENTS:
+                raise ValueError("cif type symbol")
+            if match.group(1) not in (
+                match.group(1).capitalize(),
+                match.group(1).upper(),
+            ):
+                raise ValueError("cif type symbol case")
+            rendered += f" {symbol}"
+        rendered += " " + " ".join(row[pos] for pos in axes)
+        if "occupancy" in column:
+            occupancy = row[column["occupancy"]]
+            if occupancy not in (".", "?"):
+                if not 0 <= _cif_number(occupancy, "occupancy") <= 1:
+                    raise ValueError("cif occupancy")
+                rendered += f" 占有率 {occupancy}"
+        if "id" in column:
+            atom_id = row[column["id"]]
+            if atom_id in seen_ids:
+                raise ValueError("cif atom id dup")
+            seen_ids.add(atom_id)
+        units.append(rendered)
+    return units
+
+
+def _cif_block(name: str, items: list[tuple[str, object, object]]) -> list[str]:
+    scalars: dict[str, str] = {}
+    for kind, first, second in items:
+        if kind == "scalar":
+            scalars[str(first).lower()] = str(second)
+    for key in (
+        "_symmetry.int_tables_number",
+        "_space_group.it_number",
+        "_symmetry_int_tables_number",
+    ):
+        if key in scalars:
+            number = _cif_number(scalars[key], "space group")
+            if number != int(number) or not 1 <= number <= 230:
+                raise ValueError("cif space group")
+    cell = _cif_cell(scalars)
+    cell_keys = {f"_cell.{item}" for item in _CIF_CELL_LENGTHS + _CIF_CELL_ANGLES} | {
+        f"_cell_{item}" for item in _CIF_CELL_LENGTHS + _CIF_CELL_ANGLES
+    }
+    units = [f"数据块 {name}：{len(items)} 项"]
+    cell_shown = False
+    for kind, first, second in items:
+        if kind == "scalar":
+            tag, value = str(first), str(second)
+            lowered = tag.lower()
+            if lowered in cell_keys:
+                if cell is not None and not cell_shown:
+                    units.extend(cell)
+                    cell_shown = True
+                continue
+            label = _CIF_SCALAR_LABELS.get(lowered)
+            head = label if label is not None else tag
+            body = value.splitlines() or [""]
+            units.append(f"{head} {body[0]}".rstrip())
+            units.extend(body[1:])
+            continue
+        tags = list(first)  # type: ignore[arg-type]
+        rows = list(second)  # type: ignore[arg-type]
+        categories = {tag[1:].split(".", 1)[0].lower() for tag in tags if "." in tag}
+        if len(categories) > 1:
+            raise ValueError("cif loop categories")
+        if categories == {"atom_site"}:
+            units.extend(_cif_atom_site(tags, rows))
+        else:
+            category = next(iter(categories), "表")
+            units.append(f"循环 {category}：{len(rows)} 行")
+            for row in rows:
+                units.append(" ".join(" ".join(str(cell).split()) for cell in row))
+    return units
+
+
+def _cif_parse(text: str) -> list[str]:
+    tokens = _cif_tokens(text)
+    blocks: list[tuple[str, list[tuple[str, object, object]]]] = []
+    seen_blocks: set[str] = set()
+    pos = 0
+    while pos < len(tokens):
+        kind, name = tokens[pos]
+        if kind != "data":
+            raise ValueError("cif before data")
+        if name.lower() in seen_blocks:
+            raise ValueError("cif block dup")
+        seen_blocks.add(name.lower())
+        pos += 1
+        items: list[tuple[str, object, object]] = []
+        seen_tags: set[str] = set()
+        while pos < len(tokens) and tokens[pos][0] != "data":
+            kind, word = tokens[pos]
+            if kind == "tag":
+                if word.lower() in seen_tags:
+                    raise ValueError("cif tag dup")
+                seen_tags.add(word.lower())
+                pos += 1
+                if pos >= len(tokens) or tokens[pos][0] != "value":
+                    raise ValueError("cif tag value")
+                items.append(("scalar", word, tokens[pos][1]))
+                pos += 1
+            elif kind == "loop":
+                pos += 1
+                tags: list[str] = []
+                while pos < len(tokens) and tokens[pos][0] == "tag":
+                    tag = tokens[pos][1]
+                    if tag.lower() in seen_tags:
+                        raise ValueError("cif tag dup")
+                    seen_tags.add(tag.lower())
+                    tags.append(tag)
+                    pos += 1
+                if not tags:
+                    raise ValueError("cif loop tags")
+                values: list[str] = []
+                while pos < len(tokens) and tokens[pos][0] == "value":
+                    values.append(tokens[pos][1])
+                    pos += 1
+                if pos < len(tokens) and tokens[pos][0] == "stop":
+                    pos += 1
+                if not values or len(values) % len(tags) != 0:
+                    raise ValueError("cif loop values")
+                rows = [
+                    values[start : start + len(tags)]
+                    for start in range(0, len(values), len(tags))
+                ]
+                items.append(("loop", tags, rows))
+            else:
+                raise ValueError("cif stray token")
+        if not items:
+            raise ValueError("cif empty block")
+        blocks.append((name, items))
+    if not blocks:
+        raise ValueError("cif empty")
+    units: list[str] = []
+    for name, items in blocks:
+        units.extend(_cif_block(name, items))
+    return units
+
+
+def _cif_lines(document: Path) -> list[str]:
+    """一份 CIF → 结构行（坏回空）。
+
+    .cif 是晶体学信息
+    交换形（STAR 语法）：
+    data_ 分块、_tag 值
+    项、loop_ 表、分号
+    文本域与引号值。严格
+    对账：块名不重、块内
+    标签不重、loop_ 列
+    数与值数整除且同类
+    别、晶胞边长/夹角成
+    套出现且数值合法（标
+    准不确定度括号可带）、
+    空间群号 1–230、
+    atom_site 坐标三元
+    组齐全为有限浮点、元
+    素型在元素表内、占有
+    率 0–1、原子编号不
+    重。逐项渲染只渲染不
+    做结构计算。编码走
+    decode_local_text
+    单点；文件封顶
+    64MiB，行/字数封顶
+    同 MOL2。不调外部
+    工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_CIF_LINES:
+        return []
+    if len(text) > _MAX_CIF_TEXT_CHARS:
+        return []
+    try:
+        units = _cif_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"CIF 结构 {document.stem}", *units]
+    if len(lines) > _MAX_CIF_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_CIF_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_cif(document: Path) -> list[tuple[str, str]]:
+    """展开 CIF → [(text, URL)]。
+
+    与 MOL2 同缓存口径
+    （ADR-1177）：结构
+    抽成单个纯文本 .txt
+    进 typetype-import-cif
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。
+    行/字数封顶同 MOL2。
+    """
+    if not document.name.lower().endswith(CIF_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-cif")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "cif", _cif_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -114761,6 +115157,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_mol2(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(CIF_SUFFIXES):
+            # ADR-1177：CIF 抽成单个文本进文本组
+            # （占原文件在队列中的位置）；不存在的
+            # 无从展开、不按后缀照收（同 MOL2）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_cif(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
