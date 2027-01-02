@@ -25,6 +25,13 @@ steps:
       count_gte: 5
       no_new_messages: true
 
+  - name: 等待本地文库篇目完成渲染
+    action: wait
+    until:
+      find: {text: "打词必备单字", index: 0}
+      expect: {visible: true}
+    timeout_ms: 5000
+
   - name: 选中一篇文章（本地文库默认篇目）
     action: click
     find: {text: "打词必备单字", index: 0}

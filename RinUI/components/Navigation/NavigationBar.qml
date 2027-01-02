@@ -168,8 +168,12 @@ Item {
     // TextMetrics 用于计算文本宽度
     TextMetrics {
         id: navigationTextMetrics
-        font.pixelSize: 14  // Typography.Body
-        font.family: "Microsoft YaHei"
+        // ADR-815：量宽须与导航标签同字号，随界面文字大小缩放。
+        font.pixelSize: Theme.currentTheme.typography.bodySize
+        // ADR-891：量宽须与导航标签同族（Utils.fontFamily，
+        // Windows 为 Microsoft YaHei、其余为应用字体）；
+        // 硬编码 YaHei 在 macOS 刷字体别名警告且量宽失真。
+        font.family: Utils.fontFamily
     }
 
     // 展开收缩动画 //
@@ -178,13 +182,13 @@ Item {
 
     Behavior on width {
         NumberAnimation {
-            duration: Utils.animationSpeed
+            duration: Utils.animationDuration(Utils.animationSpeed)
             easing.type: Easing.OutQuint
         }
     }
     Behavior on implicitWidth {
         NumberAnimation {
-            duration: Utils.animationSpeed
+            duration: Utils.animationDuration(Utils.animationSpeed)
             easing.type: Easing.OutQuint
         }
     }
@@ -202,7 +206,7 @@ Item {
 
         Behavior on visible {
             NumberAnimation {
-                duration: collapsed ? Utils.animationSpeed / 2 : 50
+                duration: Utils.animationDuration(collapsed ? Utils.animationSpeed / 2 : 50)
             }
         }
 
@@ -259,12 +263,98 @@ Item {
             collapsedByAutoResize = false
         }
 
+        Accessible.name: collapsed ? qsTr("Open Navigation") : qsTr("Close Navigation")
         ToolTip {
+            id: navTip
             parent: parent
             delay: 500
-            visible: parent.hovered && !parent.pressed
+            visible: (parent.hovered || parent.activeFocus || navTip.hovered) && !parent.pressed
             text: collapsed ? qsTr("Open Navigation") : qsTr("Close Navigation")
       }
+    }
+
+    // ADR-831：侧边导航键盘收口（LOCAL_MODIFICATIONS 38）。
+    // 此前五项各占一个 Tab 站、Up/Down/Home/End 无人接，
+    // 键盘穿过侧栏要连按五次 Tab（离屏探针实证）。改与
+    // Segmented（ADR-792）/ ListView（ADR-829）同口径：
+    // 整组单 Tab 停点 + 组内方向键。停点是 roving 的——
+    // 跟随上次获焦项，Tab 离开再回来落回原地；页面切换
+    // 时清掉记忆，停点回到当前页项（highlighted），无
+    // 当前页项时落首项，侧栏永远有一站可达。方向键只
+    // 移焦不激活（切页是重动作，路过不触发），Enter/
+    // Space 仍走 Button 原生激活；两端钳制不回绕，与
+    // ListView 上下键口径一致。
+    property var _navStopItem: null
+
+    // 页面切换清掉 roving 记忆，停点回到当前页项；
+    // 导航定义变化（代理重建）后同样重解析，停点不
+    // 指向已销毁的项。停点是显式状态、项侧直读绑定；
+    // 赋值一律延到下一 tick——焦点转移同 tick 内改
+    // 旧焦点项的 activeFocusOnTab 会被吞，绑定滞后
+    // 一项、侧栏短暂双停点（离屏探针实证）。
+    onCurrentPageChanged: Qt.callLater(resolveNavStop)
+    onNavigationItemsChanged: Qt.callLater(resolveNavStop)
+
+    function deferNavStop(item) {
+        Qt.callLater(function() { _navStopItem = item })
+    }
+
+    // 三区（顶/中/底）导航项按视觉顺序展平。
+    function navItemsInOrder() {
+        var items = []
+        var repeaters = [topRepeater, mainRepeater, bottomRepeater]
+        for (var r = 0; r < repeaters.length; r++) {
+            for (var i = 0; i < repeaters[r].count; i++) {
+                var item = repeaters[r].itemAt(i)
+                if (item)
+                    items.push(item)
+            }
+        }
+        return items
+    }
+
+    // 停点重解析：当前页项优先，无当前页项落首项，
+    // 组空为 null（侧栏无站，但组空本就无项可达）。
+    function resolveNavStop() {
+        var items = navItemsInOrder()
+        var stop = items.length > 0 ? items[0] : null
+        for (var i = 0; i < items.length; i++) {
+            if (items[i].highlighted) {
+                stop = items[i]
+                break
+            }
+        }
+        _navStopItem = stop
+    }
+
+    // 组内移焦：Up/Down 单步钳制，Home/End 直达首/末。
+    // Alt/Meta 组合不接（留给系统/窗口管理），Ctrl/Shift/
+    // 无修饰同义（ADR-829/830 同口径）。处理了返回 true，
+    // 调用方据此 accepted；已在两端仍返回 true，键不漏
+    // 给页面滚动区。移焦带 TabFocusReason，焦点环随行
+    // （FocusIndicator 只认 Tab/Backtab 获焦，ADR-792）。
+    function moveNavFocus(fromItem, key, modifiers) {
+        if ((modifiers & (Qt.AltModifier | Qt.MetaModifier)) !== 0)
+            return false
+        if (key !== Qt.Key_Up && key !== Qt.Key_Down
+                && key !== Qt.Key_Home && key !== Qt.Key_End)
+            return false
+        var items = navItemsInOrder()
+        var index = items.indexOf(fromItem)
+        if (index < 0 || items.length === 0)
+            return false
+        var target = index
+        if (key === Qt.Key_Up)
+            target = Math.max(0, index - 1)
+        else if (key === Qt.Key_Down)
+            target = Math.min(items.length - 1, index + 1)
+        else if (key === Qt.Key_Home)
+            target = 0
+        else
+            target = items.length - 1
+        items[target].focusButton()
+        deferNavStop(items[target])
+        return true
     }
 
     // 数据过滤逻辑
@@ -294,8 +384,11 @@ Item {
         anchors.right: parent.right
         anchors.top: parent.top
         anchors.topMargin: 38
-        // 置顶区域最大高度：导航栏可用高度的 20%
-        height: getTopItems().length > 0 ? Math.min(topNavigationColumn.implicitHeight, (parent.height - 40) * 0.2) : 0
+        // 置顶区域最大高度：导航栏可用高度的 20%，但至少容纳
+        // 两项的自然高度（ADR-825：440 短窗下 20% 上限 80px <
+        // 两项 82px，底项被裁出窗外；固定区先保自然高，
+        // 超出部分才滚动，中间区让位）。
+        height: getTopItems().length > 0 ? Math.min(topNavigationColumn.implicitHeight, Math.max((parent.height - 40) * 0.2, Math.min(topNavigationColumn.implicitHeight, 96))) : 0
         contentWidth: parent.width
         contentHeight: topNavigationColumn.implicitHeight
         clip: true
@@ -412,8 +505,8 @@ Item {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.bottomMargin: -2
-        // 底部区域最大高度：导航栏可用高度的 20%
-        height: getBottomItems().length > 0 ? Math.min(bottomNavigationColumn.implicitHeight, (parent.height - 40) * 0.2) : 0
+        // 底部区域最大高度：与置顶区同口径（ADR-825）。
+        height: getBottomItems().length > 0 ? Math.min(bottomNavigationColumn.implicitHeight, Math.max((parent.height - 40) * 0.2, Math.min(bottomNavigationColumn.implicitHeight, 96))) : 0
         contentWidth: parent.width
         contentHeight: bottomNavigationColumn.implicitHeight
         clip: true
@@ -428,6 +521,15 @@ Item {
 
         // 内容高度变化时保持在底部
         onContentHeightChanged: {
+            if (contentHeight > height) {
+                contentY = contentHeight - height;
+            }
+        }
+
+        // ADR-825：视口高度变化（窗高缩放）时同样保持贴底——
+        // 此前只在内容高变化时贴底，缩窗后 contentY 停在 0，
+        // 末项被裁在视口外且无滚动提示。
+        onHeightChanged: {
             if (contentHeight > height) {
                 contentY = contentHeight - height;
             }

@@ -110,7 +110,7 @@ def test_local_article_failures_clear_loading_and_emit_failure_signal():
     pool.started_workers[0].run()
 
     assert adapter.local_article_loading is False
-    assert failures == ["加载本地长文列表失败：boom"]
+    assert failures == ["加载本地长文列表失败：操作未完成，请稍后重试"]  # ADR-638
 
 
 def test_clear_active_invalidates_pending_segment_worker():

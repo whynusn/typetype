@@ -1,0 +1,24 @@
+# 行尾口径（ADR-650）：仓库内文本一律 LF 检出，不随平台漂移。
+# 无此文件时 Windows 检出（core.autocrlf 默认开）把全部文本转 CRLF，
+# 源码扫描/哈希/清单类断言与 updater.sh 都会被行尾污染。
+* text=auto eol=lf
+
+# Windows 批处理例外：cmd.exe 对 LF-only 的标签/goto 解析不可靠，
+# updater.bat 在 Windows 检出时必须是 CRLF。
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# 二进制资产显式标记，禁止任何行尾转换。
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.ttf binary
+*.otf binary
+*.woff binary
+*.woff2 binary
+*.qm binary
+*.zip binary
+*.gz binary
+*.pdf binary

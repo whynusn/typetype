@@ -118,7 +118,7 @@ def run_selfcheck(repo_root: Path) -> int:
     repo_root = Path(repo_root).resolve()
     with tempfile.TemporaryDirectory(prefix="ui-probe-selfcheck-") as tmp:
         probe = Path(tmp) / "loop_probe.qml"
-        probe.write_text(_LOOP_PROBE_QML, encoding="utf-8")
+        probe.write_text(_LOOP_PROBE_QML, encoding="utf-8", newline="\n")
         harness = OffscreenHarness(repo_root)
         try:
             result = harness.load(probe)
@@ -139,6 +139,9 @@ def run_selfcheck(repo_root: Path) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from .env import ensure_utf8_filesystem
+
+    ensure_utf8_filesystem("smoke", argv)
     parser = argparse.ArgumentParser(description="ui-probe P0 QML 冒烟")
     parser.add_argument("--repo-root", default=".", help="仓库根目录")
     parser.add_argument("--report", default=None, help="报告输出路径（JSON）")
@@ -178,7 +181,16 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  FAIL {target['target']}")
         for err in target["load_errors"]:
             print(f"       {err['message']} (:{err['line']}:{err['column']})")
-    return 1 if report.failed_targets else 0
+    # 退出码与 suite 判定层同口径（ADR-729）：零目标 = 没验收，
+    # 警告/绑定环在判定层是 FAIL，CLI 不能单独报 0。
+    if (
+        summary["total"] == 0
+        or report.failed_targets
+        or summary["warnings"]
+        or summary["binding_loops"]
+    ):
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

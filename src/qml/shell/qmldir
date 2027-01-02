@@ -1,0 +1,5 @@
+module shell
+MainNavigation 254.0 MainNavigation.qml
+MainGlobalNotifier 254.0 MainGlobalNotifier.qml
+MainDropImport 254.0 MainDropImport.qml
+MainPasteImport 254.0 MainPasteImport.qml

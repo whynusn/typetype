@@ -91,5 +91,5 @@ def write_mock_bridge(api: BridgeApi, out_dir: Path) -> Path:
     """生成 mock bridge QML 到 out_dir，返回文件路径。"""
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / "mock_bridge.qml"
-    path.write_text(render_mock_bridge(api), encoding="utf-8")
+    path.write_text(render_mock_bridge(api), encoding="utf-8", newline="\n")
     return path

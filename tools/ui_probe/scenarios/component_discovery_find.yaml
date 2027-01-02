@@ -1,0 +1,327 @@
+schema: ui-probe/scenario@1
+name: component-discovery-find
+description: >
+  HCI H5 发现页可找（ADR-429）：展示层搜索 / tag 筛选 / 背书排序 /
+  「已订阅」态 + Repeater 换 ListView。注入三个 hub，断言默认背书
+  排序、名称排序、搜索与 tag 过滤、已订阅行按钮态、清除筛选复位，
+  以及全程无 QML 噪声。注意：离屏组件模式下 Dialog 打不开（无窗口
+  附着），搜索框键入路径由静态契约测试覆盖；本场景直接置
+  _searchText/_tagFilter/_sortMode 断言同一过滤函数；行级断言只针对
+  首行——闭合对话框里 ListView 只实例化首行 delegate（H2 场景同款
+  限制：不可见祖先下 delegate 计数与非首行定位都不稳定），故已订阅
+  态用背书最多的 h2 放在首行验证。
+mode: component
+target: src/qml/hub/HubRegistryDiscoveryDialog.qml
+root_width: 600
+root_height: 800
+wait_ms: 200
+fixtures:
+  bridge:
+    $qml: appBridge
+steps:
+  - name: 注入注册表索引（三个 hub）
+    action: call
+    find: {context: appBridge}
+    method: registryIndexLoaded
+    args:
+      - name: "测试注册表"
+        signature_status: "signed-valid"
+        hubs:
+          - repo_id: "h1"
+            name: "古诗文网 Hub"
+            status: "active"
+            description: "唐诗宋词"
+            tags: ["古诗"]
+            endorsements: 1
+            endorsed_by: ["a"]
+            endorsements_invalid: 0
+            maintainer: "阿诗"
+            manifest_url: "https://example.test/h1/ott-repo.json"
+          - repo_id: "h2"
+            name: "冷门 Hub"
+            status: "active"
+            description: ""
+            tags: []
+            endorsements: 3
+            endorsed_by: []
+            endorsements_invalid: 0
+            maintainer: ""
+            manifest_url: "https://example.test/h2/ott-repo.json"
+          - repo_id: "h3"
+            name: "唐诗 Hub"
+            status: "active"
+            description: "唐诗三百首"
+            tags: ["古诗", "唐诗"]
+            endorsements: 2
+            endorsed_by: ["b"]
+            endorsements_invalid: 0
+            maintainer: "老唐"
+            manifest_url: "https://example.test/h3/ott-repo.json"
+
+  - name: 等待列表实例化
+    action: pump
+    ms: 200
+
+  - name: 默认背书最多在前（h2 3 个、h3 2 个、h1 1 个）
+    action: assert
+    find: {objectName: discoveryDialog}
+    expect:
+      prop_equals:
+        _visibleHubs:
+          - repo_id: "h2"
+            name: "冷门 Hub"
+            status: "active"
+            description: ""
+            tags: []
+            endorsements: 3
+            endorsed_by: []
+            endorsements_invalid: 0
+            maintainer: ""
+            manifest_url: "https://example.test/h2/ott-repo.json"
+          - repo_id: "h3"
+            name: "唐诗 Hub"
+            status: "active"
+            description: "唐诗三百首"
+            tags: ["古诗", "唐诗"]
+            endorsements: 2
+            endorsed_by: ["b"]
+            endorsements_invalid: 0
+            maintainer: "老唐"
+            manifest_url: "https://example.test/h3/ott-repo.json"
+          - repo_id: "h1"
+            name: "古诗文网 Hub"
+            status: "active"
+            description: "唐诗宋词"
+            tags: ["古诗"]
+            endorsements: 1
+            endorsed_by: ["a"]
+            endorsements_invalid: 0
+            maintainer: "阿诗"
+            manifest_url: "https://example.test/h1/ott-repo.json"
+
+  - name: tag 下拉含全部标签 + 两个去重 tag
+    action: assert
+    find: {objectName: discoveryTagFilter}
+    expect:
+      prop_equals: {count: 3}
+
+  - name: 排序下拉两项
+    action: assert
+    find: {objectName: discoverySortCombo}
+    expect:
+      prop_equals: {count: 2}
+
+  - name: 标记首行 h2 已订阅（打开前就订过）
+    action: set
+    find: {objectName: discoveryDialog}
+    props:
+      _subscribedUrls: {"https://example.test/h2/ott-repo.json": true}
+
+  - name: 等待按钮态刷新
+    action: pump
+    ms: 200
+
+  - name: 首行按钮变「已订阅 ✓」且不可点
+    action: assert
+    find:
+      objectName: discoverySubscribeButton
+      text_equals: "已订阅 ✓"
+    expect:
+      enabled: false
+
+  - name: 取消已订阅标记，首行按钮回到「订阅」且可点
+    action: set
+    find: {objectName: discoveryDialog}
+    props: {_subscribedUrls: {}}
+
+  - name: 等待按钮态刷新
+    action: pump
+    ms: 200
+
+  - name: 首行按钮回到「订阅」
+    action: assert
+    find:
+      objectName: discoverySubscribeButton
+      text_equals: "订阅"
+    expect:
+      enabled: true
+
+  - name: 切到名称排序（码点序：冷 < 古 < 唐）
+    action: set
+    find: {objectName: discoveryDialog}
+    props: {_sortMode: "name"}
+
+  - name: 名称排序后顺序为 h2、h1、h3
+    action: assert
+    find: {objectName: discoveryDialog}
+    expect:
+      prop_equals:
+        _visibleHubs:
+          - repo_id: "h2"
+            name: "冷门 Hub"
+            status: "active"
+            description: ""
+            tags: []
+            endorsements: 3
+            endorsed_by: []
+            endorsements_invalid: 0
+            maintainer: ""
+            manifest_url: "https://example.test/h2/ott-repo.json"
+          - repo_id: "h1"
+            name: "古诗文网 Hub"
+            status: "active"
+            description: "唐诗宋词"
+            tags: ["古诗"]
+            endorsements: 1
+            endorsed_by: ["a"]
+            endorsements_invalid: 0
+            maintainer: "阿诗"
+            manifest_url: "https://example.test/h1/ott-repo.json"
+          - repo_id: "h3"
+            name: "唐诗 Hub"
+            status: "active"
+            description: "唐诗三百首"
+            tags: ["古诗", "唐诗"]
+            endorsements: 2
+            endorsed_by: ["b"]
+            endorsements_invalid: 0
+            maintainer: "老唐"
+            manifest_url: "https://example.test/h3/ott-repo.json"
+
+  - name: 搜「古诗」（名字与标签都命中 h1、h3）
+    action: set
+    find: {objectName: discoveryDialog}
+    props: {_searchText: "古诗", _sortMode: "endorsements"}
+
+  - name: 搜索后只剩 h3、h1（背书序）
+    action: assert
+    find: {objectName: discoveryDialog}
+    expect:
+      prop_equals:
+        _visibleHubs:
+          - repo_id: "h3"
+            name: "唐诗 Hub"
+            status: "active"
+            description: "唐诗三百首"
+            tags: ["古诗", "唐诗"]
+            endorsements: 2
+            endorsed_by: ["b"]
+            endorsements_invalid: 0
+            maintainer: "老唐"
+            manifest_url: "https://example.test/h3/ott-repo.json"
+          - repo_id: "h1"
+            name: "古诗文网 Hub"
+            status: "active"
+            description: "唐诗宋词"
+            tags: ["古诗"]
+            endorsements: 1
+            endorsed_by: ["a"]
+            endorsements_invalid: 0
+            maintainer: "阿诗"
+            manifest_url: "https://example.test/h1/ott-repo.json"
+
+  - name: 搜维护者「老唐」只剩 h3
+    action: set
+    find: {objectName: discoveryDialog}
+    props: {_searchText: "老唐"}
+
+  - name: 维护者搜索结果为 h3
+    action: assert
+    find: {objectName: discoveryDialog}
+    expect:
+      prop_equals:
+        _visibleHubs:
+          - repo_id: "h3"
+            name: "唐诗 Hub"
+            status: "active"
+            description: "唐诗三百首"
+            tags: ["古诗", "唐诗"]
+            endorsements: 2
+            endorsed_by: ["b"]
+            endorsements_invalid: 0
+            maintainer: "老唐"
+            manifest_url: "https://example.test/h3/ott-repo.json"
+
+  - name: tag 筛选「唐诗」只剩 h3（先清搜索）
+    action: set
+    find: {objectName: discoveryDialog}
+    props: {_searchText: "", _tagFilter: "唐诗"}
+
+  - name: tag 筛选结果为 h3
+    action: assert
+    find: {objectName: discoveryDialog}
+    expect:
+      prop_equals:
+        _visibleHubs:
+          - repo_id: "h3"
+            name: "唐诗 Hub"
+            status: "active"
+            description: "唐诗三百首"
+            tags: ["古诗", "唐诗"]
+            endorsements: 2
+            endorsed_by: ["b"]
+            endorsements_invalid: 0
+            maintainer: "老唐"
+            manifest_url: "https://example.test/h3/ott-repo.json"
+
+  - name: 搜不到的词得空列表
+    action: set
+    find: {objectName: discoveryDialog}
+    props: {_searchText: "不存在的词", _tagFilter: ""}
+
+  - name: 无匹配时可见列表为空
+    action: assert
+    find: {objectName: discoveryDialog}
+    expect:
+      prop_equals: {_visibleHubs: []}
+
+  - name: 清除筛选复位
+    action: call
+    find: {objectName: discoveryDialog}
+    method: _clearFilters
+
+  - name: 复位后回到默认背书序三行
+    action: assert
+    find: {objectName: discoveryDialog}
+    expect:
+      prop_equals:
+        _searchText: ""
+        _tagFilter: ""
+        _sortMode: "endorsements"
+        _visibleHubs:
+          - repo_id: "h2"
+            name: "冷门 Hub"
+            status: "active"
+            description: ""
+            tags: []
+            endorsements: 3
+            endorsed_by: []
+            endorsements_invalid: 0
+            maintainer: ""
+            manifest_url: "https://example.test/h2/ott-repo.json"
+          - repo_id: "h3"
+            name: "唐诗 Hub"
+            status: "active"
+            description: "唐诗三百首"
+            tags: ["古诗", "唐诗"]
+            endorsements: 2
+            endorsed_by: ["b"]
+            endorsements_invalid: 0
+            maintainer: "老唐"
+            manifest_url: "https://example.test/h3/ott-repo.json"
+          - repo_id: "h1"
+            name: "古诗文网 Hub"
+            status: "active"
+            description: "唐诗宋词"
+            tags: ["古诗"]
+            endorsements: 1
+            endorsed_by: ["a"]
+            endorsements_invalid: 0
+            maintainer: "阿诗"
+            manifest_url: "https://example.test/h1/ott-repo.json"
+
+  - name: 全程无新增 QML 噪声
+    action: assert
+    find: {context: appBridge}
+    expect:
+      no_new_messages: true

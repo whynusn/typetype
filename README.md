@@ -246,7 +246,6 @@ uv run python -m nuitka main.py \
   --include-qt-plugins=qml \
   --include-package=RinUI \
   --include-data-dir=RinUI=RinUI \
-  --include-data-dir=config=config \
   --output-dir=deployment \
   --quiet \
   --noinclude-qt-translations \
@@ -259,7 +258,8 @@ uv run python -m nuitka main.py \
   --include-data-files=resources/fonts/HarmonyOS_Sans_SC_Regular-subset.ttf=resources/fonts/HarmonyOS_Sans_SC_Regular-subset.ttf \
   --include-data-files=resources/fonts/LXGWWenKai-Regular-subset.ttf=resources/fonts/LXGWWenKai-Regular-subset.ttf \
   --include-data-dir=resources/trainer=resources/trainer \
-  --include-data-dir=resources/ziti=resources/ziti
+  --include-data-dir=resources/ziti=resources/ziti \
+  --include-data-dir=resources/updater=resources/updater
 ```
 
 Windows 建议追加：

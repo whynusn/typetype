@@ -42,6 +42,7 @@ Frame {
             }
 
             CheckBox {
+                Accessible.name: qsTr("分片设置")
                 id: sliceModeCheck
                 text: qsTr("开启")
                 checked: root.sliceModeChecked
@@ -69,6 +70,7 @@ Frame {
             }
 
             SpinBox {
+                Accessible.name: qsTr("每段字数")
                 id: sliceSizeSpin
                 objectName: "sliceSizeSpin"
                 Layout.preferredWidth: 128
@@ -104,6 +106,7 @@ Frame {
             }
 
             SpinBox {
+                Accessible.name: qsTr("段序号")
                 id: startSliceSpin
                 Layout.preferredWidth: 128
                 Layout.preferredHeight: 34

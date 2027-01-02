@@ -1,0 +1,45 @@
+schema: ui-probe/scenario@1
+name: component-notification-actions
+description: >
+  HCI H2 通知动作按钮（ADR-426）：AppNotification 接受 actions
+  [{id, label}] 后把动作按钮渲染进 InfoBar 的 custom 行。注意：
+  动作点击发 actionTriggered 并关闭通知的接线、无 actions 时不渲染
+  按钮，由静态契约测试覆盖；本场景断言渲染与全程无 QML 噪声。
+mode: component
+target: src/qml/components/AppNotification.qml
+root_width: 600
+root_height: 120
+wait_ms: 200
+steps:
+  - name: 传入两个动作并关掉自动关闭
+    action: set
+    find: {objectName: appNotification}
+    props:
+      duration: -1
+      actions:
+        - {id: "confirm-trust", label: "去确认信任"}
+        - {id: "view-subscriptions", label: "稍后在「我的订阅」里确认"}
+
+  - name: 两个动作按钮出现
+    action: assert
+    find: {objectName: notificationActionButton}
+    expect:
+      count: 2
+
+  - name: 第一个动作是「去确认信任」
+    action: assert
+    find: {objectName: notificationActionButton, props: {text: "去确认信任"}}
+    expect:
+      count: 1
+
+  - name: 第二个动作是「稍后在「我的订阅」里确认」
+    action: assert
+    find: {objectName: notificationActionButton, props: {text: "稍后在「我的订阅」里确认"}}
+    expect:
+      count: 1
+
+  - name: 全程无新增 QML 噪声
+    action: assert
+    find: {context: appBridge}
+    expect:
+      no_new_messages: true

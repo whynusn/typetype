@@ -14,9 +14,31 @@ TextArea {
     selectByMouse: true
     enabled: editable
 
+    // ADR-813（WCAG 2.4.13 焦点外观，AAA）：同 TextField——
+    // 底部主色条之外补周长焦点环（仅 Tab/Backtab 显示）；
+    // frameless 时关环由外层承载，避免双环。
+    FocusIndicator {
+        control: root
+        active: !root.frameless
+    }
+
     // Menu
     TextInputMenu {
         id: contextMenu
+    }
+
+    // ADR-840：编辑菜单键盘打开（Shift+F10 / Menu 键，
+    // 与 TextField 同口径）。
+    Keys.onPressed: function(event) {
+        if ((event.key === Qt.Key_Menu
+                && (event.modifiers === Qt.NoModifier
+                    || event.modifiers === Qt.KeypadModifier))
+            || (event.key === Qt.Key_F10
+                && event.modifiers === Qt.ShiftModifier)) {
+            event.accepted = true
+            if (!event.isAutoRepeat)
+                contextMenu.popupAtCursor()
+        }
     }
 
     MouseArea {
@@ -25,7 +47,9 @@ TextArea {
         propagateComposedEvents: false
         onPressed: (mouse) => {
             if (mouse.button === Qt.RightButton)
-                contextMenu.popup(mouse.scenePosition)
+                // ADR-840：popup 坐标是父项相对坐标，
+                // scenePosition 会再叠一层父项偏移。
+                contextMenu.popup(mouse.x, mouse.y)
             mouse.accepted = true
         }
 
@@ -36,7 +60,8 @@ TextArea {
     // 背景 / Background //
     background: Rectangle {
         id: background
-        anchors.fill: parent
+        // 不用 anchors.fill: Control 自动把 background 尺寸设为控件尺寸，
+        // 锚定 parent 与 implicitHeight 推导成环、退出期刷 anchor loop（ADR-653）
         radius: Theme.currentTheme.appearance.buttonRadius
         color: frameless ? "transparent" : Theme.currentTheme.colors.controlColor
         clip: true
@@ -64,12 +89,12 @@ TextArea {
             height: root.activeFocus ? Theme.currentTheme.appearance.borderWidth * 2 : Theme.currentTheme.appearance.borderWidth
             color: root.activeFocus ? primaryColor : frameless ? "transparent" : Theme.currentTheme.colors.textControlBorderColor
 
-            Behavior on color { ColorAnimation { duration: Utils.animationSpeed; easing.type: Easing.OutQuint } }
-            Behavior on height { NumberAnimation { duration: Utils.animationSpeed; easing.type: Easing.OutQuint } }
+            Behavior on color { ColorAnimation { duration: Utils.animationDuration(Utils.animationSpeed); easing.type: Easing.OutQuint } }
+            Behavior on height { NumberAnimation { duration: Utils.animationDuration(Utils.animationSpeed); easing.type: Easing.OutQuint } }
         }
     }
 
-    Behavior on opacity { NumberAnimation { duration: Utils.animationSpeed; easing.type: Easing.OutQuint } }
+    Behavior on opacity { NumberAnimation { duration: Utils.animationDuration(Utils.animationSpeed); easing.type: Easing.OutQuint } }
 
 
     // 字体 / Font //
@@ -86,7 +111,7 @@ TextArea {
     bottomPadding: 7
 
     // 动画 / Animation //
-    Behavior on implicitHeight { NumberAnimation { duration: Utils.animationSpeed; easing.type: Easing.OutQuint } }
+    Behavior on implicitHeight { NumberAnimation { duration: Utils.animationDuration(Utils.animationSpeed); easing.type: Easing.OutQuint } }
 
     // 状态
     states: [

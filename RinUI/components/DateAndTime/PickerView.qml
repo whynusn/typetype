@@ -42,6 +42,7 @@ Popup {
         id: delegateComponent
 
         Text {
+            Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
             readonly property bool highlighted: Tumbler.displacement < 0.5 && Tumbler.displacement > -0.5
             text: formatText(Tumbler.tumbler.count, modelData)
             color: highlighted? Theme.currentTheme.colors.textOnAccentColor : Theme.currentTheme.colors.textColor
@@ -167,7 +168,7 @@ Popup {
                 property: "opacity"
                 from: 0
                 to: 1
-                duration: Utils.appearanceSpeed
+                duration: Utils.animationDuration(Utils.appearanceSpeed)
                 easing.type: Easing.OutQuint
             }
             NumberAnimation {
@@ -175,7 +176,7 @@ Popup {
                 property: "height"
                 from: implicitHeight / 2
                 to: implicitHeight
-                duration: Utils.animationSpeedMiddle * 0.8
+                duration: Utils.animationDuration(Utils.animationSpeedMiddle * 0.8)
                 easing.type: Easing.OutQuint
             }
             ScriptAction {
@@ -209,7 +210,7 @@ Popup {
 
         Behavior on color {
             ColorAnimation {
-                duration: Utils.appearanceSpeed
+                duration: Utils.animationDuration(Utils.appearanceSpeed)
                 easing.type: Easing.OutQuart
             }
         }

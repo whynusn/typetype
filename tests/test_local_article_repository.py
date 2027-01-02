@@ -37,7 +37,12 @@ def test_list_articles_rejects_symlinked_txt_outside_article_dir(tmp_path: Path)
     outside_dir.mkdir()
     outside_file = outside_dir / "secret.txt"
     outside_file.write_text("secret", encoding="utf-8")
-    (article_dir / "secret-link.txt").symlink_to(outside_file)
+    try:
+        (article_dir / "secret-link.txt").symlink_to(outside_file)
+    except OSError:
+        # Windows 无管理员/开发者模式时建 symlink 抛 WinError 1314
+        # （ADR-650）：被测的拒绝逻辑无从触发，跳过而非报红。
+        pytest.skip("当前平台不允许创建符号链接")
     repository = FileLocalArticleRepository(article_dir)
 
     assert repository.list_articles() == []

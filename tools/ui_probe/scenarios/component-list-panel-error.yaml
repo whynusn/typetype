@@ -1,0 +1,53 @@
+schema: ui-probe/scenario@1
+name: component-list-panel-error
+description: >-
+  ADR-448（R4 第三遍，I7）：加载错误块不再是 ListView 的子项——errorText
+  非空时列表整体隐藏、错误块居中显示，重试按钮可见可用（T14 例外保留的
+  「错误行 + 重试」此前因父级 ListView 自身隐藏而永不渲染）。
+  组件模式验证错态的三态切换（错误文本、重试按钮、列表隐藏）。
+mode: component
+target: src/qml/typing/TextSourceListPanel.qml
+root_width: 600
+root_height: 500
+wait_ms: 200
+steps:
+  - name: 注入加载错误
+    action: set
+    find: {objectName: textSourceListPanel}
+    props: {errorText: "网络断开（测试）"}
+
+  - name: 错误文本可见
+    action: assert
+    find: {text_equals: "网络断开（测试）"}
+    expect:
+      visible: true
+
+  - name: 重试按钮可见可用
+    action: assert
+    find: {objectName: listErrorRetryButton}
+    expect:
+      visible: true
+      enabled: true
+
+  - name: 列表本身隐藏（错误块不在列表内才成立）
+    action: assert
+    find: {objectName: textSourceListView}
+    expect:
+      prop_false: [visible]
+
+  - name: 清除错误后列表恢复
+    action: set
+    find: {objectName: textSourceListPanel}
+    props: {errorText: ""}
+
+  - name: 重试按钮随错误消失
+    action: assert
+    find: {objectName: listErrorRetryButton}
+    expect:
+      visible: false
+
+  - name: 全程无新增 QML 噪声
+    action: assert
+    find: {context: appBridge}
+    expect:
+      no_new_messages: true

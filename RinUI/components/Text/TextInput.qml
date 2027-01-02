@@ -18,14 +18,35 @@ TextInput {
         id: contextMenu
     }
 
+    // ADR-840：编辑菜单键盘打开（Shift+F10 / Menu 键，
+    // 与 TextField 同口径；SpinBox 内层文本走此路）。
+    Keys.onPressed: function(event) {
+        if ((event.key === Qt.Key_Menu
+                && (event.modifiers === Qt.NoModifier
+                    || event.modifiers === Qt.KeypadModifier))
+            || (event.key === Qt.Key_F10
+                && event.modifiers === Qt.ShiftModifier)) {
+            event.accepted = true
+            if (!event.isAutoRepeat)
+                contextMenu.popupAtCursor()
+        }
+    }
+
     MouseArea {
         anchors.fill: parent
+        // ADR-840：z 抬到文本本体之上（同 TextField），
+        // 此前 SpinBox 内层右键打不开编辑菜单；只接
+        // 右键，左键点选不受影响，坐标父项相对。
+        z: 1
         acceptedButtons: Qt.RightButton
-        propagateComposedEvents: true
+        // ADR-840：右键不继续传播——此前 propagate +
+        // accepted=false 让同一按压被当作弹窗外按压，
+        // 菜单刚打开就关（与 TextField/TextArea 同口径）。
+        propagateComposedEvents: false
         onPressed: (mouse) => {
             if (mouse.button === Qt.RightButton)
-                contextMenu.popup(mouse.scenePosition)
-            mouse.accepted = false
+                contextMenu.popup(mouse.x, mouse.y)
+            mouse.accepted = true
         }
 
         // 鼠标

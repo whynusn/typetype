@@ -180,7 +180,8 @@ def test_record_backoff_escalates_then_caps():
     for _ in range(10):
         router.record("https://a.example.com/x", ok=False)
     capped = router._stats["a.example.com"].cooldown_until
-    assert capped - _time.monotonic() <= 300.0  # 封顶 300s
+    # 封顶 300s；浮点减法舍入可溢出 300.0 约 3e-13（Windows CI 实测），留容差
+    assert capped - _time.monotonic() <= 300.0 + 1e-6
 
 
 def test_probe_network_error_is_tolerated(monkeypatch):

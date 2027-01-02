@@ -2,20 +2,22 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15 as QQC
 import RinUI as Rin
+import "../helpers/CodePointText.js" as CodePointText
 
 QQC.Pane {
     id: root
     property alias text: textArea.text
     property alias fontSize: textArea.font.pixelSize
     property alias fontFamily: textArea.font.family
-    property alias isFocus: textArea.activeFocus
-    //property alias textReadOnly: textArea.readOnly
 
     // 记录上一次的文本长度，用于计算增量
     property string lastText: ""
     property bool isSpecialPlatform: appBridge ? appBridge.isSpecialPlatform : false
     // 程序化设置文本时为 true，抑制 onTextChanged 中的统计逻辑
     property bool suppressTextChanged: false
+    property string lastPreeditText: ""
+    // 预编辑退格可能同时触发 Keys.onPressed 与 onTextChanged，用于避免重复统计退格。
+    property bool preeditBackspaceCountedOnPressed: false
 
     // 信号：通知 Bridge 焦点变化
     signal lowerPaneFocusChanged(bool hasFocus)
@@ -43,11 +45,16 @@ QQC.Pane {
         clip: true // 确保文字不超出 Pane 的边界
 
         // 在 Qt 6 中，ScrollBar 应该附加给 ScrollView
+        QQC.ScrollBar.horizontal: QQC.ScrollBar {
+            policy: QQC.ScrollBar.AlwaysOff
+        }
+
         QQC.ScrollBar.vertical: QQC.ScrollBar {
             policy: QQC.ScrollBar.AsNeeded
         }
 
         QQC.TextArea {
+            Accessible.name: qsTr("下栏打字输入")
             id: textArea
             // 命名关键交互节点：自动化验收（tools/ui_probe）靠 objectName 稳定
             // 指认输入区——本项目 QML 习惯不设 objectName，靠类型/位置定位在
@@ -61,8 +68,6 @@ QQC.Pane {
             background: Rectangle {
                 color: "transparent"
             }
-            placeholderText: qsTr("请输入内容...")
-            placeholderTextColor: Rin.Theme.currentTheme ? Rin.Theme.currentTheme.colors.textSecondaryColor : Rin.Utils.fallbackTertiaryTextColor
 
             // AI 流式生成期间也锁定输入：chunk 会持续覆盖 UpperPane，
             // 此时打字既对着旧文档计分、又会在生成完成时被静默清空。
@@ -71,22 +76,75 @@ QQC.Pane {
             onReadOnlyChanged: {
                 if (!readOnly) {
                     root.lastText = text;
+                    root.lastPreeditText = "";
                 }
             }
 
+            // Linux/Wayland 回退路径下 QML 可能收不到 Keys.onPressed。
+            // 预编辑串缩短表示用户在输入法候选/拼音中按了 Backspace：只计退格，不计回改。
+            // 已提交正文删除由 growLength < 0 处理：只计回改，不计退格。
+            function isPreeditBackspace(preedit, growLength) {
+                if (root.isSpecialPlatform || growLength !== 0)
+                    return false;
+                if (root.lastPreeditText.length === 0)
+                    return false;
+                if (preedit.length >= root.lastPreeditText.length)
+                    return false;
+                return root.lastPreeditText.indexOf(preedit) === 0;
+            }
+
+            function estimatedKeyCount(preedit, growLength) {
+                if (root.isSpecialPlatform)
+                    return 0;
+                if (isPreeditBackspace(preedit, growLength))
+                    return 1;
+                if (preedit.length > 0) {
+                    if (root.lastPreeditText.length === 0)
+                        return preedit.length;
+                    if (preedit.indexOf(root.lastPreeditText) === 0)
+                        return preedit.length - root.lastPreeditText.length;
+                    if (preedit !== root.lastPreeditText)
+                        return 1;
+                    return 0;
+                }
+                if (growLength > 0)
+                    return 1;
+                if (growLength < 0)
+                    return 1;
+                return 0;
+            }
+
             Keys.onPressed: function(event) {
-                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                // ADR-830：翻页/首末键归打字区所有——空文本
+                // 时 TextArea 不接受这四键，事件冒泡到左栏/
+                // 页面滚动面会让打字视图跳走（探针实证
+                // contentY 10→388）。光标本就钉在文末
+                // （中段编辑被还原逻辑拉回），吞键无功能损失。
+                if (event.key === Qt.Key_PageUp
+                        || event.key === Qt.Key_PageDown
+                        || event.key === Qt.Key_Home
+                        || event.key === Qt.Key_End) {
+                    event.accepted = true;
+                    return;
+                }
+                // ADR-838：Enter 暂停只认无修饰、Ctrl 组合须恰为
+                // Ctrl/Meta 单独（口径见 TypingShortcuts.handleKeyPress）。
+                if ((event.modifiers === Qt.NoModifier
+                        || event.modifiers === Qt.KeypadModifier)
+                        && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
                     event.accepted = true;
                     if (appBridge)
                         appBridge.toggleTypingPause();
                     return;
                 }
-                if (event.key === Qt.Key_Backspace && appBridge && !appBridge.isSpecialPlatform) {
+                if (event.key === Qt.Key_Backspace && appBridge && !appBridge.isSpecialPlatform && preeditText.length > 0) {
                     appBridge.accumulateBackspace();
+                    root.preeditBackspaceCountedOnPressed = true;
                 }
                 // Ctrl+R/O/U/P 由 TypingPage 的 Shortcut（WindowShortcut）接管，此处只保留
                 // 未被 Shortcut 声明的 V/L；同名分支会被 shortcut-override 遮蔽成死代码。
-                var shortcutPressed = (event.modifiers & Qt.ControlModifier) || (event.modifiers & Qt.MetaModifier);
+                var shortcutPressed = event.modifiers === Qt.ControlModifier
+                    || event.modifiers === Qt.MetaModifier;
                 if (shortcutPressed) {
                     if (event.key === Qt.Key_V) {
                         event.accepted = true;
@@ -137,6 +195,7 @@ QQC.Pane {
                 var currentText = text;
                 if (root.suppressTextChanged) {
                     root.lastText = currentText;
+                    root.lastPreeditText = preeditText;
                     return;
                 }
 
@@ -157,6 +216,19 @@ QQC.Pane {
                 if (growLength > 0)
                     startPos -= growLength;
                 var committedText = currentText.substring(startPos);
+                // ADR-687：等长替换（选中末尾错字改打）growLength=0，
+                // 旧门控 if (growLength) 永不通知后端——下 pane 全对
+                // 后端仍记错字且不完成。按公共前缀 diff 取替换尾段
+                // 上报，growLength 仍为 0（后端按尾段位置回算）。
+                var isEqualReplace = false;
+                if (growLength === 0 && currentText !== root.lastText) {
+                    // ADR-690：公共前缀不落在代理对中间——两星平面字
+                    // 共享高代理时码元 diff 尾段是孤立低代理。
+                    var prefix = CodePointText.commonPrefixUnits(
+                        currentText, root.lastText);
+                    committedText = currentText.substring(prefix);
+                    isEqualReplace = committedText.length > 0;
+                }
 
                 if (appBridge) {
                     //==============================================
@@ -177,15 +249,22 @@ QQC.Pane {
 
                     //console.log("平台特殊性已暴露到qml中：" + root.isSpecialPlatform);
                     if (!root.isSpecialPlatform) {
-                        /* 如果不是wayland平台, 则在qml中统计按键事件 */
-                        appBridge.handlePressed();
+                        var keyCount = estimatedKeyCount(preeditText, growLength);
+                        var preeditBackspace = isPreeditBackspace(preeditText, growLength);
+                        if (keyCount > 0) {
+                            for (var i = 0; i < keyCount; i++)
+                                appBridge.handlePressed();
+                        }
+                        if (preeditBackspace && !root.preeditBackspaceCountedOnPressed) {
+                            appBridge.accumulateBackspace();
+                        }
                     }
                     //==============================================
 
                     //==============================================
                     // 处理字符增删事件
                     //==============================================
-                    if (growLength) {
+                    if (growLength || isEqualReplace) {
                         appBridge.handleCommittedText(committedText, growLength);
                         if (growLength < 0) {
                             appBridge.accumulateCorrection();
@@ -195,6 +274,8 @@ QQC.Pane {
                 }
 
                 root.lastText = currentText;
+                root.lastPreeditText = preeditText;
+                root.preeditBackspaceCountedOnPressed = false;
             }
         }
     }

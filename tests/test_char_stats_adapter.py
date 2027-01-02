@@ -1,10 +1,12 @@
 from unittest.mock import MagicMock
 
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 
 def test_on_weak_chars_loaded_discards_stale_signature():
     adapter = CharStatsAdapter(char_stats_service=MagicMock())
+    adapter._thread_pool = SyncThreadPool()
     emitted: list[list[dict]] = []
     adapter.weakestCharsLoaded.connect(emitted.append)
 
@@ -22,6 +24,7 @@ def test_on_weak_chars_loaded_discards_stale_signature():
 
 def test_on_weak_chars_loaded_triggers_rerun_when_flagged():
     adapter = CharStatsAdapter(char_stats_service=MagicMock())
+    adapter._thread_pool = SyncThreadPool()
     called = []
 
     def fake_dispatch() -> None:

@@ -1,9 +1,9 @@
 import os
 import platform
-import subprocess
 from typing import Tuple
 
 from ..utils.logger import log_warning
+from ..utils.subprocess_output import run_bounded
 
 
 class SystemIdentifier:
@@ -41,7 +41,7 @@ class SystemIdentifier:
         # 如果环境变量判断不清，使用命令行工具
         if display_server == "Unknown":
             try:
-                result = subprocess.run(
+                result = run_bounded(
                     [
                         "loginctl",
                         "show-session",
@@ -49,12 +49,17 @@ class SystemIdentifier:
                         "-p",
                         "Type",
                     ],
-                    capture_output=True,
-                    text=True,
                     timeout=2,
+                    stdout_limit=64 * 1024,
+                    stderr_limit=64 * 1024,
                 )
-                if result.returncode == 0:
-                    session_type = result.stdout.strip().split("=")[-1].lower()
+                if result.returncode == 0 and not result.timed_out:
+                    session_type = (
+                        result.stdout.decode("utf-8", errors="replace")
+                        .strip()
+                        .split("=")[-1]
+                        .lower()
+                    )
                     if session_type == "wayland":
                         display_server = "Wayland"
                     elif session_type == "x11":

@@ -21,6 +21,8 @@ def create_key_listener(
         factory = linux_listener_factory
     elif os_type == "macOS":
         factory = macos_listener_factory
+    # Windows 与 Linux X11 刻意返回 None：QML 按键路径可用，全局钩子会与
+    # QML 两路重复计数（见 ADR-019）；不需要 WH_KEYBOARD_LL。
 
     if factory is None:
         return None

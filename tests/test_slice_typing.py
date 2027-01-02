@@ -358,8 +358,8 @@ def test_last_char_error_allows_correction():
     # 回改（退格删除错误字符）
     service.handle_committed_text("", -1)
     assert service.score_data.char_count == 3
-    # wrong_char_count 在回改路径中不做更新（pre-existing行为），
-    # 但重打正确后会由新增路径重新计算
+    # ADR-687：删除后错字数按前缀和回算，不再残留
+    assert service.score_data.wrong_char_count == 0
 
     # 重新打对最后一个字
     updates, completed = service.handle_committed_text("本", 1)

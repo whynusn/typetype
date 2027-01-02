@@ -22,16 +22,23 @@ Item {
 
     // 初始化时设置默认主题
     Component.onCompleted: {
-        if (typeof ThemeManager === "undefined") {
+        if (!_isThemeMgrInitialized()) {
             currentTheme = Qt.createQmlObject("import '../themes'; Light {}", themeManager)
         } else {
             Utils.primaryColor = getThemeColor()
+            // ADR-803：启动即把持久化的减少动态效果同步进 Utils，
+            // 此前 reducedMotion 从未被赋值、恒为 false。
+            Utils.reducedMotion = ThemeManager.get_reduced_motion()
+            // ADR-815：启动即同步持久化的界面文字大小。
+            Utils.textScale = ThemeManager.get_text_scale()
             setTheme(ThemeManager.get_theme_name())
         }
     }
 
     function _isThemeMgrInitialized() {
-        return typeof ThemeManager!== "undefined"
+        // 退出期 context property 先被清成 null（不是 undefined），
+        // 只判 undefined 会让绑定在析构期对 null 调方法刷 TypeError（ADR-653）
+        return typeof ThemeManager !== "undefined" && ThemeManager !== null
     }
 
     function isDark() {
@@ -43,7 +50,48 @@ Item {
             console.error("ThemeManager is not defined.")
             return -1
         }
-        ThemeManager.apply_backdrop_effect(effect)
+        return ThemeManager.apply_backdrop_effect(effect)
+    }
+
+    // ADR-803：减少动态效果读写（持久化在 ThemeManager，
+    // 生效面是 Utils.reducedMotion + animationDuration 路由）。
+    function getReducedMotion() {
+        if (!_isThemeMgrInitialized())
+            return Utils.reducedMotion
+        return ThemeManager.get_reduced_motion()
+    }
+
+    function setReducedMotion(enabled) {
+        if (!_isThemeMgrInitialized()) {
+            Utils.reducedMotion = enabled === true
+            return
+        }
+        // 落盘成功后经 reducedMotionChanged 同步 Utils；
+        // 等值时 ThemeManager 不发信号，Utils 本就一致。
+        ThemeManager.set_reduced_motion(enabled === true)
+    }
+
+    // ADR-815：界面文字大小读写（持久化在 ThemeManager，
+    // 生效面是 Utils.textScale + typography 字阶绑定）。
+    function getTextScale() {
+        if (!_isThemeMgrInitialized())
+            return Utils.textScale
+        return ThemeManager.get_text_scale()
+    }
+
+    function setTextScale(scale) {
+        if (!_isThemeMgrInitialized()) {
+            var steps = [1.0, 1.25, 1.5, 2.0]
+            var best = steps[0]
+            for (var i = 0; i < steps.length; i++)
+                if (Math.abs(steps[i] - scale) < Math.abs(best - scale))
+                    best = steps[i]
+            Utils.textScale = best
+            return
+        }
+        // 落盘成功后经 textScaleChanged 同步 Utils；
+        // 等值时 ThemeManager 不发信号，Utils 本就一致。
+        ThemeManager.set_text_scale(scale)
     }
 
     function getBackdropEffect() {
@@ -74,8 +122,12 @@ Item {
             return
         }
 
+        // 非法色不落盘也不污染 primaryColor（ADR-714）
+        if (!ThemeManager.set_theme_color(hex)) {
+            console.error("Invalid color format:", color)
+            return
+        }
         Utils.primaryColor = hex
-        ThemeManager.set_theme_color(hex)
     }
 
     function getThemeColor() {
@@ -96,8 +148,9 @@ Item {
 
     function getTheme() {
         if (!_isThemeMgrInitialized()) {
-            console.error("ThemeManager is not defined.")
-            return -1
+            // 无管理器（组件预览/退出期绑定重算）静默回退当前主题，
+            // 不刷 console.error 噪声（ADR-653）
+            return currentTheme && currentTheme.isDark ? mode.Dark : mode.Light
         }
         return ThemeManager.get_theme_name()
     }
@@ -160,6 +213,12 @@ Item {
         }
         function onBackdropChanged(effect) {
             Utils.backdropEnabled = effect !== "none";
+        }
+        function onReducedMotionChanged(enabled) {
+            Utils.reducedMotion = enabled === true;
+        }
+        function onTextScaleChanged(scale) {
+            Utils.textScale = scale;
         }
     }
 }

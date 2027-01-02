@@ -135,13 +135,13 @@ QtObject {
         // property string fontFamily: "Segoe UI"
         // property string fontIcon: "FluentSystemIcons-Resizeable.ttf"  // 字体图标路径 / font icon (put it in the "assets/fonts" folder)
         // Font Sizes
-        property int displaySize: 68
-        property int titleLargeSize: 40
-        property int titleSize: 28
-        property int subtitleSize: 20
-        property int bodyLargeSize: 18
-        property int bodySize: 14
-        property int bodyStrongSize: 14
-        property int captionSize: 12
+        property int displaySize: Math.round(68 * Utils.textScale)
+        property int titleLargeSize: Math.round(40 * Utils.textScale)
+        property int titleSize: Math.round(28 * Utils.textScale)
+        property int subtitleSize: Math.round(20 * Utils.textScale)
+        property int bodyLargeSize: Math.round(18 * Utils.textScale)
+        property int bodySize: Math.round(14 * Utils.textScale)
+        property int bodyStrongSize: Math.round(14 * Utils.textScale)
+        property int captionSize: Math.round(12 * Utils.textScale)
     }
 }

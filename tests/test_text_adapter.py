@@ -42,11 +42,9 @@ def _build_adapter() -> tuple[TextAdapter, MagicMock, MagicMock]:
         runtime_config.text_source_config.sources.get(key)
     )
     load_text_usecase = MagicMock()
-    local_text_loader = MagicMock()
     adapter = TextAdapter(
         runtime_config=runtime_config,
         load_text_usecase=load_text_usecase,
-        local_text_loader=local_text_loader,
     )
     return adapter, runtime_config, load_text_usecase
 
@@ -61,16 +59,13 @@ def test_request_load_text_local_source_enqueues_worker():
     thread_pool = DummyThreadPool()
     adapter._thread_pool = thread_pool
     loaded_texts: list[tuple[str, int]] = []
-    loading_states: list[bool] = []
 
     adapter.textLoaded.connect(
         lambda text, text_id, source_label: loaded_texts.append((text, text_id))
     )
-    adapter.textLoadingChanged.connect(
-        lambda: loading_states.append(adapter.text_loading)
-    )
 
     adapter.requestLoadText("local")
+    assert adapter.text_loading is True
 
     # 本地来源不再走同步路径，而是走 Worker
     assert len(thread_pool.started_workers) == 1
@@ -80,7 +75,6 @@ def test_request_load_text_local_source_enqueues_worker():
     worker.signals.finished.emit()
 
     assert loaded_texts == [("sync text", 123)]
-    assert loading_states == [True, False]
     assert adapter.text_loading is False
     load_text_usecase.plan_load.assert_called_once_with("local")
     load_text_usecase.load.assert_not_called()  # worker will call it
@@ -96,16 +90,13 @@ def test_request_load_text_async_enqueues_worker_from_usecase_plan():
     thread_pool = DummyThreadPool()
     adapter._thread_pool = thread_pool
     loaded_texts: list[tuple[str, int]] = []
-    loading_states: list[bool] = []
 
     adapter.textLoaded.connect(
         lambda text, text_id, source_label: loaded_texts.append((text, text_id))
     )
-    adapter.textLoadingChanged.connect(
-        lambda: loading_states.append(adapter.text_loading)
-    )
 
     adapter.requestLoadText("remote")
+    assert adapter.text_loading is True
 
     assert len(thread_pool.started_workers) == 1
     worker = thread_pool.started_workers[0]
@@ -114,7 +105,6 @@ def test_request_load_text_async_enqueues_worker_from_usecase_plan():
     worker.signals.finished.emit()
 
     assert loaded_texts == [("async text", 456)]
-    assert loading_states == [True, False]
     assert adapter.text_loading is False
     load_text_usecase.plan_load.assert_called_once_with("remote")
     load_text_usecase.load.assert_not_called()  # worker will call it
@@ -245,126 +235,18 @@ def test_startup_source_keeps_default_when_no_local_source_exists():
     assert adapter.get_startup_source_key() == "old"
 
 
-def test_local_text_preview_is_loaded_in_one_worker_for_all_sources():
-    adapter, runtime_config, _ = _build_adapter()
-    runtime_config.text_source_config.sources = {
-        "builtin_demo": TextSourceEntry(
-            key="builtin_demo",
-            label="本地示例",
-            local_path="resources/texts/builtin_demo.txt",
-        ),
-        "local_b": TextSourceEntry(
-            key="local_b",
-            label="本地B",
-            local_path="resources/texts/local_b.txt",
-        ),
-        "missing_path": TextSourceEntry(
-            key="missing_path",
-            label="无路径",
-        ),
-    }
-    adapter._local_text_loader.load_text.side_effect = ["离线文本", "第二篇"]
-    thread_pool = DummyThreadPool()
-    adapter._thread_pool = thread_pool
-    loaded: list[list[dict[str, str]]] = []
-    adapter.localTextContentsLoaded.connect(loaded.append)
-
-    adapter.requestLocalTextContents(
-        ["builtin_demo", "local_b", "missing_path", "builtin_demo"]
-    )
-
-    assert len(thread_pool.started_workers) == 1
-    worker = thread_pool.started_workers[0]
-    assert worker in adapter._active_workers
-    worker.run()
-
-    assert loaded == [
-        [
-            {"sourceKey": "builtin_demo", "content": "离线文本"},
-            {"sourceKey": "local_b", "content": "第二篇"},
-            {"sourceKey": "missing_path", "content": ""},
-        ]
-    ]
-    assert adapter._local_text_loader.load_text.call_count == 2
-    assert adapter._active_workers == set()
-
-
-def test_stale_local_preview_response_is_ignored_after_new_request():
-    adapter, runtime_config, _ = _build_adapter()
-    runtime_config.text_source_config.sources = {
-        "a": TextSourceEntry(key="a", label="A", local_path="a.txt"),
-        "b": TextSourceEntry(key="b", label="B", local_path="b.txt"),
-    }
-    thread_pool = DummyThreadPool()
-    adapter._thread_pool = thread_pool
-    loaded: list[list[dict[str, str]]] = []
-    adapter.localTextContentsLoaded.connect(loaded.append)
-
-    adapter.requestLocalTextContents(["a"])
-    first_worker = thread_pool.started_workers[0]
-    adapter.requestLocalTextContents(["b"])
-    second_worker = thread_pool.started_workers[1]
-
-    first_worker.signals.succeeded.emit([{"sourceKey": "a", "content": "旧"}])
-    first_worker.signals.finished.emit()
-    second_worker.signals.succeeded.emit([{"sourceKey": "b", "content": "新"}])
-    second_worker.signals.finished.emit()
-
-    assert loaded == [[{"sourceKey": "b", "content": "新"}]]
-    assert adapter._active_workers == set()
-
-
-def test_clear_active_invalidates_local_preview_response():
-    adapter, runtime_config, _ = _build_adapter()
-    runtime_config.text_source_config.sources = {
-        "a": TextSourceEntry(key="a", label="A", local_path="a.txt"),
-    }
-    thread_pool = DummyThreadPool()
-    adapter._thread_pool = thread_pool
-    loaded: list[list[dict[str, str]]] = []
-    adapter.localTextContentsLoaded.connect(loaded.append)
-
-    adapter.requestLocalTextContents(["a"])
-    worker = thread_pool.started_workers[0]
-    adapter.clear_active()
-    worker.signals.succeeded.emit([{"sourceKey": "a", "content": "旧"}])
-    worker.signals.finished.emit()
-
-    assert loaded == []
-    assert adapter._active_workers == set()
-
-
-def test_local_text_preview_failure_is_reported_and_worker_released():
-    adapter, runtime_config, _ = _build_adapter()
-    runtime_config.text_source_config.sources = {
-        "a": TextSourceEntry(key="a", label="A", local_path="a.txt"),
-    }
-    thread_pool = DummyThreadPool()
-    adapter._thread_pool = thread_pool
-    failures: list[str] = []
-    adapter.localTextContentsLoadFailed.connect(failures.append)
-
-    adapter.requestLocalTextContents(["a"])
-    worker = thread_pool.started_workers[0]
-    assert worker in adapter._active_workers
-    worker.signals.failed.emit("读取本地文本失败：文件不可读")
-    worker.signals.finished.emit()
-
-    assert failures == ["读取本地文本失败：文件不可读"]
-    assert adapter._active_workers == set()
-
-
-def test_start_file_text_session_uses_injected_provider_cls(tmp_path):
+def test_start_file_text_session_uses_injected_factory(tmp_path):
     from src.backend.config.runtime_config import RuntimeConfig
-    from src.backend.integration.file_segment_provider import FileSegmentProvider
+    from src.backend.integration.segment_provider_factory import (
+        SegmentProviderFactory,
+    )
     from src.backend.models.dto.text_session import TextKind
 
     runtime_config = RuntimeConfig()
     adapter = TextAdapter(
         runtime_config=runtime_config,
         load_text_usecase=MagicMock(),
-        local_text_loader=MagicMock(),
-        file_segment_provider_cls=FileSegmentProvider,
+        segment_provider_factory=SegmentProviderFactory(),
     )
     p = tmp_path / "sample.txt"
     p.write_text("你好世界", encoding="utf-8")
@@ -385,14 +267,15 @@ def test_start_file_text_session_uses_injected_provider_cls(tmp_path):
 
 def test_build_file_text_session_does_not_replace_active_session(tmp_path):
     from src.backend.config.runtime_config import RuntimeConfig
-    from src.backend.integration.file_segment_provider import FileSegmentProvider
+    from src.backend.integration.segment_provider_factory import (
+        SegmentProviderFactory,
+    )
     from src.backend.models.dto.text_session import TextKind
 
     adapter = TextAdapter(
         runtime_config=RuntimeConfig(),
         load_text_usecase=MagicMock(),
-        local_text_loader=MagicMock(),
-        file_segment_provider_cls=FileSegmentProvider,
+        segment_provider_factory=SegmentProviderFactory(),
     )
     adapter._text_session_usecase = sentinel = object()
     p = tmp_path / "sample.txt"
@@ -413,8 +296,8 @@ def test_build_file_text_session_does_not_replace_active_session(tmp_path):
     assert adapter.text_session_usecase is sentinel
 
 
-def test_start_file_text_session_falls_back_to_default_provider(tmp_path):
-    """未注入 file_segment_provider_cls 时懒加载默认实现兜底（兼容直接构造）。"""
+def test_start_file_text_session_without_factory_returns_none(tmp_path):
+    """未注入工厂时返回 None（既有失败路径），不再懒加载默认实现兜底。"""
     from src.backend.config.runtime_config import RuntimeConfig
     from src.backend.models.dto.text_session import TextKind
 
@@ -422,7 +305,6 @@ def test_start_file_text_session_falls_back_to_default_provider(tmp_path):
     adapter = TextAdapter(
         runtime_config=runtime_config,
         load_text_usecase=MagicMock(),
-        local_text_loader=MagicMock(),
     )
     p = tmp_path / "sample.txt"
     p.write_text("你好世界", encoding="utf-8")
@@ -436,8 +318,8 @@ def test_start_file_text_session_falls_back_to_default_provider(tmp_path):
         slice_size=2,
     )
 
-    assert result is not None
-    assert result.content == "你好"
+    assert result is None
+    assert adapter.text_session_usecase is None
 
 
 def test_runtime_config_public_accessor():

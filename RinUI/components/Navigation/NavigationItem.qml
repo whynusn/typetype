@@ -36,6 +36,33 @@ Item {
     height: 40 + (!collapsed && subItem ? subItemsColumn.height : 0)
     width: parent ? parent.width : 200
 
+    // ADR-831：导航栏组内移焦入口（NavigationBar.moveNavFocus
+    // 调用）。带 TabFocusReason 让 FocusIndicator 显示——
+    // 方向键移焦后焦点不在当前页项上，没有选中填充可锚，
+    // 环必须随行。
+    function focusButton() {
+        itemBtn.forceActiveFocus(Qt.TabFocusReason)
+    }
+
+    // ADR-831：激活本体单点，鼠标点击与 Enter 共用
+    // （原 onClicked 本体逐字迁入，时序与守卫不变）。
+    function activateItem() {
+        if (subItem) {
+            if (!navigationBar.collapsed) {
+                collapsed = !collapsed
+                if (navigationBar && typeof navigationBar.requestLayoutUpdate === "function") {
+                    Qt.callLater(navigationBar.requestLayoutUpdate)
+                }
+            } else {
+                subMenu.open()
+            }
+        }
+        if (itemData.page && currentPage && String(navigationBar.currentPage) !== String(itemData.page)) {
+            // 记录上一次的索引
+            navigationView.safePush(itemData.page, false, false)
+        }
+    }
+
     Button {
         id: itemBtn
         // anchors.fill: parent
@@ -46,7 +73,35 @@ Item {
         clip: true
         flat: true
         accessibliityIndicator: false
+        // ADR-793：标题在内层 Text 里、按钮 text 为空，读屏名为空——
+        // 把标题收进 Accessible.name（LOCAL_MODIFICATIONS 修改 13）。
+        Accessible.name: itemData.title || ""
+        // ADR-802：当前页此前只有视觉高亮（底色+指示条），读屏
+        // Tab 到导航不知道自己在哪一页。selectable+selected 跟
+        // highlighted 同口径（子页命中时父项也 highlighted，与
+        // 视觉一致）。
+        Accessible.selectable: true
+        Accessible.selected: navigationItems.highlighted
         background.opacity: navigationItems.highlighted ? 1 : hovered ? 1 : 0
+        // ADR-831：整组单 Tab 停点（roving，停点状态见
+        // NavigationBar._navStopItem，直读绑定）；获焦即记
+        // 为停点，Tab 离开再回来落回原地。Up/Down/Home/
+        // End 组内移焦只移焦不激活；Enter 补激活（QQC
+        // Button 原生只有 Space，探针实证 Enter 无反应），
+        // Space 原生不变；其余键不吞（moveNavFocus 返回
+        // false 时不 accepted）。
+        activeFocusOnTab: navigationBar._navStopItem === navigationItems
+        onActiveFocusChanged: {
+            if (activeFocus)
+                navigationBar.deferNavStop(navigationItems)
+        }
+        // Enter 激活走 RinUI Button 基类单点（ADR-832），
+        // click() 落到 onClicked -> activateItem，不在此重复接。
+        Keys.onPressed: function(event) {
+            if (navigationBar.moveNavFocus(navigationItems, event.key,
+                                           event.modifiers))
+                event.accepted = true
+        }
 
         // accessibility
         FocusIndicator {
@@ -73,6 +128,7 @@ Item {
             }
 
             Text {
+                Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
                 id: text
                 anchors.verticalCenter: parent.verticalCenter
                 typography: Typography.Body
@@ -86,22 +142,27 @@ Item {
 
                 Behavior on x {
                     NumberAnimation {
-                        duration: Utils.appearanceSpeed
+                        duration: Utils.animationDuration(Utils.appearanceSpeed)
                         easing.type: Easing.InOutQuint
                     }
                 }
 
                 Behavior on opacity {
                     NumberAnimation {
-                        duration: Utils.appearanceSpeed
+                        duration: Utils.animationDuration(Utils.appearanceSpeed)
                     }
                 }
             }
         }
 
-        // 提示
+        // 提示（ADR-831：折叠态键盘获焦也出标题提示，
+        // 与折叠钮同口径——只剩图标时焦点落在哪项须可见；
+        // 展开态标题常显，不出提示）
         ToolTip {
-            visible: navigationBar.collapsed && itemBtn.hovered
+            id: navItemTip
+            visible: navigationBar.collapsed
+                     && (itemBtn.hovered || itemBtn.activeFocus
+                         || navItemTip.hovered)
             delay: 500
             text: itemData.title
         }
@@ -127,6 +188,7 @@ Item {
             size: 14
             icon.name: "ic_fluent_chevron_down_20_filled"
             accessibliityIndicator: false
+            Accessible.name: collapsed ? qsTr("展开") : qsTr("收起")
 
             FocusIndicator {
                 control: parent
@@ -135,7 +197,7 @@ Item {
 
             transform: Rotation {
                 angle: collapsed ? 0 : 180 ; origin.x: 37/2; origin.y: 37/2
-                Behavior on angle { NumberAnimation { duration: Utils.animationSpeed; easing.type: Easing.OutQuint } }
+                Behavior on angle { NumberAnimation { duration: Utils.animationDuration(Utils.animationSpeed); easing.type: Easing.OutQuint } }
             }
 
             visible: subItem && !navigationBar.collapsed
@@ -150,26 +212,11 @@ Item {
             }
         }
 
-        onClicked: {
-            if (subItem) {
-                if (!navigationBar.collapsed) {
-                    collapsed = !collapsed
-                    if (navigationBar && typeof navigationBar.requestLayoutUpdate === "function") {
-                        Qt.callLater(navigationBar.requestLayoutUpdate)
-                    }
-                } else {
-                    subMenu.open()
-                }
-            }
-            if (itemData.page && currentPage && String(navigationBar.currentPage) !== String(itemData.page)) {
-                // 记录上一次的索引
-                navigationView.safePush(itemData.page, false, false)
-            }
-        }
+        onClicked: navigationItems.activateItem()
     }
 
     // 动画 / Animation //
-    Behavior on height { NumberAnimation { duration: Utils.animationSpeed; easing.type: Easing.OutQuint } }
+    Behavior on height { NumberAnimation { duration: Utils.animationDuration(Utils.animationSpeed); easing.type: Easing.OutQuint } }
 
     // 折叠菜单
     Menu {
@@ -198,7 +245,7 @@ Item {
         width: parent.width
         anchors.topMargin: 1
         anchors.leftMargin: 16
-        Behavior on opacity { NumberAnimation { duration: Utils.animationSpeed; easing.type: Easing.OutQuint } }
+        Behavior on opacity { NumberAnimation { duration: Utils.animationDuration(Utils.animationSpeed); easing.type: Easing.OutQuint } }
 
         Repeater {
             id: subItemsRepeater

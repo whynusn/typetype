@@ -74,7 +74,7 @@ steps:
 
   - name: 自定义：文本输入区在位且可编辑
     action: assert
-    find: {text_equals: "文本内容"}
+    find: {objectName: customTextInput}
     expect:
       visible: true
 

@@ -10,12 +10,12 @@ from typing import TYPE_CHECKING
 from ..utils.logger import log_warning
 
 if TYPE_CHECKING:
-    from ..application.services.snapshot_catalog_service import SnapshotCatalogService
+    from ..ports.scheduled_refresh_sink import ScheduledRefreshSink
 
 
 class RefreshScheduler:
     def __init__(
-        self, service: "SnapshotCatalogService", interval_ms: int = 60_000
+        self, service: "ScheduledRefreshSink", interval_ms: int = 60_000
     ) -> None:
         self._service = service
         self._interval_ms = max(1000, interval_ms)
@@ -34,9 +34,12 @@ class RefreshScheduler:
             self._timer.timeout.connect(self.tick)
             self._timer.start()
         except Exception as e:
-            # 无 Qt 事件循环：降级为手动 tick（不崩溃）
+            # 无 Qt 事件循环：降级为手动 tick（不崩溃）。
+            # ADR-675：_running 必须回滚，否则后续 start() 永久
+            # no-op，Qt 就绪后也再起不来。
             log_warning(f"[RefreshScheduler] Qt 定时器不可用，降级手动刷新: {e}")
             self._timer = None
+            self._running = False
 
     def stop(self) -> None:
         self._running = False

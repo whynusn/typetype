@@ -196,13 +196,15 @@ def test_typetype_reads_exported_ott_static_profile_fixture(tmp_path):
             return _mock_response(None, 404)
         if url.endswith("/entries.json"):
             return _mock_response(
-                json.loads((STATIC_PROFILE / "entries.json").read_text("utf-8"))
+                json.loads(
+                    (STATIC_PROFILE / "entries.json").read_text(encoding="utf-8")
+                )
             )
         if url.endswith("/entries/ent_static_fixture.json"):
             return _mock_response(
                 json.loads(
                     (STATIC_PROFILE / "entries" / "ent_static_fixture.json").read_text(
-                        "utf-8"
+                        encoding="utf-8"
                     )
                 )
             )
@@ -210,7 +212,7 @@ def test_typetype_reads_exported_ott_static_profile_fixture(tmp_path):
             return _mock_text_response(
                 (
                     STATIC_PROFILE / "segments" / "rev_static_fixture" / "1.txt"
-                ).read_text("utf-8")
+                ).read_text(encoding="utf-8")
             )
         raise AssertionError(f"unexpected URL: {url}")
 

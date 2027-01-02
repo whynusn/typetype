@@ -33,6 +33,7 @@ Item {
     // 详见 docs/history/fix-icon-behavior-on-color.md
 
     Text {
+        Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
         id: text
         anchors.centerIn: parent
         // text: isFontIcon ? icon : ""  // 仅当 `icon` 是单字符时显示

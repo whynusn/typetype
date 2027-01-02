@@ -1,0 +1,14 @@
+# ADR-732：workflow 的 actions 已改 SHA 钉版（浮动大版本 tag 可被
+# 上游移动、甚至被攻陷后指向恶意提交）。钉版的代价是不会自动
+# 跟进上游修复，所以由 Dependabot 每周检查 github-actions 并开
+# PR 更新 SHA 与版本注释，人工审过再合。只开 actions 一个
+# 生态：Python 依赖走 uv.lock，升级节奏由发版决定，不在此列。
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "ci"

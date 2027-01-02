@@ -31,7 +31,7 @@ Rectangle {
             property: "opacity"
             from: 0.0
             to: 1.0
-            duration: Utils.animationSpeed
+            duration: Utils.animationDuration(Utils.animationSpeed)
             easing.type: Easing.OutQuad
         }
         ScriptAction {
@@ -52,7 +52,7 @@ Rectangle {
             property: "height"
             from: 0
             to: indicator.implicitHeight
-            duration: Utils.animationSpeedMiddle
+            duration: Utils.animationDuration(Utils.animationSpeedMiddle)
             easing.type: Easing.OutQuint
         }
 
@@ -61,7 +61,7 @@ Rectangle {
             property: "y"
             from: parent.height / 2
             to: (parent.height - indicator.implicitHeight) / 2
-            duration: Utils.animationSpeedMiddle
+            duration: Utils.animationDuration(Utils.animationSpeedMiddle)
             easing.type: Easing.OutQuint
         }
     }
@@ -74,7 +74,7 @@ Rectangle {
             property: "width"
             from: 0
             to: indicator.implicitWidth
-            duration: Utils.animationSpeedMiddle
+            duration: Utils.animationDuration(Utils.animationSpeedMiddle)
             easing.type: Easing.OutQuint
         }
 
@@ -83,7 +83,7 @@ Rectangle {
             property: "x"
             from: parent.width / 2
             to: (parent.width - indicator.implicitWidth) / 2
-            duration: Utils.animationSpeedMiddle
+            duration: Utils.animationDuration(Utils.animationSpeedMiddle)
             easing.type: Easing.OutQuint
         }
     }

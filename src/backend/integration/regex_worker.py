@@ -20,6 +20,9 @@ from typing import Any
 
 # 输入大小上限（调用方从本模块导入，单点定义防漂移）
 REGEX_WORKER_MAX_INPUT_CHARS = 10_000
+# ADR-664：stdin 载荷封顶（pattern/text/repl 各 1 万字符 +
+# JSON 转义余量）；此前 read() 无参，载荷体量只受父进程约束。
+_REGEX_WORKER_MAX_PAYLOAD_CHARS = 1_000_000
 
 
 def _safe_alternation(branches: list[str]) -> bool:
@@ -109,6 +112,7 @@ def _run(pattern: str, text: str, op: str = "search", repl: str = "") -> dict:
     if (
         len(pattern) > REGEX_WORKER_MAX_INPUT_CHARS
         or len(text) > REGEX_WORKER_MAX_INPUT_CHARS
+        or len(repl) > REGEX_WORKER_MAX_INPUT_CHARS
     ):
         return {"ok": False, "error": "input_too_large"}
     if _has_nested_quantifier(pattern):
@@ -149,7 +153,15 @@ def _run(pattern: str, text: str, op: str = "search", repl: str = "") -> dict:
 
 def main() -> int:
     try:
-        payload = json.loads(sys.stdin.read() or "{}")
+        payload = json.loads(
+            sys.stdin.read(_REGEX_WORKER_MAX_PAYLOAD_CHARS + 1) or "{}"
+        )
+        # ADR-712：顶层非 dict（list/str/数字/null）此前 .get
+        # 裸崩 AttributeError、rc=1 无 JSON 输出，父进程只能
+        # 按子进程故障处理；统一回 bad_input 协议错误。
+        if not isinstance(payload, dict):
+            print(json.dumps({"ok": False, "error": "bad_input"}))
+            return 0
         pattern = payload.get("pattern", "")
         text = payload.get("text", "")
         op = payload.get("op", "search")
@@ -161,7 +173,7 @@ def main() -> int:
             print(json.dumps({"ok": False, "error": "bad_input"}))
             return 0
         result = _run(pattern, text, op, repl)
-    except (json.JSONDecodeError, ValueError, OSError):
+    except (json.JSONDecodeError, ValueError, OSError, RecursionError):
         result = {"ok": False, "error": "bad_input"}
     print(json.dumps(result))
     return 0

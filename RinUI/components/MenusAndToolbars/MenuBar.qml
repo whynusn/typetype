@@ -34,7 +34,7 @@ MenuBar {
             color: Theme.currentTheme.colors.subtleSecondaryColor
             radius: Theme.currentTheme.appearance.buttonRadius
 
-            Behavior on color { ColorAnimation { duration: Utils.appearanceSpeed; easing.type: Easing.OutQuart } }
+            Behavior on color { ColorAnimation { duration: Utils.animationDuration(Utils.appearanceSpeed); easing.type: Easing.OutQuart } }
             opacity: !hovered ? 0 : 1
         }
     }

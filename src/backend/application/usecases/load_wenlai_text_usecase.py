@@ -24,28 +24,35 @@ class LoadWenlaiTextUseCase:
         self._ensure_logged_in()
         config = self._gateway.config
         text = self._gateway.fetch_random_text(
-            difficulty_level=config.difficulty_level,
-            length=config.length,
-            strict_length=config.strict_length,
-            category=config.category,
+            difficulty_level=getattr(config, "difficulty_level", 0),
+            length=getattr(config, "length", 0),
+            strict_length=getattr(config, "strict_length", False),
+            category=getattr(config, "category", ""),
         )
         return WenlaiLoadResult(text=text)
 
     def load_adjacent(self, current: WenlaiText, direction: str) -> WenlaiLoadResult:
         self._ensure_logged_in()
-        if direction not in {WenlaiDirection.NEXT.value, WenlaiDirection.PREV.value}:
+        # ADR-719：unhashable direction 不在集合成员判定处裸崩；
+        # current 非 WenlaiText 不先派发后崩。
+        if not isinstance(direction, str) or direction not in {
+            WenlaiDirection.NEXT.value,
+            WenlaiDirection.PREV.value,
+        }:
             raise ValueError("direction must be 'next' or 'prev'")
+        if not isinstance(current, WenlaiText):
+            raise ValueError("invalid current wenlai text")
         config = self._gateway.config
         is_next = direction == "next"
         text = self._gateway.fetch_adjacent_text(
             book_id=current.book_id,
             sort_num=current.sort_num,
             direction=direction,
-            category=current.category or config.category,
+            category=current.category or getattr(config, "category", ""),
             end_sort_num=current.end_sort_num if is_next else 0,
             end_chars=current.end_chars if is_next else "",
             start_chars=current.start_chars if not is_next else "",
-            length=config.length,
-            strict_length=config.strict_length,
+            length=getattr(config, "length", 0),
+            strict_length=getattr(config, "strict_length", False),
         )
         return WenlaiLoadResult(text=text)

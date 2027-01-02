@@ -1,0 +1,112 @@
+schema: ui-probe/scenario@1
+name: component-discovery-subscribe
+description: >
+  HCI H1 订阅反馈闭环（ADR-425）：发现页订阅成功/失败两路 mock 驱动，
+  断言行内状态机（正在订阅 → 已订阅 / 订阅失败 + 重试）与全程无 QML 噪声。
+  注意：离屏组件模式下 Dialog 打不开（无窗口附着），行内按钮文本由静态
+  契约测试覆盖；本场景断言驱动按钮文本的同一状态表 _subStates/_subErrors。
+mode: component
+target: src/qml/hub/HubRegistryDiscoveryDialog.qml
+root_width: 600
+root_height: 800
+wait_ms: 200
+fixtures:
+  bridge:
+    $qml: appBridge
+steps:
+  - name: 注入注册表索引（两个 hub）
+    action: call
+    find: {context: appBridge}
+    method: registryIndexLoaded
+    args:
+      - name: "测试注册表"
+        signature_status: "signed-valid"
+        hubs:
+          - repo_id: "h1"
+            name: "古诗文网 Hub"
+            status: "active"
+            description: "唐诗宋词"
+            tags: ["古诗"]
+            endorsements: 3
+            endorsed_by: ["a"]
+            endorsements_invalid: 0
+            manifest_url: "https://example.test/h1/ott-repo.json"
+          - repo_id: "h2"
+            name: "冷门 Hub"
+            status: "active"
+            description: ""
+            tags: []
+            endorsements: 0
+            endorsed_by: []
+            endorsements_invalid: 0
+            manifest_url: "https://example.test/h2/ott-repo.json"
+
+  - name: 订阅 h1：进入「正在订阅」
+    action: call
+    find: {objectName: discoveryDialog}
+    method: _subscribeHub
+    args: ["https://example.test/h1/ott-repo.json"]
+
+  - name: h1 正在订阅态
+    action: assert
+    find: {objectName: discoveryDialog}
+    expect:
+      prop_equals: {_subStates: {"https://example.test/h1/ott-repo.json": "subscribing"}}
+
+  - name: 后端确认 h1 已订阅
+    action: call
+    find: {context: appBridge}
+    method: reposChanged
+    args:
+      - - url: "https://example.test/h1/ott-repo.json"
+
+  - name: h1 已订阅态
+    action: assert
+    find: {objectName: discoveryDialog}
+    expect:
+      prop_equals: {_subStates: {"https://example.test/h1/ott-repo.json": "subscribed"}}
+
+  - name: 订阅 h2：进入「正在订阅」
+    action: call
+    find: {objectName: discoveryDialog}
+    method: _subscribeHub
+    args: ["https://example.test/h2/ott-repo.json"]
+
+  - name: h2 物化失败
+    action: call
+    find: {context: appBridge}
+    method: repoMaterializeFailed
+    args: ["https://example.test/h2/ott-repo.json", "物化订阅失败：网络不可达"]
+
+  - name: h2 失败态 + 红字文案
+    action: assert
+    find: {objectName: discoveryDialog}
+    expect:
+      prop_equals:
+        _subStates:
+          "https://example.test/h1/ott-repo.json": "subscribed"
+          "https://example.test/h2/ott-repo.json": "failed"
+        _subErrors:
+          "https://example.test/h2/ott-repo.json": "订阅失败：未能拉取到该源的文本，请检查网络后点「重试」"
+
+  - name: 重试 h2：回到「正在订阅」
+    action: call
+    find: {objectName: discoveryDialog}
+    method: _subscribeHub
+    args: ["https://example.test/h2/ott-repo.json"]
+
+  - name: h2 重试后正在订阅态
+    action: assert
+    find: {objectName: discoveryDialog}
+    expect:
+      prop_equals:
+        _subStates:
+          "https://example.test/h1/ott-repo.json": "subscribed"
+          "https://example.test/h2/ott-repo.json": "subscribing"
+        _subErrors: {}
+
+  - name: 全程无新增 QML 噪声
+    action: assert
+    find: {context: appBridge}
+    expect:
+      no_new_messages: true

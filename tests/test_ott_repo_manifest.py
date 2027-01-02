@@ -21,8 +21,33 @@ from src.backend.integration.ott_repo_manifest import (
 # 开放文本仓的 schema 路径（兄弟目录），用于跨仓对齐验证
 # __file__ = .../typetype/tests/test_ott_repo_manifest.py
 # parents[2] = .../work/  →  open-typing-texts 在 .../work/open-typing-texts
+# 权威位置随协议仓 2026-10-24 规范拆分迁入 spec/schemas/（旧 schemas/
+# 路径已不存在；旧路径曾让下面三项跨仓测试静默跳过，见 ADR-186）。
+# 解析顺序：spec/schemas/ → 旧 schemas/（老检出兼容）→ 全仓搜索兜底；
+# 兄弟仓在但三路都找不到时，由守卫测试显式失败，绝不静默跳过。
 OTT_REPO_ROOT = Path(__file__).resolve().parents[2] / "open-typing-texts"
-OTT_REPO_SCHEMA_PATH = OTT_REPO_ROOT / "schemas" / "ott-repo.schema.json"
+
+
+def _resolve_official_schema_path() -> Path | None:
+    candidates = [
+        OTT_REPO_ROOT / "spec" / "schemas" / "ott-repo.schema.json",
+        OTT_REPO_ROOT / "schemas" / "ott-repo.schema.json",
+    ]
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    if not OTT_REPO_ROOT.exists():
+        return None
+    matches = sorted(
+        p for p in OTT_REPO_ROOT.rglob("ott-repo.schema.json") if ".git" not in p.parts
+    )
+    return matches[0] if matches else None
+
+
+OTT_REPO_SCHEMA_PATH = (
+    _resolve_official_schema_path()
+    or OTT_REPO_ROOT / "spec" / "schemas" / "ott-repo.schema.json"
+)
 
 
 # ---------------------------------------------------------------------------
@@ -268,7 +293,8 @@ def test_validate_strips_invalid_script_permissions_and_rights():
     assert src["permissions"]["network"] == ["good.com"]
     assert src["permissions"]["secrets"] == ["k"]
     assert "bogus" not in src["permissions"]
-    assert src["rights"] == {}
+    # D6：非法 min_api_level 丢弃、未知键丢弃，但 license/status 缺省仍补
+    assert src["rights"] == {"license": "unknown", "status": "active"}
 
 
 def test_validate_skips_invalid_source_entries():
@@ -289,6 +315,116 @@ def test_validate_skips_invalid_source_entries():
     assert len(v["sources"]) == 1
 
 
+# ---------------------------------------------------------------------------
+# D6 源级 rights 归一化
+# ---------------------------------------------------------------------------
+
+
+def test_validate_rights_defaults_when_absent():
+    """缺 rights 即 license unknown + status active（D6-part1 语义）。"""
+    v = validate_repo_manifest(_valid_manifest())
+    assert v is not None
+    assert v["sources"][0]["rights"] == {"license": "unknown", "status": "active"}
+
+
+def test_validate_rights_preserved_for_all_source_kinds():
+    """五种源类型均保留归一化后的 rights。"""
+    m = _valid_manifest()
+    rights = {"license": "CC-BY", "provenance": "上游 API", "status": "disputed"}
+    m["sources"] = [
+        {
+            "type": "ott-instance",
+            "authority": "a1",
+            "endpoints": [
+                {"url": "https://a1.org/", "profile": "static", "priority": 1}
+            ],
+            "rights": rights,
+        },
+        {"type": "ott-rule", "rule_id": "r1", "rule": {}, "rights": rights},
+        {
+            "type": "ott-bridge",
+            "bridge_kind": "api",
+            "endpoint": "https://b1.org/",
+            "rights": rights,
+        },
+        {"type": "repository-ref", "url": "https://c1.org/repo.json", "rights": rights},
+    ]
+    v = validate_repo_manifest(m)
+    assert v is not None
+    assert len(v["sources"]) == 4
+    for src in v["sources"]:
+        assert src["rights"] == rights
+
+
+def test_validate_rights_unmaintained_preserved_for_all_source_kinds():
+    """ADR-009 part2：unmaintained 归一化保留，不再回退为 active。"""
+    m = _valid_manifest()
+    rights = {"license": "CC-BY-SA", "provenance": "上游 API", "status": "unmaintained"}
+    m["sources"] = [
+        {
+            "type": "ott-instance",
+            "authority": "a1",
+            "endpoints": [
+                {"url": "https://a1.org/", "profile": "static", "priority": 1}
+            ],
+            "rights": rights,
+        },
+        {"type": "ott-rule", "rule_id": "r1", "rule": {}, "rights": rights},
+        {
+            "type": "ott-bridge",
+            "bridge_kind": "api",
+            "endpoint": "https://b1.org/",
+            "rights": rights,
+        },
+        {"type": "repository-ref", "url": "https://c1.org/repo.json", "rights": rights},
+    ]
+    v = validate_repo_manifest(m)
+    assert v is not None
+    assert len(v["sources"]) == 4
+    for src in v["sources"]:
+        assert src["rights"] == rights
+
+
+def test_validate_rights_invalid_values_fall_back():
+    """非法 license/status 回退缺省，不丢整条源；provenance 超 200 字截断。"""
+    m = _valid_manifest()
+    m["sources"][0]["rights"] = {
+        "license": "GPL-3.0",
+        "provenance": "x" * 250,
+        "status": "removed",
+    }
+    v = validate_repo_manifest(m)
+    src = v["sources"][0]
+    assert src["rights"]["license"] == "unknown"
+    assert src["rights"]["status"] == "active"
+    assert src["rights"]["provenance"] == "x" * 200
+
+
+def test_validate_script_rights_merges_api_level_and_governance():
+    """ott-script 的 rights 同时承载 min_api_level 与治理三字段。"""
+    m = _valid_manifest()
+    m["sources"] = [
+        {
+            "type": "ott-script",
+            "url": "https://example.com/scripts/fetch.py",
+            "label": "S",
+            "rights": {
+                "min_api_level": 2,
+                "license": "CC0",
+                "provenance": "ZenQuotes",
+                "status": "disputed",
+            },
+        }
+    ]
+    v = validate_repo_manifest(m)
+    assert v["sources"][0]["rights"] == {
+        "min_api_level": 2,
+        "license": "CC0",
+        "provenance": "ZenQuotes",
+        "status": "disputed",
+    }
+
+
 def test_validate_endpoints_sorted_by_priority():
     m = _valid_manifest()
     m["sources"][0]["endpoints"] = [
@@ -298,6 +434,16 @@ def test_validate_endpoints_sorted_by_priority():
     v = validate_repo_manifest(m)
     assert v is not None
     assert v["sources"][0]["endpoints"][0]["url"] == "https://a.org"
+
+
+def test_official_schema_path_resolves_when_brother_repo_present():
+    """兄弟仓在场时必须能解析到官方 schema：路径再漂移要报红，不是跳过。"""
+    if not OTT_REPO_ROOT.exists():
+        pytest.skip("open-typing-texts 仓未克隆到兄弟目录")
+    assert _resolve_official_schema_path() is not None, (
+        "open-typing-texts 在兄弟目录，但找不到 ott-repo.schema.json："
+        "跨仓 schema 路径已漂移，须先修复解析路径再谈跳过"
+    )
 
 
 @pytest.mark.skipif(
@@ -1087,3 +1233,133 @@ def test_first_fetch_with_snapshot_hash_establishes_chain(tmp_path):
     result = cache.get_manifest(repo)
     assert result is not None
     assert repo.last_snapshot_hash == manifest_hash(manifest)
+
+
+# ---------------------------------------------------------------------------
+# D2 tag 钉扎（ADR-416）：钉扎地址拉取 + 槽位隔离 + 回滚作用域
+# ---------------------------------------------------------------------------
+
+_RAW_URL = "https://raw.githubusercontent.com/whynusn/ott-source-hub/main/manifest.json"
+_PINNED_URL = (
+    "https://raw.githubusercontent.com/whynusn/ott-source-hub/v1.2.3/manifest.json"
+)
+
+
+def _pinned_repo(**kwargs):
+    kwargs.setdefault("url", _RAW_URL)
+    kwargs.setdefault("pinned_ref", "v1.2.3")
+    return SourceRepoEntry(**kwargs)
+
+
+def test_pinned_fetch_requests_pinned_url(tmp_path):
+    """钉扎订阅拉取钉扎后的 manifest URL，而非订阅原地址。"""
+    manifest = _valid_manifest()
+    client = MagicMock(spec=httpx.Client)
+    client.get.return_value = _mock_response(manifest)
+    cache = RepoManifestCache(tmp_path / "repos", client, None)
+
+    result = cache.refresh_manifest(_pinned_repo())
+    assert result is not None
+    urls = [call.args[0] for call in client.get.call_args_list]
+    assert urls == [_PINNED_URL]
+    # 缓存落在钉扎槽（按钉扎地址派生键），原地址槽为空
+    assert cache.cache_path(repo_cache_key(_PINNED_URL)).exists()
+    assert not cache.cache_path(repo_cache_key(_RAW_URL)).exists()
+
+
+def test_pinned_and_unpinned_caches_are_separate_slots(tmp_path):
+    """同一订阅钉扎与不钉扎各占一个缓存槽，互不污染。"""
+    unpinned = _valid_manifest()
+    unpinned["repo_id"] = "unpinned"
+    pinned = _valid_manifest()
+    pinned["repo_id"] = "pinned"
+    client = MagicMock(spec=httpx.Client)
+    client.get.side_effect = [
+        _mock_response(unpinned),
+        _mock_response(pinned),
+    ]
+    cache = RepoManifestCache(tmp_path / "repos", client, None)
+
+    repo_plain = SourceRepoEntry(url=_RAW_URL, refresh_ttl_seconds=3600)
+    assert cache.refresh_manifest(repo_plain)["repo_id"] == "unpinned"
+    assert (
+        cache.refresh_manifest(_pinned_repo(refresh_ttl_seconds=3600))["repo_id"]
+        == "pinned"
+    )
+    # 两槽都在；此后 fresh 命中不再发网络，各读各的槽
+    client.get.reset_mock()
+    assert cache.get_manifest(repo_plain)["repo_id"] == "unpinned"
+    assert (
+        cache.get_manifest(_pinned_repo(refresh_ttl_seconds=3600))["repo_id"]
+        == "pinned"
+    )
+    client.get.assert_not_called()
+
+
+def test_pinned_fetch_does_not_write_global_snapshot_or_etag(tmp_path):
+    """钉扎接受不写订阅全局 last_snapshot_hash / etag（属于钉扎地址）。"""
+    raw_url = _RAW_URL
+    config, repo = _config_with_repo(tmp_path, url=raw_url, pinned_ref="v1.2.3")
+    manifest = _valid_manifest()
+    manifest.pop("trust", None)  # 无签名仓库，unverified 接受
+    client = MagicMock(spec=httpx.Client)
+    ok_resp = _mock_response(manifest)
+    ok_resp.headers = {"etag": '"pinned-etag"'}
+    client.get.return_value = ok_resp
+    cache = RepoManifestCache(tmp_path / "repos", client, None, runtime_config=config)
+
+    assert cache.refresh_manifest(repo) is not None
+    assert repo.last_snapshot_hash == ""
+    assert repo.etag == ""
+
+
+def test_pinned_rollback_scoped_to_pin_slot(tmp_path):
+    """钉扎槽的防回滚只看本槽缓存：旧 tag 钉扎不被全局链误判。"""
+    first = _valid_manifest()
+    first.pop("trust", None)
+    first["repo_id"] = "pinned-v1"
+    first["snapshot_hash"] = "sha256:" + "a" * 64
+    second = _valid_manifest()
+    second.pop("trust", None)
+    second["repo_id"] = "pinned-v1-newer"
+    second["snapshot_hash"] = "sha256:" + "b" * 64  # 与已接受内容链不上
+    client = MagicMock(spec=httpx.Client)
+    client.get.side_effect = [_mock_response(first), _mock_response(second)]
+    cache = RepoManifestCache(tmp_path / "repos", client, None)
+    repo = _pinned_repo(refresh_ttl_seconds=3600)
+
+    assert cache.refresh_manifest(repo)["repo_id"] == "pinned-v1"
+    # 第二份 snapshot_hash 与本槽已接受内容不符 → 拒绝，服务旧缓存
+    assert cache.refresh_manifest(repo)["repo_id"] == "pinned-v1"
+
+
+def test_pinned_fetch_jsdelivr_fallback_keeps_pin(tmp_path):
+    """主地址失败时 jsDelivr 降级同样带钉扎 ref（@v1.2.3）。"""
+    manifest = _valid_manifest()
+    client = MagicMock(spec=httpx.Client)
+    fail_resp = _mock_response(None, status_code=500)
+    ok_resp = _mock_response(manifest)
+    client.get.side_effect = [fail_resp, ok_resp]
+    cache = RepoManifestCache(tmp_path / "repos", client, None)
+
+    assert cache.refresh_manifest(_pinned_repo()) is not None
+    urls = [call.args[0] for call in client.get.call_args_list]
+    assert urls == [
+        _PINNED_URL,
+        "https://cdn.jsdelivr.net/gh/whynusn/ott-source-hub@v1.2.3/manifest.json",
+    ]
+
+
+def test_pinned_clear_cache_removes_pin_slot(tmp_path):
+    """clear_cache(url, pinned_ref=...) 连同钉扎槽一并清除。"""
+    client = MagicMock(spec=httpx.Client)
+    client.get.return_value = _mock_response(_valid_manifest())
+    cache = RepoManifestCache(tmp_path / "repos", client, None)
+    cache.get_manifest(SourceRepoEntry(url=_RAW_URL))
+    cache.get_manifest(_pinned_repo())
+    assert cache.cache_path(repo_cache_key(_RAW_URL)).exists()
+    assert cache.cache_path(repo_cache_key(_PINNED_URL)).exists()
+
+    cache.clear_cache(_RAW_URL, pinned_ref="v1.2.3")
+    assert not cache.cache_path(repo_cache_key(_RAW_URL)).exists()
+    assert not cache.cache_path(repo_cache_key(_PINNED_URL)).exists()

@@ -69,14 +69,14 @@ ProgressBar {
             Behavior on width {
                 enabled: !root.indeterminate
                 NumberAnimation {
-                    duration: Utils.animationSpeed
+                    duration: Utils.animationDuration(Utils.animationSpeed)
                     easing.type: Easing.OutCubic
                 }
             }
 
             Behavior on color {
                 ColorAnimation {
-                    duration: Utils.animationSpeed
+                    duration: Utils.animationDuration(Utils.animationSpeed)
                     easing.type: Easing.OutCubic
                 }
             }
@@ -101,7 +101,7 @@ ProgressBar {
                 property: "width"
                 from: indicator.width
                 to: root.width / 10
-                duration: Utils.animationSpeedFaster
+                duration: Utils.animationDuration(Utils.animationSpeedFaster)
                 easing.type: Easing.InQuart
             }
             NumberAnimation {
@@ -109,7 +109,7 @@ ProgressBar {
                 property: "width"
                 from: 0
                 to: root.width
-                duration: Utils.animationSpeedMiddle
+                duration: Utils.animationDuration(Utils.animationSpeedMiddle)
                 easing.type: Easing.OutQuint
             }
         }

@@ -2,41 +2,11 @@
 
 from src.backend.domain.services.char_stats_service import (
     CharStatsService,
-    _is_cjk,
-    _cjk_run_segments,
 )
 from src.backend.integration.noop_char_stats_repository import (
     NoopCharStatsRepository,
 )
 from src.backend.models.entity.char_stat import CharStat
-
-
-def test_is_cjk():
-    assert _is_cjk("中")
-    assert _is_cjk("国")
-    assert _is_cjk("装")
-    assert not _is_cjk("a")
-    assert not _is_cjk("1")
-    assert not _is_cjk(",")
-
-
-def test_cjk_run_segments_consecutive():
-    """Consecutive CJK chars should form a single segment."""
-    segments = _cjk_run_segments("中国马虎")
-    assert len(segments) == 1
-    assert segments[0][0] == "中国马虎"
-
-
-def test_cjk_run_segments_mixed():
-    """Mixed CJK and non-CJK chars should split correctly."""
-    segments = _cjk_run_segments("中a国,马虎")
-    # Expected: ("中", 0, 1), ("a", 1, 2), ("国", 2, 3), (",", 3, 4), ("马虎", 4, 6)
-    assert len(segments) == 5
-    assert segments[0][0] == "中"
-    assert segments[1][0] == "a"
-    assert segments[2][0] == "国"
-    assert segments[3][0] == ","
-    assert segments[4][0] == "马虎"
 
 
 def test_get_slow_entries_groups_consecutive_slow_chars():

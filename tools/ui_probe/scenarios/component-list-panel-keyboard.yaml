@@ -1,0 +1,65 @@
+schema: ui-probe/scenario@1
+name: component-list-panel-keyboard
+description: >-
+  ADR-449（R4 第三遍，I11）：文本列表面板键盘接线——列表 keyNavigationEnabled
+  且进 Tab 链；焦点环是行 delegate 的纯 Rectangle 子项（初版包进外层
+  Rectangle 时内层 delegate 不再是 ListView 的直接子项，`ListView.view`
+  为 null，RinUI 内置 onClicked 点行报 TypeError——app-load-text-chain /
+  app-text-hub-sources 实测定位，已修正）；行高仍由 ListViewDelegate 撑起。
+  组件模式离屏无窗口，activeFocus 恒 false，真实焦点行为见
+  app_typing_keyboard_nav。
+mode: component
+target: src/qml/typing/TextSourceListPanel.qml
+root_width: 600
+root_height: 500
+wait_ms: 200
+steps:
+  - name: 注入两行本地条目
+    action: set
+    find: {objectName: textSourceListPanel}
+    props:
+      sourceItems:
+        - {title: "甲文本", subtitle: "10 字", raw: "甲"}
+        - {title: "乙文本", subtitle: "20 字", raw: "乙"}
+
+  - name: 列表两行
+    action: assert
+    find: {objectName: textSourceListView}
+    expect:
+      prop_equals: {count: 2}
+
+  - name: 列表键盘接线在位
+    action: assert
+    find: {objectName: textSourceListView}
+    expect:
+      prop_true: [keyNavigationEnabled, activeFocusOnTab]
+
+  - name: 行 delegate 有高度（首行，包壳修正的回归点）
+    action: assert
+    find: {objectName: listPanelRow, index: 0}
+    expect:
+      prop_gt: {height: 0}
+
+  - name: 次行也有高度
+    action: assert
+    find: {objectName: listPanelRow, index: 1}
+    expect:
+      prop_gt: {height: 0}
+
+  - name: 行标题正常渲染
+    action: assert
+    find: {text_equals: "甲文本"}
+    expect:
+      visible: true
+
+  - name: 未获焦时焦点环不显示
+    action: assert
+    find: {objectName: listPanelRow, index: 0}
+    expect:
+      prop_false: [rowFocused]
+
+  - name: 全程无新增 QML 噪声
+    action: assert
+    find: {context: appBridge}
+    expect:
+      no_new_messages: true

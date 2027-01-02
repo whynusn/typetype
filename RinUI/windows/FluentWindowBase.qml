@@ -134,14 +134,14 @@ ApplicationWindow {
 
         Behavior on color {
             ColorAnimation {
-                duration: Utils.backdropEnabled ? 0 : 150
+                duration: Utils.animationDuration(Utils.backdropEnabled ? 0 : 150)
             }
         }
     }
 
     Behavior on color {
         ColorAnimation {
-            duration: Utils.appearanceSpeed
+            duration: Utils.animationDuration(Utils.appearanceSpeed)
         }
     }
 

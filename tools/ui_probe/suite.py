@@ -28,7 +28,7 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from .lint import scan_tree
+from .lint import count_qml_files, scan_tree, scan_undeclared_signal_params_tree
 from .report import build_ui_report
 
 # 冒烟/快照/真机各自一个子进程；场景由本进程逐个起子进程
@@ -46,27 +46,50 @@ def _run_stage(name: str, repo_root: Path, workdir: Path) -> dict | None:
     env["PYTHONPATH"] = os.pathsep.join(
         [str(repo_root / "tools"), env.get("PYTHONPATH", "")]
     ).strip(os.pathsep)
-    proc = subprocess.run(
-        [sys.executable, *_STAGES[name], str(out), "--repo-root", str(repo_root)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=900,
-        cwd=str(repo_root),
-        env=env,
-    )
+    try:
+        proc = subprocess.run(
+            [sys.executable, *_STAGES[name], str(out), "--repo-root", str(repo_root)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=900,
+            cwd=str(repo_root),
+            env=env,
+        )
+    except subprocess.TimeoutExpired:
+        # 超时 = 没验收完：记 stage_error 判 FAIL，而不是裸崩丢整份报告。
+        print(f"[{name}] 超时（900s）", file=sys.stderr)
+        return {"stage_error": "timeout=900s"}
     if not out.exists():
         # 层跑不起来必须算失败：静默跳过一层会让判定一路绿灯，
         # 而恰恰是"没跑到的那层"才最容易藏问题。
         print(f"[{name}] 无报告产出（exit={proc.returncode}）", file=sys.stderr)
         print(proc.stderr[-1500:], file=sys.stderr)
         return {"stage_error": f"exit={proc.returncode}: {proc.stderr[-300:]}"}
+    try:
+        report = json.loads(out.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"[{name}] 报告不可读：{exc}", file=sys.stderr)
+        return {"stage_error": f"报告不可读：{exc}"}
+    if not isinstance(report, dict):
+        print(f"[{name}] 报告不是 JSON 对象", file=sys.stderr)
+        return {"stage_error": "报告不是 JSON 对象"}
     print(f"[{name}] ok -> {out.name}")
-    return json.loads(out.read_text(encoding="utf-8"))
+    if proc.returncode != 0:
+        # 写了报告又非零退出（崩在写盘后 / 层内判定失败）：报告照留
+        # 给判定层看明细，但退出码本身必须进 failures（ADR-729）。
+        report = {
+            **report,
+            "stage_error": f"exit={proc.returncode}: {proc.stderr[-300:]}",
+        }
+    return report
 
 
 def main(argv: list[str] | None = None) -> int:
+    from .env import ensure_utf8_filesystem
+
+    ensure_utf8_filesystem("suite", argv)
     parser = argparse.ArgumentParser(
         description="ui-probe 一键验收（产出 ui_report.json）"
     )
@@ -83,6 +106,16 @@ def main(argv: list[str] | None = None) -> int:
 
     repo_root = Path(args.repo_root).resolve()
     skip = set(args.skip)
+    unknown_skip = skip - {"smoke", "snapshot", "app_run", "scenarios"}
+    if unknown_skip:
+        # 拼错的 --skip 静默不生效会让使用者以为跳过了、报告却按
+        # 另一套口径判——直接报错，不猜。
+        print(
+            f"未知的 --skip 层：{', '.join(sorted(unknown_skip))}"
+            "（可选 smoke/snapshot/app_run/scenarios）",
+            file=sys.stderr,
+        )
+        return 2
     # 临时目录放 HOME 而非 /tmp：真机启动会往 HOME 拷字体（数 MB），
     # 且沙箱 /tmp 常常只有 10M，落在 /tmp 会直接 ENOSPC。
     workdir = Path(tempfile.mkdtemp(prefix="ui-probe-suite-", dir=str(Path.home())))
@@ -124,8 +157,11 @@ def main(argv: list[str] | None = None) -> int:
                 f"[scenarios] ok -> {scenarios['summary']['passed']}/{scenarios['summary']['total']} 通过"
             )
 
-        lint = scan_tree(repo_root)
-        print(f"[lint] {len(lint)} 条")
+        # 静态层两条规则都跑：规则 3（未声明信号参数）此前只在
+        # pytest 门禁里，一键验收漏跑等于 suite 绿、CI 红（ADR-729）。
+        lint = scan_tree(repo_root) + scan_undeclared_signal_params_tree(repo_root)
+        lint_scanned = count_qml_files(repo_root)
+        print(f"[lint] {len(lint)} 条（扫描 {lint_scanned} 个 QML）")
 
         payload = build_ui_report(
             repo_root,
@@ -144,6 +180,13 @@ def main(argv: list[str] | None = None) -> int:
                 payload["verdict"]["failures"].insert(
                     0, f"层 {name} 未跑起来：{payload_section['stage_error'][:200]}"
                 )
+        if lint_scanned == 0:
+            payload["verdict"]["failures"].append(
+                "静态规则层未扫描到任何 QML（未验收）"
+            )
+        if skip == {"smoke", "snapshot", "app_run", "scenarios"}:
+            # 全跳过只剩 lint：那不是一键验收，PASS 会冒充全量通过。
+            payload["verdict"]["failures"].append("全部验收层被 --skip 跳过（未验收）")
         payload["verdict"]["passed"] = not payload["verdict"]["failures"]
 
         out = Path(args.out)
@@ -158,6 +201,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             + "\n",
             encoding="utf-8",
+            newline="\n",
         )
 
         verdict = payload["verdict"]

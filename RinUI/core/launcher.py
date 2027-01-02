@@ -263,6 +263,10 @@ class RinUIWindow:
         :return:
         """
         app_instance = QApplication.instance()
+        # None/非路径原实现 Path() 裸崩 TypeError（ADR-714）
+        if not isinstance(path, (str, Path)) or not str(path) or len(str(path)) > 4096:
+            msg = "Icon path must be a non-empty str or Path."
+            raise ValueError(msg)
         path = Path(path).as_posix()
         if app_instance:
             app_instance.setWindowIcon(QIcon(path))  # 设置应用程序图标
@@ -289,6 +293,16 @@ class RinUIWindow:
         :param effect: BackdropEffect, type of backdrop effect（Acrylic, Mica, Tabbed, None_）
         :return:
         """
+        # 枚举与等值字符串都认；其余原实现 .value 裸崩（ADR-714）
+        if isinstance(effect, str):
+            try:
+                effect = BackdropEffect(effect)
+            except ValueError:
+                msg = f"Invalid backdrop effect: {effect!r:.64}"
+                raise ValueError(msg) from None
+        if not isinstance(effect, BackdropEffect):
+            msg = f"Invalid backdrop effect: {effect!r:.64}"
+            raise ValueError(msg)
         if not is_windows() and effect != BackdropEffect.None_:
             msg = "Only can set backdrop effect on Windows platform."
             raise OSError(msg)
@@ -300,6 +314,15 @@ class RinUIWindow:
         :param theme: Theme, type of theme（Auto, Dark, Light）
         :return:
         """
+        if isinstance(theme, str):
+            try:
+                theme = Theme(theme)
+            except ValueError:
+                msg = f"Invalid theme: {theme!r:.64}"
+                raise ValueError(msg) from None
+        if not isinstance(theme, Theme):
+            msg = f"Invalid theme: {theme!r:.64}"
+            raise ValueError(msg)
         self.theme_manager.toggle_theme(theme.value)
 
     def __getattr__(self, name) -> QObject:

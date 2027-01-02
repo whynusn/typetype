@@ -2,8 +2,8 @@
 
 覆盖：
 - RegistryAdapter 持有注入的 runtime_config（不再穿透 federation 私有字段）
-- TextAdapter 注入 FileSegmentProvider / InMemorySegmentProvider 实现类
-- Adapters 束携带 OttSegmentProvider 类（Bridge 复用）
+- TextAdapter 注入 SegmentProviderFactory 实例（分片 provider 由工厂创建）
+- Adapters 束携带 OttSegmentProviderFactory 实例（Bridge 复用）
 """
 
 from unittest.mock import MagicMock
@@ -19,9 +19,10 @@ from src.backend.config.container import (
     create_adapters,
 )
 from src.backend.config.runtime_config import RuntimeConfig
-from src.backend.integration.file_segment_provider import FileSegmentProvider
-from src.backend.integration.in_memory_segment_provider import InMemorySegmentProvider
-from src.backend.integration.ott_segment_provider import OttSegmentProvider
+from src.backend.integration.ott_segment_provider_factory import (
+    OttSegmentProviderFactory,
+)
+from src.backend.integration.segment_provider_factory import SegmentProviderFactory
 
 
 def _mock_bundles(runtime_config):
@@ -87,12 +88,11 @@ def test_create_adapters_wires_cross_layer_injections(monkeypatch):
     # 项 6：RegistryAdapter 持有注入的 runtime_config（不再穿透 federation 私有字段）
     assert adapters.registry._runtime_config is runtime_config
 
-    # 项 4/5：TextAdapter 注入 FileSegmentProvider / InMemorySegmentProvider 实现类
-    assert adapters.text._file_segment_provider_cls is FileSegmentProvider
-    assert adapters.text._in_memory_provider_cls is InMemorySegmentProvider
+    # 项 4/5：TextAdapter 注入 SegmentProviderFactory 实例（分片 provider 由工厂创建）
+    assert isinstance(adapters.text._segment_provider_factory, SegmentProviderFactory)
 
-    # 项 2：container 装配一次 OttSegmentProvider 类，经 Adapters 束交给 Bridge 复用
-    assert adapters.ott_segment_provider_cls is OttSegmentProvider
+    # 项 2：container 装配一次 OttSegmentProviderFactory 实例，经 Adapters 束交给 Bridge 复用
+    assert isinstance(adapters.ott_segment_provider_factory, OttSegmentProviderFactory)
 
     # 联邦目录适配层持有注入的 federation / manifest_cache
     assert adapters.registry._federation is providers.federation

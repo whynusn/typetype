@@ -1,0 +1,36 @@
+schema: ui-probe/scenario@1
+name: component-source-info-overflow
+description: >
+  ADR-443（源详情弹窗溢出布局修复）——中间信息区进滚动区、操作行钉底。
+  注意：离屏组件模式下 Dialog 打不开，内容布局不解算（内层列 effective
+  visible 恒 False、contentHeight 恒为默认值 132），几何增长由真机离屏
+  探针 capture_adr443.py 的 before/after 对照证明；本场景只断言滚动区
+  结构接线（在位、裁剪开、内容已接线）与刷新按钮仍可用。
+mode: component
+target: src/qml/components/SourceInfoDialog.qml
+root_width: 440
+root_height: 460
+wait_ms: 200
+# 无 fixtures：本对话框直接用全局 appBridge（harness 已在根上下文挂
+# mock），没有 bridge 属性可注入（注入不存在的属性会报警告）。
+steps:
+  - name: 滚动区在位且裁剪开
+    action: assert
+    find: {objectName: sourceInfoBodyScrollView}
+    expect:
+      prop_true: [clip]
+  - name: 滚动区内容已接线（默认内容高 132 > 100）
+    action: assert
+    find: {objectName: sourceInfoBodyScrollView}
+    expect:
+      prop_gt: {contentHeight: 100}
+  - name: 刷新按钮仍在滚动区外、可用
+    action: assert
+    find: {objectName: sourceInfoRefreshButton}
+    expect:
+      enabled: true
+  - name: 全程无新增 QML 噪声
+    action: assert
+    find: {context: appBridge}
+    expect:
+      no_new_messages: true

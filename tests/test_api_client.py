@@ -1,5 +1,7 @@
 """api_client 模块测试。"""
 
+import json
+
 import httpx
 
 from src.backend.infrastructure.api_client import ApiClient
@@ -17,6 +19,12 @@ class DummyResponse:
     def __init__(self, payload=None, json_error=None):
         self._payload = payload
         self._json_error = json_error
+        # ADR-661: 生产改读 content（深度有界解析），mock 须给真实字节
+        self.content = (
+            b"{invalid json"
+            if json_error is not None
+            else json.dumps(payload).encode("utf-8")
+        )
 
     def json(self):
         if self._json_error is not None:

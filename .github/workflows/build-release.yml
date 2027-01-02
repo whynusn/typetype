@@ -6,19 +6,29 @@ on:
       - 'v*'
 
 permissions:
-  contents: write
+  contents: read
 
+# ADR-737：全部 release 串行——按 ref 分组时两个 tag 的发布
+# 并行跑，旧版后完成会把 main 上的 OTA 清单降级覆盖新版
+# （或 push 非快进失败、Release 建了清单没发）。串行后仍由
+# 发布步骤的单调守卫兜底（热修复旧版 tag 顺序发布同样降级）。
+# 注意 GitHub 并发组只保留一个 pending，后到者会取消先到的
+# pending 运行——连打三个 tag 时中间那个会被取消（可见失败，
+# 可重跑），不会静默发错清单。
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 jobs:
   assert-version:
     name: 断言版本一致（ADR-014 决策 1）
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: 断言发布 tag == pyproject.version == APP_VERSION
         run: |
@@ -28,6 +38,10 @@ jobs:
           echo "tag=${GITHUB_REF_NAME} → ${tag}"
           echo "pyproject.version=${pyproject_version}"
           echo "APP_VERSION=${app_version}"
+          test -n "${pyproject_version}" && test -n "${app_version}" || {
+            echo "❌ 版本抓取为空：pyproject(${pyproject_version}) APP_VERSION(${app_version})"
+            exit 1
+          }
           if [ "${tag}" != "${pyproject_version}" ] || [ "${tag}" != "${app_version}" ]; then
             echo "❌ 版本不一致：tag(${tag}) pyproject(${pyproject_version}) APP_VERSION(${app_version})"
             exit 1
@@ -35,19 +49,23 @@ jobs:
           echo "✅ 三处版本一致"
 
   build-linux:
+    needs: [assert-version]
     name: 打包 - Linux
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: 设置 Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
 
       - name: 安装 uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4.2.0
         with:
           version: '0.9.26'
 
@@ -64,8 +82,8 @@ jobs:
         run: uv run python -m ensurepip --upgrade
         working-directory: build-src
 
-      - name: 升级 Nuitka
-        run: uv pip install --upgrade nuitka --index-url https://pypi.org/simple
+      - name: 安装 Nuitka（钉版）
+        run: uv pip install nuitka==4.4.3 --index-url https://pypi.org/simple
         working-directory: build-src
 
       - name: 运行打包
@@ -85,8 +103,8 @@ jobs:
             --include-data-dir=resources/texts=resources/texts \
             --include-data-dir=resources/ott-repo=resources/ott-repo \
             --include-data-files=resources/images/TypeTypeLogo.png=resources/images/TypeTypeLogo.png \
-            --include-data-files=resources/fonts/HarmonyOS_Sans_SC_Regular.ttf=resources/fonts/HarmonyOS_Sans_SC_Regular.ttf \
-            --include-data-files=resources/fonts/LXGWWenKai-Regular.ttf=resources/fonts/LXGWWenKai-Regular.ttf \
+            --include-data-files=resources/fonts/HarmonyOS_Sans_SC_Regular-subset.ttf=resources/fonts/HarmonyOS_Sans_SC_Regular-subset.ttf \
+            --include-data-files=resources/fonts/LXGWWenKai-Regular-subset.ttf=resources/fonts/LXGWWenKai-Regular-subset.ttf \
             --include-data-dir=resources/trainer=resources/trainer \
             --include-data-dir=resources/ziti=resources/ziti \
             --include-data-dir=resources/updater=resources/updater
@@ -96,6 +114,14 @@ jobs:
         run: |
           DIST_DIR="build-src/deployment/main.dist"
           if [ -d "$DIST_DIR" ]; then
+            test -x "$DIST_DIR/main" || test -x "$DIST_DIR/main.bin" || {
+              echo "Linux 发行目录缺可执行文件 main/main.bin"
+              exit 1
+            }
+            if find "$DIST_DIR" -iname "*WebEngine*" | grep -q .; then
+              echo "Linux 发行目录混入 WebEngine（应被 --noinclude-dlls 排除）"
+              exit 1
+            fi
             test -f "$DIST_DIR/resources/ott-repo/ott-repo.json"
             test -f "$DIST_DIR/resources/updater/updater.sh"
             tar -czf typetype-linux-amd64.tar.gz -C "$DIST_DIR" .
@@ -105,25 +131,30 @@ jobs:
           fi
 
       - name: 上传 artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
+          if-no-files-found: error
           name: typetype-linux-amd64
           path: typetype-linux-amd64.tar.gz
 
   build-windows:
+    needs: [assert-version]
     name: 打包 - Windows
-    runs-on: windows-latest
+    runs-on: windows-2025
+    timeout-minutes: 120
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: 设置 Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
 
       - name: 安装 uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4.2.0
         with:
           version: '0.9.26'
 
@@ -140,8 +171,8 @@ jobs:
         run: uv run python -m ensurepip --upgrade
         working-directory: build-src
 
-      - name: 升级 Nuitka
-        run: uv pip install --upgrade nuitka --index-url https://pypi.org/simple
+      - name: 安装 Nuitka（钉版）
+        run: uv pip install nuitka==4.4.3 --index-url https://pypi.org/simple
         working-directory: build-src
 
       - name: 运行打包
@@ -164,8 +195,8 @@ jobs:
             --include-data-dir=resources/texts=resources/texts `
             --include-data-dir=resources/ott-repo=resources/ott-repo `
             --include-data-files=resources/images/TypeTypeLogo.png=resources/images/TypeTypeLogo.png `
-            --include-data-files=resources/fonts/HarmonyOS_Sans_SC_Regular.ttf=resources/fonts/HarmonyOS_Sans_SC_Regular.ttf `
-            --include-data-files=resources/fonts/LXGWWenKai-Regular.ttf=resources/fonts/LXGWWenKai-Regular.ttf `
+            --include-data-files=resources/fonts/HarmonyOS_Sans_SC_Regular-subset.ttf=resources/fonts/HarmonyOS_Sans_SC_Regular-subset.ttf `
+            --include-data-files=resources/fonts/LXGWWenKai-Regular-subset.ttf=resources/fonts/LXGWWenKai-Regular-subset.ttf `
             --include-data-dir=resources/trainer=resources/trainer `
             --include-data-dir=resources/ziti=resources/ziti `
             --include-data-dir=resources/updater=resources/updater
@@ -175,10 +206,12 @@ jobs:
         run: |
           $distDir = "build-src\deployment\main.dist"
           if (Test-Path $distDir) {
+            if (-not (Test-Path "$distDir\main.exe")) { throw "Windows 发行目录缺可执行文件 main.exe" }
             if (-not (Test-Path "$distDir\resources\ott-repo\ott-repo.json")) { throw "内置 OTT Repo 未进入 Windows 发行目录" }
             if (-not (Test-Path "$distDir\resources\updater\updater.bat")) { throw "Windows updater 未进入发行目录" }
-            # 列出文件用于调试
-            Get-ChildItem $distDir -Recurse -Filter "*WebEngine*" | ForEach-Object { Write-Host "Found: $($_.FullName)" }
+            # WebEngine 应被 --noinclude-dlls 排除，混入即失败
+            $webEngine = Get-ChildItem $distDir -Recurse -Filter "*WebEngine*"
+            if ($webEngine) { throw "Windows 发行目录混入 WebEngine: $($webEngine.FullName -join ', ')" }
             Compress-Archive -Path "$distDir\*" -DestinationPath typetype-windows-amd64.zip
           }
           else {
@@ -187,25 +220,30 @@ jobs:
           }
 
       - name: 上传 artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
+          if-no-files-found: error
           name: typetype-windows-amd64
           path: typetype-windows-amd64.zip
 
   build-macos:
+    needs: [assert-version]
     name: 打包 - macOS
-    runs-on: macos-latest
+    runs-on: macos-15
+    timeout-minutes: 120
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: 设置 Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
 
       - name: 安装 uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4.2.0
         with:
           version: '0.9.26'
 
@@ -222,8 +260,8 @@ jobs:
         run: uv run python -m ensurepip --upgrade
         working-directory: build-src
 
-      - name: 升级 Nuitka
-        run: uv pip install --upgrade nuitka --index-url https://pypi.org/simple
+      - name: 安装 Nuitka（钉版）
+        run: uv pip install nuitka==4.4.3 --index-url https://pypi.org/simple
         working-directory: build-src
 
       - name: 运行打包
@@ -242,8 +280,8 @@ jobs:
             --include-data-dir=resources/texts=resources/texts \
             --include-data-dir=resources/ott-repo=resources/ott-repo \
             --include-data-files=resources/images/TypeTypeLogo.png=resources/images/TypeTypeLogo.png \
-            --include-data-files=resources/fonts/HarmonyOS_Sans_SC_Regular.ttf=resources/fonts/HarmonyOS_Sans_SC_Regular.ttf \
-            --include-data-files=resources/fonts/LXGWWenKai-Regular.ttf=resources/fonts/LXGWWenKai-Regular.ttf \
+            --include-data-files=resources/fonts/HarmonyOS_Sans_SC_Regular-subset.ttf=resources/fonts/HarmonyOS_Sans_SC_Regular-subset.ttf \
+            --include-data-files=resources/fonts/LXGWWenKai-Regular-subset.ttf=resources/fonts/LXGWWenKai-Regular-subset.ttf \
             --include-data-dir=resources/trainer=resources/trainer \
             --include-data-dir=resources/ziti=resources/ziti \
             --include-data-dir=resources/updater=resources/updater
@@ -253,6 +291,16 @@ jobs:
         run: |
           DIST_DIR="build-src/deployment/main.app"
           if [ -d "$DIST_DIR" ]; then
+            if [ -x "$DIST_DIR/Contents/MacOS/main" ] || [ -x "$DIST_DIR/Contents/MacOS/main.bin" ]; then
+              :
+            else
+              echo "macOS 发行包缺可执行文件 Contents/MacOS/main"
+              exit 1
+            fi
+            if find "$DIST_DIR" -iname "*WebEngine*" | grep -q .; then
+              echo "macOS 发行包混入 WebEngine"
+              exit 1
+            fi
             if [ -f "$DIST_DIR/Contents/MacOS/resources/ott-repo/ott-repo.json" ]; then
               :
             elif [ -f "$DIST_DIR/resources/ott-repo/ott-repo.json" ]; then
@@ -278,43 +326,48 @@ jobs:
           fi
 
       - name: 上传 artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
+          if-no-files-found: error
           name: typetype-macos
           path: typetype-macos.zip
 
   release:
     name: 发布 Release
-    runs-on: ubuntu-latest
-    needs: [build-linux, build-windows, build-macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    needs: [assert-version, build-linux, build-windows, build-macos]
+    permissions:
+      contents: write
     steps:
       - name: 检出完整仓库历史
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: 设置 Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
 
       - name: 安装 manifest 签名依赖
-        run: python -m pip install --disable-pip-version-check cryptography
+        run: python -m pip install --disable-pip-version-check cryptography==46.0.5
 
       - name: 下载 Linux artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: typetype-linux-amd64
           path: release-assets
 
       - name: 下载 Windows artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: typetype-windows-amd64
           path: release-assets
 
       - name: 下载 macOS artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: typetype-macos
           path: release-assets
@@ -367,14 +420,75 @@ jobs:
             exit 1
           }
 
+      - name: 生成变更说明
+        id: changelog
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          # ADR-736：前一 tag 取 HEAD 的最近可达 tag（排除当前
+          # tag 本身），不能取全仓版本排序第 2 名——热修复旧版/
+          # 预发布 tag 不是最高版本时会选错区间甚至选到未来版。
+          PREV_TAG=$(git describe --tags --abbrev=0 --match 'v*' HEAD^ 2>/dev/null || true)
+          if [ -n "$PREV_TAG" ]; then
+            LOG=$(git log --oneline "$PREV_TAG..HEAD" | sed 's/^/- /')
+          else
+            LOG=$(git log --oneline HEAD | sed 's/^/- /')
+          fi
+          DELIM=cl_$(date +%s)_${RANDOM}_${RANDOM}
+          {
+            echo "body<<${DELIM}"
+            echo "## What's Changed"
+            echo ""
+            echo "$LOG"
+            if [ -n "$PREV_TAG" ]; then
+              echo ""
+              echo "**Full Changelog**: [${PREV_TAG}...${TAG}](https://github.com/${{ github.repository }}/compare/${PREV_TAG}...${TAG})"
+            fi
+            echo "${DELIM}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: 创建 Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          files: |
+            release-assets/typetype-linux-amd64.tar.gz
+            release-assets/typetype-windows-amd64.zip
+            release-assets/typetype-macos.zip
+            release-assets/version.json
+          draft: false
+          fail_on_unmatched_files: true
+          # ADR-736：只用自有 changelog。generate_release_notes
+          # 与 body 并存时 GitHub 会在 body 后再拼一份自动说明，
+          # 两份 What's Changed/Full Changelog 重复。
+          generate_release_notes: false
+          body: ${{ steps.changelog.outputs.body }}
+          # ADR-736：带连字符的 tag（v0.5.0-rc1 等）是预发布，
+          # 不得标成正式版。
+          prerelease: ${{ contains(github.ref_name, '-') }}
+
+      # ADR-735：先建 Release 再发布清单到 main——清单是客户端
+      # OTA 入口（update_checker 从 main 拉 version.json），
+      # 若先推清单后建 Release 失败，清单指向不存在的资产。
+      # ADR-736：预发布 tag 不发布清单到 main——客户端版本比较
+      # 认 0.5.0-rc1 > 0.4.5，清单一推全体稳定用户都会收到
+      # 预发布版的 OTA 提示。预发布只建 GitHub Release 供手动
+      # 下载测试，正式版 tag 才走 OTA 通道。
       - name: 发布 version.json 到 main
+        if: ${{ !contains(github.ref_name, '-') }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           worktree="${RUNNER_TEMP}/typetype-main"
-          git fetch origin main
-          git worktree add --detach "${worktree}" origin/main
+          # checkout 已关 persist-credentials（ADR-733），fetch 与 push
+          # 一样走显式 token URL，不依赖 .git/config 里的凭据
+          git fetch "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" main
+          git worktree add --detach "${worktree}" FETCH_HEAD
+          # ADR-737：清单单调守卫——新版低于 main 现清单即拒绝
+          # 发布（热修复旧版/并行旧版后完成都会降级 OTA 通道），
+          # 相等放行（同 tag 重跑修复），现清单坏/缺放行即修复。
+          python scripts/guard_manifest_publish.py \
+            --existing "${worktree}/version.json" \
+            --new release-assets/version.json
           cp release-assets/version.json "${worktree}/version.json"
           git -C "${worktree}" config user.name "github-actions[bot]"
           git -C "${worktree}" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -385,35 +499,3 @@ jobs:
             git -C "${worktree}" commit -m "Publish OTA manifest for ${GITHUB_REF_NAME}"
             git -C "${worktree}" push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main
           fi
-
-      - name: 生成变更说明
-        id: changelog
-        run: |
-          TAG="${GITHUB_REF#refs/tags/}"
-          PREV_TAG=$(git tag --sort=-v:refname | grep '^v' | sed -n '2p')
-          if [ -n "$PREV_TAG" ]; then
-            LOG=$(git log --oneline "$PREV_TAG..HEAD" | sed 's/^/- /')
-          else
-            LOG=$(git log --oneline HEAD | sed 's/^/- /')
-          fi
-          DELIM=cl_$(date +%s)
-          echo "body<<${DELIM}" >> "$GITHUB_OUTPUT"
-          echo "## What's Changed" >> "$GITHUB_OUTPUT"
-          echo "" >> "$GITHUB_OUTPUT"
-          echo "$LOG" >> "$GITHUB_OUTPUT"
-          echo "" >> "$GITHUB_OUTPUT"
-          echo "**Full Changelog**: [${PREV_TAG}...${TAG}](https://github.com/${{ github.repository }}/compare/${PREV_TAG}...${TAG})" >> "$GITHUB_OUTPUT"
-          echo "${DELIM}" >> "$GITHUB_OUTPUT"
-
-      - name: 创建 Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            release-assets/typetype-linux-amd64.tar.gz
-            release-assets/typetype-windows-amd64.zip
-            release-assets/typetype-macos.zip
-            release-assets/version.json
-          draft: false
-          generate_release_notes: true
-          body: ${{ steps.changelog.outputs.body }}
-          prerelease: false

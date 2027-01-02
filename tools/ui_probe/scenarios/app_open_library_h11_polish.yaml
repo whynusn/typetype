@@ -1,0 +1,74 @@
+schema: ui-probe/scenario@1
+name: app-open-library-h11-polish
+description: >
+  HCI H11 P2 polish 下（ADR-435）：目标放大到 32 px、状态展开两行、
+  联邦等待文案。播种只订阅内置离线仓库（file://），不走网络 hub；
+  定位全部用 objectName，不依赖文案。单仓时组头无副行，高 40 px；
+  联邦载文走 file:// 太快，等秒文案只断言初始隐藏（计时逻辑由静态
+  契约测试锁死）。
+mode: app
+wait_ms: 800
+seed:
+  config:
+    source_repos:
+      - {url: "{{builtin_repo_url}}", enabled: true}
+steps:
+  - name: 切到载文页
+    action: click
+    find: {text: "载文", index: 0}
+
+  - name: 切到「开源文库」
+    action: click
+    find: {text_equals: "开源文库"}
+
+  - name: 内置源分组出现
+    action: wait
+    until:
+      find: {objectName: repoGroupHeader, props: {groupKey: typetype-builtin-static}}
+    timeout_ms: 10000
+
+  - name: 列表头刷新按钮 32 px
+    action: assert
+    find: {objectName: repoRefreshAll}
+    expect:
+      prop_equals: {width: 32, height: 32}
+
+  - name: 组头高 40 px（单仓无副行）
+    action: assert
+    find: {objectName: repoGroupHeader, props: {groupKey: typetype-builtin-static}}
+    expect:
+      prop_equals: {height: 40}
+
+  - name: 组头刷新按钮 32 px
+    action: assert
+    find: {objectName: repoGroupRefresh, props: {groupKey: typetype-builtin-static}}
+    expect:
+      prop_equals: {width: 32, height: 32}
+
+  - name: 组头详情按钮 32 px
+    action: assert
+    find: {objectName: repoGroupInfoButton}
+    expect:
+      prop_equals: {width: 32, height: 32}
+
+  - name: 右栏状态文案最多两行
+    action: assert
+    find: {objectName: actionBarStatusText}
+    expect:
+      prop_equals: {maximumLineCount: 2}
+
+  - name: 无错误时复制按钮隐藏
+    action: assert
+    find: {objectName: actionBarCopyStatusButton}
+    expect:
+      prop_false: [visible]
+
+  - name: 未载文时等秒文案隐藏
+    action: assert
+    find: {objectName: federatedWaitText}
+    expect:
+      prop_false: [visible]
+
+  # 无 no_new_messages 断言：app 模式下 TextLoadHubPage / HubMainLayout /
+  # TypingPage 的旧式信号处理器有 12 条既有「Parameter ... is not declared」
+  # 警告（H10 场景同款省略；H11 自身的无新增噪声由组件场景覆盖）。

@@ -23,7 +23,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QEventLoop
 
-from .env import dispose_owned_homes, enter_sandbox
+from .env import dispose_owned_homes, ensure_utf8_filesystem, enter_sandbox
 from .message_capture import MessageCollector
 from .snapshot import SnapshotOptions, snapshot_node
 
@@ -135,6 +135,7 @@ def run_app_probe(
 
 
 def main(argv: list[str] | None = None) -> int:
+    ensure_utf8_filesystem("app_run", argv)
     parser = argparse.ArgumentParser(description="ui-probe 真机验收（真实客户端）")
     parser.add_argument("--repo-root", default=".", help="仓库根目录")
     parser.add_argument("--out", default=None, help="输出 JSON 路径")
@@ -152,6 +153,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    if args.wait_ms < 0:
+        print("--wait-ms 不能为负（负等待等于没等异步链路）", file=sys.stderr)
+        return 2
     payload = run_app_probe(
         Path(args.repo_root).resolve(),
         wait_ms=args.wait_ms,
@@ -165,7 +169,7 @@ def main(argv: list[str] | None = None) -> int:
         separators=None if args.pretty else (",", ":"),
     )
     if args.out:
-        Path(args.out).write_text(text + "\n", encoding="utf-8")
+        Path(args.out).write_text(text + "\n", encoding="utf-8", newline="\n")
         s = payload["summary"]
         print(
             f"真机验收：错误 {s['errors']}，警告 {s['warnings']}，"
@@ -179,7 +183,18 @@ def main(argv: list[str] | None = None) -> int:
     # 在 ~/ 下留一个跑过真机的目录。
     dispose_owned_homes()
     sys.stdout.flush()
-    os._exit(1 if payload["summary"]["errors"] else 0)
+    # 退出码与 suite 判定层同口径（ADR-729）：警告/绑定环是 FAIL，
+    # 窗口没可见或对象树为空 = 没验收到真机界面，不能报 0。
+    summary = payload["summary"]
+    window = payload.get("window") or {}
+    failed = (
+        summary["errors"]
+        or summary["warnings"]
+        or summary["binding_loops"]
+        or window.get("visible") is not True
+        or not payload.get("tree")
+    )
+    os._exit(1 if failed else 0)
 
 
 if __name__ == "__main__":
