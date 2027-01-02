@@ -3087,6 +3087,11 @@ GRO_SUFFIXES = (".gro",)
 # 一律 name.lower().endswith；
 # 形不符整份拒绝，不调外部工具。
 PSF_SUFFIXES = (".psf",)
+# PRMTOP 后缀（ADR-1180）：.prmtop/.parm7
+# 是 Amber 拓扑形。判定
+# 一律 name.lower().endswith；
+# 形不符整份拒绝，不调外部工具。
+PRMTOP_SUFFIXES = (".prmtop", ".parm7")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -5192,6 +5197,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1179：夹内 PSF 同顶层口径展开，
                 # 抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_psf(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(PRMTOP_SUFFIXES):
+                # ADR-1180：夹内 PRMTOP 同顶层口径展开，
+                # 抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_prmtop(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -112597,6 +112608,478 @@ def _expand_psf(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "psf", _psf_lines(document))
 
 
+# ---- PRMTOP 拓扑展开（ADR-1180） ----
+_MAX_PRMTOP_LINES = 100_000
+_MAX_PRMTOP_TEXT_CHARS = 16_000_000
+_PRMTOP_FORMAT_RE = re.compile(
+    r"%FORMAT\(\s*([0-9]+)([A-Za-z])([0-9]+)(?:\.([0-9]+))?\s*\)"
+)
+_PRMTOP_INT_RE = re.compile(r"[+-]?[0-9]+")
+# 分节按 Amber 既定顺序；值是数据形态：a 字符、i 整数、f 浮点。
+_PRMTOP_SECTIONS = {
+    "TITLE": "a",
+    "POINTERS": "i",
+    "ATOM_NAME": "a",
+    "CHARGE": "f",
+    "ATOMIC_NUMBER": "i",
+    "MASS": "f",
+    "ATOM_TYPE_INDEX": "i",
+    "NUMBER_EXCLUDED_ATOMS": "i",
+    "NONBONDED_PARM_INDEX": "i",
+    "RESIDUE_LABEL": "a",
+    "RESIDUE_POINTER": "i",
+    "BOND_FORCE_CONSTANT": "f",
+    "BOND_EQUIL_VALUE": "f",
+    "ANGLE_FORCE_CONSTANT": "f",
+    "ANGLE_EQUIL_VALUE": "f",
+    "DIHEDRAL_FORCE_CONSTANT": "f",
+    "DIHEDRAL_PERIODICITY": "f",
+    "DIHEDRAL_PHASE": "f",
+    "SCEE_SCALE_FACTOR": "f",
+    "SCNB_SCALE_FACTOR": "f",
+    "SOLTY": "f",
+    "LENNARD_JONES_ACOEF": "f",
+    "LENNARD_JONES_BCOEF": "f",
+    "BONDS_INC_HYDROGEN": "i",
+    "BONDS_WITHOUT_HYDROGEN": "i",
+    "ANGLES_INC_HYDROGEN": "i",
+    "ANGLES_WITHOUT_HYDROGEN": "i",
+    "DIHEDRALS_INC_HYDROGEN": "i",
+    "DIHEDRALS_WITHOUT_HYDROGEN": "i",
+    "EXCLUDED_ATOMS_LIST": "i",
+    "HBOND_ACOEF": "f",
+    "HBOND_BCOEF": "f",
+    "HBCUT": "f",
+    "AMBER_ATOM_TYPE": "a",
+    "TREE_CHAIN_CLASSIFICATION": "a",
+    "JOIN_ARRAY": "i",
+    "IROTAT": "i",
+    "SOLVENT_POINTERS": "i",
+    "ATOMS_PER_MOLECULE": "i",
+    "BOX_DIMENSIONS": "f",
+    "CAP_INFO": "i",
+    "CAP_INFO2": "f",
+    "RADIUS_SET": "a",
+    "RADII": "f",
+    "SCREEN": "f",
+}
+_PRMTOP_REQUIRED = (
+    "TITLE",
+    "POINTERS",
+    "ATOM_NAME",
+    "CHARGE",
+    "MASS",
+    "ATOM_TYPE_INDEX",
+    "NUMBER_EXCLUDED_ATOMS",
+    "NONBONDED_PARM_INDEX",
+    "RESIDUE_LABEL",
+    "RESIDUE_POINTER",
+    "EXCLUDED_ATOMS_LIST",
+)
+
+
+def _prmtop_fields(
+    name: str, fmt: tuple[int, str, int], data: list[str], count: int
+) -> list[str]:
+    repeat, kind, width = fmt
+    expected_kind = _PRMTOP_SECTIONS[name]
+    if expected_kind == "a" and kind != "a":
+        raise ValueError("prmtop format kind")
+    if expected_kind == "i" and kind != "i":
+        raise ValueError("prmtop format kind")
+    if expected_kind == "f" and kind not in ("e", "f", "d"):
+        raise ValueError("prmtop format kind")
+    lines_needed = -(-count // repeat) if count else 0
+    if len(data) != lines_needed:
+        raise ValueError("prmtop data lines")
+    fields: list[str] = []
+    for line in data:
+        if not line.strip():
+            raise ValueError("prmtop blank data")
+        padded = line.ljust(repeat * width)
+        if len(line) > repeat * width and line[repeat * width :].strip():
+            raise ValueError("prmtop data overflow")
+        for start in range(0, repeat * width, width):
+            fields.append(padded[start : start + width])
+    fields = fields[:count]
+    if len(fields) != count:
+        raise ValueError("prmtop field count")
+    return fields
+
+
+def _prmtop_ints(fields: list[str]) -> list[int]:
+    values = []
+    for field in fields:
+        token = field.strip()
+        if _PRMTOP_INT_RE.fullmatch(token) is None:
+            raise ValueError("prmtop integer")
+        value = int(token)
+        if abs(value) > 2**31:
+            raise ValueError("prmtop integer overflow")
+        values.append(value)
+    return values
+
+
+def _prmtop_floats(fields: list[str]) -> list[str]:
+    rendered = []
+    for field in fields:
+        token = field.strip().replace("D", "E").replace("d", "e")
+        if not token:
+            raise ValueError("prmtop float empty")
+        _xyz_float(token, "prmtop float")
+        rendered.append(token)
+    return rendered
+
+
+def _prmtop_count(name: str, pointers: list[int], solvent: list[int]) -> int:
+    natom, ntypes = pointers[0], pointers[1]
+    nres = pointers[11]
+    counts = {
+        "ATOM_NAME": natom,
+        "CHARGE": natom,
+        "ATOMIC_NUMBER": natom,
+        "MASS": natom,
+        "ATOM_TYPE_INDEX": natom,
+        "NUMBER_EXCLUDED_ATOMS": natom,
+        "NONBONDED_PARM_INDEX": ntypes * ntypes,
+        "RESIDUE_LABEL": nres,
+        "RESIDUE_POINTER": nres,
+        "BOND_FORCE_CONSTANT": pointers[15],
+        "BOND_EQUIL_VALUE": pointers[15],
+        "ANGLE_FORCE_CONSTANT": pointers[16],
+        "ANGLE_EQUIL_VALUE": pointers[16],
+        "DIHEDRAL_FORCE_CONSTANT": pointers[17],
+        "DIHEDRAL_PERIODICITY": pointers[17],
+        "DIHEDRAL_PHASE": pointers[17],
+        "SCEE_SCALE_FACTOR": pointers[17],
+        "SCNB_SCALE_FACTOR": pointers[17],
+        "SOLTY": pointers[18],
+        "LENNARD_JONES_ACOEF": ntypes * (ntypes + 1) // 2,
+        "LENNARD_JONES_BCOEF": ntypes * (ntypes + 1) // 2,
+        "BONDS_INC_HYDROGEN": pointers[2] * 3,
+        "BONDS_WITHOUT_HYDROGEN": pointers[3] * 3,
+        "ANGLES_INC_HYDROGEN": pointers[4] * 4,
+        "ANGLES_WITHOUT_HYDROGEN": pointers[5] * 4,
+        "DIHEDRALS_INC_HYDROGEN": pointers[6] * 5,
+        "DIHEDRALS_WITHOUT_HYDROGEN": pointers[7] * 5,
+        "EXCLUDED_ATOMS_LIST": pointers[10],
+        "HBOND_ACOEF": pointers[19],
+        "HBOND_BCOEF": pointers[19],
+        "HBCUT": pointers[19],
+        "AMBER_ATOM_TYPE": natom,
+        "TREE_CHAIN_CLASSIFICATION": natom,
+        "JOIN_ARRAY": natom,
+        "IROTAT": natom,
+        "SOLVENT_POINTERS": 3,
+        "ATOMS_PER_MOLECULE": solvent[1] if len(solvent) > 1 else -1,
+        "BOX_DIMENSIONS": 4,
+        "CAP_INFO": 1,
+        "CAP_INFO2": 4,
+        "RADIUS_SET": 1,
+        "RADII": natom,
+        "SCREEN": natom,
+    }
+    return counts[name]
+
+
+def _prmtop_tuples(
+    label: str, values: list[int], arity: int, natom: int, param_max: int
+) -> list[str]:
+    count = len(values) // arity
+    rendered = [f"{label} {count} 条"]
+    seen: set[tuple[int, ...]] = set()
+    for start in range(0, len(values), arity):
+        item = values[start : start + arity]
+        atoms = []
+        for raw in item[:-1]:
+            if raw % 3 != 0:
+                raise ValueError("prmtop atom encoding")
+            atom = abs(raw) // 3 + 1
+            if atom > natom:
+                raise ValueError("prmtop atom range")
+            atoms.append(atom)
+        if len(set(atoms)) != len(atoms):
+            raise ValueError("prmtop atom repeat")
+        if not 1 <= item[-1] <= param_max:
+            raise ValueError("prmtop parameter index")
+        key = tuple(atoms)
+        if key in seen or key[::-1] in seen:
+            raise ValueError("prmtop tuple duplicate")
+        seen.add(key)
+        line = f"{label} {'-'.join(str(atom) for atom in atoms)} 参数 {item[-1]}"
+        if arity == 5 and item[2] < 0:
+            line += " 非正常"
+        if arity == 5 and item[3] < 0:
+            line += " 端基不计"
+        rendered.append(line)
+    return rendered
+
+
+def _prmtop_parse(text: str) -> list[str]:
+    lines = text.splitlines()
+    if not lines or not lines[0].startswith("%VERSION"):
+        raise ValueError("prmtop version")
+    sections: list[tuple[str, tuple[int, str, int], list[str]]] = []
+    pos = 1
+    order = list(_PRMTOP_SECTIONS)
+    stage = 0
+    while pos < len(lines):
+        line = lines[pos].rstrip()
+        if not line.strip():
+            pos += 1
+            continue
+        if not line.startswith("%FLAG "):
+            raise ValueError("prmtop flag")
+        name = line[6:].strip()
+        if name not in _PRMTOP_SECTIONS:
+            raise ValueError("prmtop unknown flag")
+        if order.index(name) < stage:
+            raise ValueError("prmtop flag order")
+        stage = order.index(name) + 1
+        pos += 1
+        while pos < len(lines) and lines[pos].startswith("%COMMENT"):
+            pos += 1
+        if pos >= len(lines):
+            raise ValueError("prmtop format missing")
+        match = _PRMTOP_FORMAT_RE.fullmatch(lines[pos].rstrip())
+        if match is None:
+            raise ValueError("prmtop format")
+        fmt = (int(match.group(1)), match.group(2).lower(), int(match.group(3)))
+        if fmt[0] < 1 or fmt[2] < 1:
+            raise ValueError("prmtop format size")
+        pos += 1
+        data = []
+        while pos < len(lines) and not lines[pos].startswith("%FLAG "):
+            if lines[pos].startswith("%"):
+                raise ValueError("prmtop stray directive")
+            data.append(lines[pos].rstrip())
+            pos += 1
+        while data and not data[-1].strip():
+            data.pop()
+        sections.append((name, fmt, data))
+    names = [name for name, _fmt, _data in sections]
+    if any(required not in names for required in _PRMTOP_REQUIRED):
+        raise ValueError("prmtop required flags")
+    raw = {name: (fmt, data) for name, fmt, data in sections}
+    title_fmt, title_data = raw["TITLE"]
+    title = "".join(
+        _prmtop_fields("TITLE", title_fmt, title_data, title_fmt[0])
+    ).strip()
+    pointers_fmt, pointers_data = raw["POINTERS"]
+    pointers = _prmtop_ints(
+        _prmtop_fields("POINTERS", pointers_fmt, pointers_data, 31)
+        if len(pointers_data) * pointers_fmt[0] >= 31
+        else []
+    )
+    if len(pointers) != 31:
+        raise ValueError("prmtop pointers")
+    if any(value < 0 for value in pointers):
+        raise ValueError("prmtop pointers negative")
+    natom, ntypes, nres = pointers[0], pointers[1], pointers[11]
+    if natom < 1 or ntypes < 1 or nres < 1 or nres > natom:
+        raise ValueError("prmtop pointers range")
+    if pointers[20] != 0:
+        raise ValueError("prmtop perturbed unsupported")
+    solvent: list[int] = []
+    values: dict[str, list] = {}
+    for name, fmt, data in sections:
+        if name in ("TITLE", "POINTERS"):
+            continue
+        count = _prmtop_count(name, pointers, solvent)
+        if count < 0:
+            raise ValueError("prmtop count unknown")
+        fields = _prmtop_fields(name, fmt, data, count)
+        kind = _PRMTOP_SECTIONS[name]
+        if kind == "a":
+            values[name] = [field.strip() for field in fields]
+        elif kind == "i":
+            values[name] = _prmtop_ints(fields)
+        else:
+            values[name] = _prmtop_floats(fields)
+        if name == "SOLVENT_POINTERS":
+            solvent = values[name]
+    atom_names = values["ATOM_NAME"]
+    if any(not name or " " in name for name in atom_names):
+        raise ValueError("prmtop atom name")
+    charges = values["CHARGE"]
+    masses = values["MASS"]
+    if any(float(mass) <= 0 for mass in masses):
+        raise ValueError("prmtop mass")
+    if "ATOMIC_NUMBER" in values and any(
+        not 0 <= value <= 118 for value in values["ATOMIC_NUMBER"]
+    ):
+        raise ValueError("prmtop atomic number")
+    type_index = values["ATOM_TYPE_INDEX"]
+    if any(not 1 <= value <= ntypes for value in type_index):
+        raise ValueError("prmtop type index")
+    parm_index = values["NONBONDED_PARM_INDEX"]
+    parm_max = ntypes * (ntypes + 1) // 2
+    if any(value == 0 or abs(value) > parm_max for value in parm_index):
+        raise ValueError("prmtop parm index")
+    residue_labels = values["RESIDUE_LABEL"]
+    if any(not label or " " in label for label in residue_labels):
+        raise ValueError("prmtop residue label")
+    residue_pointer = values["RESIDUE_POINTER"]
+    if (
+        residue_pointer[0] != 1
+        or residue_pointer != sorted(set(residue_pointer))
+        or residue_pointer[-1] > natom
+    ):
+        raise ValueError("prmtop residue pointer")
+    excluded_counts = values["NUMBER_EXCLUDED_ATOMS"]
+    excluded = values["EXCLUDED_ATOMS_LIST"]
+    if any(value < 0 for value in excluded_counts):
+        raise ValueError("prmtop excluded count")
+    if sum(excluded_counts) != len(excluded):
+        raise ValueError("prmtop excluded total")
+    amber_types = values.get("AMBER_ATOM_TYPE", [])
+    if any(not item or " " in item for item in amber_types):
+        raise ValueError("prmtop amber type")
+    rendered: list[str] = []
+    if title:
+        rendered.append(f"标题 {title}")
+    rendered.append(f"原子 {natom} 个 类型 {ntypes} 种 残基 {nres} 个")
+    bounds = [*residue_pointer, natom + 1]
+    for residue in range(nres):
+        first, last = bounds[residue], bounds[residue + 1]
+        rendered.append(
+            f"残基 {residue + 1} {residue_labels[residue]}：{last - first} 个原子"
+        )
+        for atom in range(first, last):
+            type_label = (
+                amber_types[atom - 1] if amber_types else str(type_index[atom - 1])
+            )
+            rendered.append(
+                f"原子 {atom} {atom_names[atom - 1]} 类型 {type_label} "
+                f"电荷 {charges[atom - 1]} 质量 {masses[atom - 1]}"
+            )
+    tuple_specs = (
+        ("BONDS_INC_HYDROGEN", "键（含氢）", 3, pointers[15]),
+        ("BONDS_WITHOUT_HYDROGEN", "键（无氢）", 3, pointers[15]),
+        ("ANGLES_INC_HYDROGEN", "角（含氢）", 4, pointers[16]),
+        ("ANGLES_WITHOUT_HYDROGEN", "角（无氢）", 4, pointers[16]),
+        ("DIHEDRALS_INC_HYDROGEN", "二面角（含氢）", 5, pointers[17]),
+        ("DIHEDRALS_WITHOUT_HYDROGEN", "二面角（无氢）", 5, pointers[17]),
+    )
+    for name, label, arity, param_max in tuple_specs:
+        if name in values:
+            rendered += _prmtop_tuples(label, values[name], arity, natom, param_max)
+    rendered.append(f"非键排除 {len(excluded)} 条")
+    start = 0
+    for atom, count in enumerate(excluded_counts, 1):
+        items = excluded[start : start + count]
+        start += count
+        if items == [0]:
+            continue
+        if (
+            any(not 1 <= item <= natom for item in items)
+            or len(set(items)) != len(items)
+            or atom in items
+        ):
+            raise ValueError("prmtop excluded item")
+        if items:
+            rendered.append(
+                f"非键排除 原子 {atom}：{' '.join(str(item) for item in items)}"
+            )
+    if solvent:
+        if solvent[0] < 0 or solvent[1] < 1 or solvent[2] < 0:
+            raise ValueError("prmtop solvent pointers")
+        rendered.append(
+            f"溶剂指针 首个溶剂残基 {solvent[0]} 分子 {solvent[1]} 个 "
+            f"首个溶剂原子 {solvent[2]}"
+        )
+    if "ATOMS_PER_MOLECULE" in values:
+        per_molecule = values["ATOMS_PER_MOLECULE"]
+        if any(value < 1 for value in per_molecule) or sum(per_molecule) != natom:
+            raise ValueError("prmtop atoms per molecule")
+        rendered.append(
+            f"每分子原子数 {' '.join(str(value) for value in per_molecule)}"
+        )
+    if "BOX_DIMENSIONS" in values:
+        box = values["BOX_DIMENSIONS"]
+        if any(float(value) <= 0 for value in box):
+            raise ValueError("prmtop box")
+        rendered.append(f"盒子 角度 {box[0]} 边 {box[1]} {box[2]} {box[3]}")
+    if "RADIUS_SET" in values and values["RADIUS_SET"][0]:
+        rendered.append(f"半径集 {values['RADIUS_SET'][0]}")
+    return rendered
+
+
+def _prmtop_lines(document: Path) -> list[str]:
+    """一份 PRMTOP → 拓扑行（坏回空）。
+
+    .prmtop/.parm7 是
+    Amber 拓扑形：%VERSION
+    头行后 %FLAG 分节按
+    既定顺序出现，每节
+    %FORMAT 定列宽、数据
+    按列宽切字段。严格
+    对账：POINTERS 计数
+    与各节字段数、残基
+    指针单调、原子名/类
+    型非空、电荷有限质
+    量为正、键/角/二面
+    角的 3 倍编码索引在
+    范围内且参数号对账、
+    非键排除逐原子计数
+    合计。逐节渲染只渲
+    染不做拓扑计算，微
+    扰（IFPERT）形整份
+    拒绝。编码走
+    decode_local_text 单
+    点；文件封顶 64MiB，
+    行/字数封顶同 PSF。
+    不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_PRMTOP_LINES:
+        return []
+    if len(text) > _MAX_PRMTOP_TEXT_CHARS:
+        return []
+    try:
+        units = _prmtop_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"PRMTOP 拓扑 {document.stem}", *units]
+    if len(lines) > _MAX_PRMTOP_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_PRMTOP_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_prmtop(document: Path) -> list[tuple[str, str]]:
+    """展开 PRMTOP → [(text, URL)]。
+
+    与 PSF 同缓存口径
+    （ADR-1180）：拓扑
+    抽成单个纯文本 .txt
+    进 typetype-import-prmtop
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。
+    行/字数封顶同 PSF。
+    """
+    if not document.name.lower().endswith(PRMTOP_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-prmtop")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "prmtop", _prmtop_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -115706,6 +116189,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_psf(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(PRMTOP_SUFFIXES):
+            # ADR-1180：PRMTOP 抽成单个文本进文本组
+            # （占原文件在队列中的位置）；不存在的
+            # 无从展开、不按后缀照收（同 PSF）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_prmtop(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
