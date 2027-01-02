@@ -3032,6 +3032,11 @@ GFF3_SUFFIXES = (".gff3",)
 # .endswith；形不符整份拒绝，不调
 # 外部工具。
 BED_SUFFIXES = (".bed",)
+# GTF 后缀（ADR-1169）：.gtf 是注释
+# 形。判定一律 name.lower()
+# .endswith；形不符整份拒绝，不调
+# 外部工具。
+GTF_SUFFIXES = (".gtf",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -5071,6 +5076,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1168：夹内 BED 同顶层口径展开，
                 # 抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_bed(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(GTF_SUFFIXES):
+                # ADR-1169：夹内 GTF 同顶层口径展开，
+                # 抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_gtf(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -109113,6 +109124,206 @@ def _expand_bed(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "bed", _bed_lines(document))
 
 
+# ---- GTF 注释展开（ADR-1169） ----
+_MAX_GTF_LINES = 100_000
+_MAX_GTF_TEXT_CHARS = 16_000_000
+_GTF_SEQNAME_RE = re.compile(r"[A-Za-z0-9.:^*$@!+_?|\-]+")
+_GTF_FEATURE_RE = re.compile(r"[A-Za-z0-9_.\-]+")
+_GTF_KEY_RE = re.compile(r"[A-Za-z][A-Za-z0-9_.\-]*")
+_GTF_FLOAT_RE = re.compile(
+    r"[-+]?(?:[0-9]+\.[0-9]*|\.[0-9]+|[0-9]+)(?:[eE][-+]?[0-9]+)?"
+)
+
+
+def _gtf_int(value: str, low: int) -> bool:
+    """规范十进制整数且不小于 low。"""
+    if not value.isdigit():
+        return False
+    if len(value) > 1 and value.startswith("0"):
+        return False
+    return int(value) >= low
+
+
+def _gtf_printable(value: str) -> bool:
+    """可打印、无首尾/双空格。"""
+    return (
+        bool(value)
+        and value.isprintable()
+        and value == value.strip()
+        and "  " not in value
+    )
+
+
+def _gtf_attributes(field: str) -> list[tuple[str, str]]:
+    """属性列对账：key "value"; 序列（坏抛 ValueError）。
+
+    gene_id 必备且只出现一次；除 tag 外键不
+    重复；transcript_id 允许空值（基因级行
+    的惯例），其余值非空且不含引号/分号。
+    """
+    if not field.endswith(";"):
+        raise ValueError("gtf attribute terminator")
+    pairs: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for segment in field[:-1].split("; "):
+        key, sep, tail = segment.partition(' "')
+        if not sep or _GTF_KEY_RE.fullmatch(key) is None:
+            raise ValueError("gtf attribute key")
+        if not tail.endswith('"') or '"' in tail[:-1] or ";" in tail:
+            raise ValueError("gtf attribute value")
+        value = tail[:-1]
+        if value:
+            if not _gtf_printable(value):
+                raise ValueError("gtf attribute value")
+        elif key != "transcript_id":
+            raise ValueError("gtf attribute empty value")
+        if key != "tag":
+            if key in seen:
+                raise ValueError("gtf attribute duplicate")
+            seen.add(key)
+        pairs.append((key, value))
+    if "gene_id" not in seen:
+        raise ValueError("gtf attribute gene_id")
+    return pairs
+
+
+def _gtf_record(fields: list[str]) -> list[str]:
+    """GTF 记录行 → 渲染行（坏抛 ValueError）。"""
+    if len(fields) != 9 or any(not field for field in fields):
+        raise ValueError("gtf record shape")
+    seqname, source, feature = fields[0], fields[1], fields[2]
+    start_field, end_field, score = fields[3], fields[4], fields[5]
+    strand, frame, attributes = fields[6], fields[7], fields[8]
+    if (
+        _GTF_SEQNAME_RE.fullmatch(seqname) is None
+        or not _gtf_printable(source)
+        or _GTF_FEATURE_RE.fullmatch(feature) is None
+        or feature == "."
+    ):
+        raise ValueError("gtf record head")
+    if (
+        not _gtf_int(start_field, 1)
+        or not _gtf_int(end_field, 1)
+        or int(start_field) > int(end_field)
+    ):
+        raise ValueError("gtf record span")
+    if score != "." and _GTF_FLOAT_RE.fullmatch(score) is None:
+        raise ValueError("gtf score")
+    if strand not in ("+", "-", "."):
+        raise ValueError("gtf strand")
+    if feature == "CDS":
+        if frame not in ("0", "1", "2"):
+            raise ValueError("gtf frame")
+    elif frame != ".":
+        raise ValueError("gtf frame")
+    pairs = _gtf_attributes(attributes)
+    rendered = "; ".join(f'{key} "{value}"' for key, value in pairs) + ";"
+    return [
+        f"{seqname}:{start_field}-{end_field} {strand}",
+        f"{feature} {source} {score} {frame}",
+        rendered,
+    ]
+
+
+def _gtf_parse(text: str) -> list[str]:
+    """GTF 文本 → 注释行（坏抛 ValueError）。"""
+    lines = [raw.rstrip("\r") for raw in text.splitlines()]
+    if not lines or any(not line or line != line.strip() for line in lines):
+        raise ValueError("gtf blank line")
+    units: list[str] = []
+    records = 0
+    for line in lines:
+        if line.startswith("#"):
+            if not _gtf_printable(line[1:].lstrip()):
+                raise ValueError("gtf comment")
+            units.append(line)
+            continue
+        units.extend(_gtf_record(line.split("\t")))
+        records += 1
+    if not records:
+        raise ValueError("gtf no record")
+    return units
+
+
+def _gtf_lines(document: Path) -> list[str]:
+    """一份 GTF → 注释行（坏回空）。
+
+    .gtf 是基因注释形：
+    可选 # 注释，其后每
+    条记录九列制表分隔
+    （seqname/source/
+    feature/start/end/
+    score/strand/frame/
+    attributes）。严格对
+    账：start 不大于 end
+    且整数规范形（1 起）、
+    score 为 . 或浮点、
+    strand 三形、frame 只
+    在 CDS 行取 0/1/2 其
+    余为 .、属性列是
+    key "value"; 序列且
+    gene_id 必备只出现一
+    次（tag 可重复、
+    transcript_id 可空）；
+    至少一条记录、空行整
+    份拒绝。逐条渲染坐标
+    行、特征行与属性行，
+    只渲染不做坐标换算。
+    编码走
+    decode_local_text 单
+    点；文件封顶 64MiB，
+    行/字数封顶同 BED。不
+    调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_GTF_LINES:
+        return []
+    if len(text) > _MAX_GTF_TEXT_CHARS:
+        return []
+    try:
+        units = _gtf_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"GTF 注释句 {document.stem}", *units]
+    if len(lines) > _MAX_GTF_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_GTF_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_gtf(document: Path) -> list[tuple[str, str]]:
+    """展开 GTF → [(text, URL)]。
+
+    与 BED 同缓存口径
+    （ADR-1169）：注释抽
+    成单个纯文本 .txt 进
+    typetype-import-gtf
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。行/
+    字数封顶同 BED。
+    """
+    if not document.name.lower().endswith(GTF_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-gtf")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "gtf", _gtf_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -112123,6 +112334,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_bed(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(GTF_SUFFIXES):
+            # ADR-1169：GTF 抽成单个文本进文本组
+            # （占原文件在队列中的位置）；不存在的
+            # 无从展开、不按后缀照收（同 BED）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_gtf(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

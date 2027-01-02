@@ -1185,6 +1185,7 @@
 | 1166 | [SAM .sam 导入](./1166-sam-import.md) | 2027-01-02 | accepted |
 | 1167 | [GFF3 .gff3 导入](./1167-gff3-import.md) | 2027-01-02 | accepted |
 | 1168 | [BED .bed 导入](./1168-bed-import.md) | 2027-01-02 | accepted |
+| 1169 | [GTF .gtf 导入](./1169-gtf-import.md) | 2027-01-02 | accepted |
 
 ---
 
