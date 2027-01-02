@@ -3082,6 +3082,11 @@ CIF_SUFFIXES = (".cif",)
 # 一律 name.lower().endswith；
 # 形不符整份拒绝，不调外部工具。
 GRO_SUFFIXES = (".gro",)
+# PSF 后缀（ADR-1179）：.psf
+# 是 CHARMM 拓扑形。判定
+# 一律 name.lower().endswith；
+# 形不符整份拒绝，不调外部工具。
+PSF_SUFFIXES = (".psf",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -5181,6 +5186,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1178：夹内 GRO 同顶层口径展开，
                 # 抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_gro(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(PSF_SUFFIXES):
+                # ADR-1179：夹内 PSF 同顶层口径展开，
+                # 抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_psf(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -112279,6 +112290,313 @@ def _expand_gro(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "gro", _gro_lines(document))
 
 
+# ---- PSF 拓扑展开（ADR-1179） ----
+_MAX_PSF_LINES = 100_000
+_MAX_PSF_TEXT_CHARS = 16_000_000
+_PSF_FLAGS = {"EXT", "CMAP", "CHEQ", "DRUDE", "XPLOR"}
+_PSF_TOKEN_RE = re.compile(r"[A-Za-z0-9_+\-']+")
+_PSF_INT_RE = re.compile(r"[+-]?[0-9]+")
+_PSF_SECTIONS = (
+    "NTITLE",
+    "NATOM",
+    "NBOND",
+    "NTHETA",
+    "NPHI",
+    "NIMPHI",
+    "NDON",
+    "NACC",
+    "NNB",
+    "NGRP",
+    "NCRTERM",
+)
+_PSF_TUPLES = {
+    "NBOND": (2, "键"),
+    "NTHETA": (3, "角"),
+    "NPHI": (4, "二面角"),
+    "NIMPHI": (4, "非正常二面角"),
+    "NDON": (2, "氢键供体"),
+    "NACC": (2, "氢键受体"),
+    "NCRTERM": (8, "交叉项"),
+}
+_PSF_HEADER_RE = re.compile(
+    r"\s*([0-9]+)(?:\s+([0-9]+))?\s+!([A-Z]+)(?:\s+([A-Z0-9]+))?\s*"
+)
+
+
+def _psf_float(token: str, what: str) -> str:
+    _xyz_float(token, f"psf {what}")
+    return token
+
+
+def _psf_header(line: str) -> tuple[int, int | None, str, str | None]:
+    match = _PSF_HEADER_RE.fullmatch(line)
+    if match is None:
+        raise ValueError("psf section header")
+    count = int(match.group(1))
+    second = int(match.group(2)) if match.group(2) is not None else None
+    return count, second, match.group(3), match.group(4)
+
+
+def _psf_next_header(
+    lines: list[str], pos: int
+) -> tuple[int, int | None, str, str | None, int] | None:
+    while pos < len(lines) and not lines[pos].strip():
+        pos += 1
+    if pos >= len(lines):
+        return None
+    count, second, name, extra = _psf_header(lines[pos])
+    return count, second, name, extra, pos + 1
+
+
+def _psf_ints(lines: list[str], pos: int, total: int) -> tuple[list[int], int]:
+    values: list[int] = []
+    while len(values) < total:
+        if pos >= len(lines):
+            raise ValueError("psf truncated")
+        tokens = lines[pos].split()
+        pos += 1
+        if not tokens:
+            continue
+        for token in tokens:
+            if _PSF_INT_RE.fullmatch(token) is None:
+                raise ValueError("psf integer")
+            values.append(int(token))
+        if len(values) > total:
+            raise ValueError("psf integer overflow")
+    return values, pos
+
+
+def _psf_atom(line: str, index: int) -> tuple[str, str, str, str, str, str, str]:
+    tokens = line.split()
+    if len(tokens) < 8:
+        raise ValueError("psf atom short")
+    if _PSF_INT_RE.fullmatch(tokens[0]) is None or int(tokens[0]) != index + 1:
+        raise ValueError("psf atom id")
+    for token in tokens[1:6]:
+        if _PSF_TOKEN_RE.fullmatch(token) is None:
+            raise ValueError("psf atom token")
+    charge = _psf_float(tokens[6], "charge")
+    mass = _psf_float(tokens[7], "mass")
+    if float(mass) <= 0:
+        raise ValueError("psf mass")
+    for token in tokens[8:]:
+        _psf_float(token, "atom extra")
+    return tokens[1], tokens[2], tokens[3], tokens[4], tokens[5], charge, mass
+
+
+def _psf_tuple_lines(name: str, values: list[int], natom: int) -> list[str]:
+    arity, label = _PSF_TUPLES[name]
+    count = len(values) // arity
+    seen: set[tuple[int, ...]] = set()
+    rendered = [f"{label} {count} 条"]
+    for start in range(0, len(values), arity):
+        item = tuple(values[start : start + arity])
+        if any(value < 1 or value > natom for value in item):
+            raise ValueError("psf index range")
+        if name != "NCRTERM" and len(set(item)) != arity:
+            raise ValueError("psf index repeat")
+        key = min(item, item[::-1]) if name != "NCRTERM" else item
+        if key in seen:
+            raise ValueError("psf tuple duplicate")
+        seen.add(key)
+        rendered.append(f"{label} {'-'.join(str(value) for value in item)}")
+    return rendered
+
+
+def _psf_parse(text: str) -> list[str]:
+    lines = text.splitlines()
+    if not lines:
+        raise ValueError("psf empty")
+    head = lines[0].split()
+    if not head or head[0] != "PSF":
+        raise ValueError("psf magic")
+    flags = head[1:]
+    if len(set(flags)) != len(flags) or any(flag not in _PSF_FLAGS for flag in flags):
+        raise ValueError("psf flags")
+    rendered: list[str] = []
+    if flags:
+        rendered.append(f"标志 {' '.join(flags)}")
+    pos = 1
+    stage = 0
+    natom = 0
+    seen_sections: set[str] = set()
+    while True:
+        found = _psf_next_header(lines, pos)
+        if found is None:
+            break
+        count, second, name, extra, pos = found
+        if name not in _PSF_SECTIONS:
+            raise ValueError("psf unknown section")
+        order = _PSF_SECTIONS.index(name)
+        if order < stage or name in seen_sections:
+            raise ValueError("psf section order")
+        stage = order + 1
+        seen_sections.add(name)
+        if name == "NGRP":
+            if second is None or extra != "NST2":
+                raise ValueError("psf ngrp header")
+        elif second is not None or extra is not None:
+            raise ValueError("psf header extra")
+        if name == "NTITLE":
+            for _ in range(count):
+                if pos >= len(lines) or not lines[pos].lstrip().startswith("*"):
+                    raise ValueError("psf remark")
+                remark = lines[pos].lstrip()[1:].strip()
+                pos += 1
+                if remark:
+                    rendered.append(f"标题 {remark}")
+        elif name == "NATOM":
+            if count < 1:
+                raise ValueError("psf natom")
+            natom = count
+            atoms = []
+            for index in range(count):
+                while pos < len(lines) and not lines[pos].strip():
+                    pos += 1
+                if pos >= len(lines):
+                    raise ValueError("psf atom truncated")
+                atoms.append(_psf_atom(lines[pos], index))
+                pos += 1
+            rendered.append(f"原子 {count} 个")
+            index = 0
+            while index < count:
+                segment, resid, resname = atoms[index][:3]
+                end = index
+                while end < count and atoms[end][:3] == (segment, resid, resname):
+                    end += 1
+                rendered.append(
+                    f"段 {segment} 残基 {resid} {resname}：{end - index} 个原子"
+                )
+                for offset in range(index, end):
+                    _s, _r, _n, atomname, atomtype, charge, mass = atoms[offset]
+                    rendered.append(
+                        f"原子 {offset + 1} {atomname} 类型 {atomtype} "
+                        f"电荷 {charge} 质量 {mass}"
+                    )
+                index = end
+        elif name in _PSF_TUPLES:
+            if natom < 1:
+                raise ValueError("psf atoms first")
+            arity = _PSF_TUPLES[name][0]
+            values, pos = _psf_ints(lines, pos, count * arity)
+            rendered += _psf_tuple_lines(name, values, natom)
+        elif name == "NNB":
+            if natom < 1:
+                raise ValueError("psf atoms first")
+            excluded, pos = _psf_ints(lines, pos, count)
+            pointers, pos = _psf_ints(lines, pos, natom)
+            if any(value < 1 or value > natom for value in excluded):
+                raise ValueError("psf nnb index")
+            if (
+                any(value < 0 or value > count for value in pointers)
+                or pointers != sorted(pointers)
+                or (pointers and pointers[-1] != count)
+            ):
+                raise ValueError("psf nnb pointers")
+            rendered.append(f"非键排除 {count} 条")
+            start = 0
+            for index, end in enumerate(pointers, 1):
+                if end > start:
+                    items = excluded[start:end]
+                    if len(set(items)) != len(items) or index in items:
+                        raise ValueError("psf nnb duplicate")
+                    rendered.append(
+                        f"非键排除 原子 {index}："
+                        f"{' '.join(str(value) for value in items)}"
+                    )
+                start = end
+        elif name == "NGRP":
+            if natom < 1:
+                raise ValueError("psf atoms first")
+            values, pos = _psf_ints(lines, pos, count * 3)
+            rendered.append(f"分组 {count} 组")
+            for start in range(0, len(values), 3):
+                first, group_type, move = values[start : start + 3]
+                if not 0 <= first <= natom or group_type < 0 or move not in (0, 1, 2):
+                    raise ValueError("psf group")
+                rendered.append(f"分组 {first} 类型 {group_type} 移动 {move}")
+    if "NTITLE" not in seen_sections or "NATOM" not in seen_sections:
+        raise ValueError("psf required sections")
+    if ("CMAP" in flags) != ("NCRTERM" in seen_sections):
+        raise ValueError("psf cmap mismatch")
+    return rendered
+
+
+def _psf_lines(document: Path) -> list[str]:
+    """一份 PSF → 拓扑行（坏回空）。
+
+    .psf 是 CHARMM/X-PLOR
+    拓扑形：PSF 头行加可
+    选标志、NTITLE 备注、
+    NATOM 原子表，其后
+    键/角/二面角/非正常
+    二面角/氢键供受体/
+    非键排除/分组/交叉
+    项分节按序出现。严
+    格对账：分节顺序与
+    计数、原子号逐行递
+    增、电荷有限、质量
+    为正、索引在原子范
+    围内且不重复、非键
+    排除指针单调收尾、
+    CMAP 标志与交叉项节
+    成对。逐节渲染只渲
+    染不做拓扑计算。编
+    码走 decode_local_text
+    单点；文件封顶
+    64MiB，行/字数封顶
+    同 GRO。不调外部
+    工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_PSF_LINES:
+        return []
+    if len(text) > _MAX_PSF_TEXT_CHARS:
+        return []
+    try:
+        units = _psf_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"PSF 拓扑 {document.stem}", *units]
+    if len(lines) > _MAX_PSF_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_PSF_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_psf(document: Path) -> list[tuple[str, str]]:
+    """展开 PSF → [(text, URL)]。
+
+    与 GRO 同缓存口径
+    （ADR-1179）：拓扑
+    抽成单个纯文本 .txt
+    进 typetype-import-psf
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。
+    行/字数封顶同 GRO。
+    """
+    if not document.name.lower().endswith(PSF_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-psf")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "psf", _psf_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -115379,6 +115697,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_gro(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(PSF_SUFFIXES):
+            # ADR-1179：PSF 抽成单个文本进文本组
+            # （占原文件在队列中的位置）；不存在的
+            # 无从展开、不按后缀照收（同 GRO）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_psf(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
