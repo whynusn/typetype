@@ -1,4 +1,4 @@
-<!-- 状态: active | 最后验证: 2026-12-25 -->
+<!-- 状态: active | 最后验证: 2027-01-02 -->
 # 架构决策记录
 
 > 记录重要的架构决策及其上下文。每个 ADR 包含：背景、选项、决策、影响。
@@ -1189,6 +1189,7 @@
 | 1170 | [GenBank .gb/.gbk 导入](./1170-genbank-import.md) | 2027-01-02 | accepted |
 | 1171 | [EMBL .embl 导入](./1171-embl-import.md) | 2027-01-02 | accepted |
 | 1172 | [GFA .gfa 导入](./1172-gfa-import.md) | 2027-01-02 | accepted |
+| 1173 | [PDB .pdb 导入](./1173-pdb-import.md) | 2027-01-02 | accepted |
 
 ---
 

@@ -3052,6 +3052,11 @@ EMBL_SUFFIXES = (".embl",)
 # name.lower().endswith；
 # 形不符整份拒绝，不调外部工具。
 GFA_SUFFIXES = (".gfa",)
+# PDB 后缀（ADR-1173）：.pdb
+# 是定列结构形。判定一律
+# name.lower().endswith；
+# 形不符整份拒绝，不调外部工具。
+PDB_SUFFIXES = (".pdb",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -5115,6 +5120,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1172：夹内 GFA 同顶层口径展开，
                 # 抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_gfa(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(PDB_SUFFIXES):
+                # ADR-1173：夹内 PDB 同顶层口径展开，
+                # 抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_pdb(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -110045,6 +110056,594 @@ def _expand_gfa(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "gfa", _gfa_lines(document))
 
 
+# ---- PDB 结构展开（ADR-1173） ----
+_MAX_PDB_LINES = 100_000
+_MAX_PDB_TEXT_CHARS = 16_000_000
+_PDB_INT_RE = re.compile(r"-?(?:0|[1-9][0-9]*)")
+_PDB_COORD_RE = re.compile(r"-?[0-9]+\.[0-9]{3}")
+_PDB_OCC_RE = re.compile(r"-?[0-9]+\.[0-9]{2}")
+_PDB_FLOAT_RE = re.compile(r"-?(?:[0-9]+\.[0-9]*|\.[0-9]+|[0-9]+)")
+_PDB_DATE_RE = re.compile(
+    r"([0-9]{2})-(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)-([0-9]{2})"
+)
+_PDB_CHARGE_RE = re.compile(r"[1-9][+-]")
+_PDB_ELEMENTS = frozenset(
+    "H HE LI BE B C N O F NE NA MG AL SI P S CL AR K CA SC TI V CR MN FE CO "
+    "NI CU ZN GA GE AS SE BR KR RB SR Y ZR NB MO TC RU RH PD AG CD IN SN SB "
+    "TE I XE CS BA LA CE PR ND PM SM EU GD TB DY HO ER TM YB LU HF TA W RE "
+    "OS IR PT AU HG TL PB BI PO AT RN FR RA AC TH PA U NP PU AM CM BK CF ES "
+    "FM MD NO LR RF DB SG BH HS MT DS RG CN NH FL MC LV TS OG D".split()
+)
+# 记录 → 段序（wwPDB 规范分段，段序不许倒退）
+_PDB_SECTIONS = {
+    **dict.fromkeys(
+        (
+            "HEADER",
+            "OBSLTE",
+            "TITLE",
+            "SPLIT",
+            "CAVEAT",
+            "COMPND",
+            "SOURCE",
+            "KEYWDS",
+            "EXPDTA",
+            "NUMMDL",
+            "MDLTYP",
+            "AUTHOR",
+            "REVDAT",
+            "SPRSDE",
+            "JRNL",
+        ),
+        0,
+    ),
+    "REMARK": 1,
+    **dict.fromkeys(("DBREF", "DBREF1", "DBREF2", "SEQADV", "SEQRES", "MODRES"), 2),
+    **dict.fromkeys(("HET", "HETNAM", "HETSYN", "FORMUL"), 3),
+    **dict.fromkeys(("HELIX", "SHEET"), 4),
+    **dict.fromkeys(("SSBOND", "LINK", "CISPEP"), 5),
+    "SITE": 6,
+    **dict.fromkeys(
+        (
+            "CRYST1",
+            "ORIGX1",
+            "ORIGX2",
+            "ORIGX3",
+            "SCALE1",
+            "SCALE2",
+            "SCALE3",
+            "MTRIX1",
+            "MTRIX2",
+            "MTRIX3",
+            "TVECT",
+        ),
+        7,
+    ),
+    **dict.fromkeys(("MODEL", "ATOM", "ANISOU", "TER", "HETATM", "ENDMDL"), 8),
+    "CONECT": 9,
+    **dict.fromkeys(("MASTER", "END"), 10),
+}
+_PDB_JRNL_SUBS = frozenset(
+    ("AUTH", "TITL", "EDIT", "REF", "PUBL", "REFN", "PMID", "DOI")
+)
+
+
+def _pdb_field(line: str, start: int, end: int) -> str:
+    """定列字段（0 基切片，短行补空）。"""
+    return line[start:end].ljust(end - start)
+
+
+def _pdb_int(value: str, what: str) -> int:
+    """定列整数字段（去空格后严格整数）。"""
+    text = value.strip()
+    if _PDB_INT_RE.fullmatch(text) is None:
+        raise ValueError(f"pdb {what}")
+    return int(text)
+
+
+def _pdb_opt_int(value: str, what: str) -> int | None:
+    """可空定列整数字段。"""
+    if not value.strip():
+        return None
+    return _pdb_int(value, what)
+
+
+def _pdb_float(value: str, pattern: re.Pattern[str], what: str) -> float:
+    """定列小数字段（按格式正则严格匹配）。"""
+    text = value.strip()
+    if pattern.fullmatch(text) is None:
+        raise ValueError(f"pdb {what}")
+    return float(text)
+
+
+def _pdb_name(value: str, what: str) -> str:
+    """非空定列名字段。"""
+    text = value.strip()
+    if not text:
+        raise ValueError(f"pdb {what}")
+    return text
+
+
+def _pdb_date(value: str, what: str) -> None:
+    """DD-MMM-YY 日期字段（日 01-31）。"""
+    match = _PDB_DATE_RE.fullmatch(value.strip())
+    if match is None or not 1 <= int(match.group(1)) <= 31:
+        raise ValueError(f"pdb {what}")
+
+
+def _pdb_atom(line: str, record: str) -> int:
+    """ATOM/HETATM 定列校验，返回原子序号。"""
+    if len(line) < 54:
+        raise ValueError("pdb atom short")
+    serial = _pdb_int(_pdb_field(line, 6, 11), "serial")
+    if serial < 1:
+        raise ValueError("pdb serial range")
+    _pdb_name(_pdb_field(line, 12, 16), "atom name")
+    if not _pdb_field(line, 16, 17).strip().isalnum() and line[16] != " ":
+        raise ValueError("pdb altLoc")
+    _pdb_name(_pdb_field(line, 17, 20), "resName")
+    _pdb_int(_pdb_field(line, 22, 26), "resSeq")
+    if not _pdb_field(line, 26, 27).strip().isalnum() and line[26] != " ":
+        raise ValueError("pdb iCode")
+    for start in (30, 38, 46):
+        _pdb_float(_pdb_field(line, start, start + 8), _PDB_COORD_RE, "xyz")
+    occupancy = _pdb_field(line, 54, 60)
+    if occupancy.strip():
+        if _pdb_float(occupancy, _PDB_OCC_RE, "occupancy") < 0:
+            raise ValueError("pdb occupancy range")
+    temp = _pdb_field(line, 60, 66)
+    if temp.strip():
+        _pdb_float(temp, _PDB_OCC_RE, "tempFactor")
+    element = _pdb_field(line, 76, 78).strip()
+    if element and element.upper() not in _PDB_ELEMENTS:
+        raise ValueError("pdb element")
+    charge = _pdb_field(line, 78, 80).strip()
+    if charge and _PDB_CHARGE_RE.fullmatch(charge) is None:
+        raise ValueError("pdb charge")
+    return serial
+
+
+def _pdb_parse(text: str) -> list[str]:
+    """PDB 文本 → 渲染行（坏抛 ValueError）。"""
+    lines = [raw.rstrip("\r").rstrip(" ") for raw in text.splitlines()]
+    if not lines or any(not line for line in lines):
+        raise ValueError("pdb blank line")
+    units: list[str] = []
+    section = 0
+    counts: dict[str, int] = {}
+    serials: set[int] = set()
+    model_serials: set[int] = set()
+    last_serial = 0
+    models = 0
+    in_model = False
+    model_atoms = 0
+    atoms = 0
+    nummdl: int | None = None
+    seqres: dict[str, list[int]] = {}
+    sheets: dict[str, list[int]] = {}
+    sites: dict[str, list[int]] = {}
+    master: list[int] | None = None
+    seen_end = False
+    for index, line in enumerate(lines):
+        if seen_end:
+            raise ValueError("pdb after END")
+        if len(line) > 80 or "\t" in line or not line.isprintable():
+            raise ValueError("pdb line shape")
+        record = line[:6].rstrip()
+        if record not in _PDB_SECTIONS or line[:6].ljust(6) != record.ljust(6):
+            raise ValueError("pdb record type")
+        if _PDB_SECTIONS[record] < section:
+            raise ValueError("pdb section order")
+        section = _PDB_SECTIONS[record]
+        counts[record] = counts.get(record, 0) + 1
+        if record == "HEADER":
+            if index != 0 or counts[record] > 1:
+                raise ValueError("pdb header position")
+            _pdb_date(_pdb_field(line, 50, 59), "depDate")
+            if not _pdb_field(line, 62, 66).strip().isalnum():
+                raise ValueError("pdb idCode")
+        elif record in ("OBSLTE", "SPRSDE"):
+            _pdb_opt_int(_pdb_field(line, 8, 10), "continuation")
+            _pdb_date(_pdb_field(line, 11, 20), "repDate")
+            _pdb_name(_pdb_field(line, 21, 25), "idCode")
+        elif record in (
+            "TITLE",
+            "SPLIT",
+            "CAVEAT",
+            "COMPND",
+            "SOURCE",
+            "KEYWDS",
+            "EXPDTA",
+            "MDLTYP",
+            "AUTHOR",
+        ):
+            _pdb_opt_int(_pdb_field(line, 8, 10), "continuation")
+            _pdb_name(line[10:], "title text")
+        elif record == "NUMMDL":
+            nummdl = _pdb_int(_pdb_field(line, 10, 14), "numModels")
+            if nummdl < 1 or counts[record] > 1:
+                raise ValueError("pdb nummdl")
+        elif record == "REVDAT":
+            if _pdb_int(_pdb_field(line, 7, 10), "modNum") < 1:
+                raise ValueError("pdb modNum range")
+            _pdb_opt_int(_pdb_field(line, 10, 12), "continuation")
+            _pdb_date(_pdb_field(line, 13, 22), "modDate")
+            _pdb_name(_pdb_field(line, 23, 27), "idCode")
+        elif record == "JRNL":
+            sub = _pdb_field(line, 12, 16).strip()
+            if sub and sub not in _PDB_JRNL_SUBS:
+                raise ValueError("pdb jrnl subrecord")
+            _pdb_name(line[19:], "jrnl text")
+        elif record == "REMARK":
+            remark = _pdb_opt_int(_pdb_field(line, 7, 10), "remarkNum")
+            if remark is not None and remark < 0:
+                raise ValueError("pdb remarkNum range")
+        elif record in ("DBREF", "DBREF1", "DBREF2"):
+            _pdb_name(_pdb_field(line, 7, 11), "idCode")
+            begin = _pdb_int(_pdb_field(line, 14, 18), "seqBegin")
+            end = _pdb_int(_pdb_field(line, 20, 24), "seqEnd")
+            if end < begin:
+                raise ValueError("pdb dbref span")
+            _pdb_name(_pdb_field(line, 26, 32), "database")
+            if record == "DBREF":
+                db_begin = _pdb_int(_pdb_field(line, 55, 60), "dbSeqBegin")
+                db_end = _pdb_int(_pdb_field(line, 62, 67), "dbSeqEnd")
+                if db_end < db_begin:
+                    raise ValueError("pdb dbref db span")
+        elif record == "SEQADV":
+            _pdb_name(_pdb_field(line, 7, 11), "idCode")
+            _pdb_name(_pdb_field(line, 12, 15), "resName")
+            _pdb_int(_pdb_field(line, 18, 22), "seqNum")
+            _pdb_opt_int(_pdb_field(line, 43, 48), "dbSeq")
+        elif record == "SEQRES":
+            ser = _pdb_int(_pdb_field(line, 7, 10), "serNum")
+            chain = _pdb_field(line, 11, 12)
+            num_res = _pdb_int(_pdb_field(line, 13, 17), "numRes")
+            if num_res < 1:
+                raise ValueError("pdb numRes range")
+            slots = [
+                _pdb_field(line, 19 + 4 * i, 22 + 4 * i).strip() for i in range(13)
+            ]
+            filled = [slot for slot in slots if slot]
+            if not filled or slots[: len(filled)] != filled:
+                raise ValueError("pdb seqres slots")
+            entry = seqres.setdefault(chain, [num_res, 0, 0])
+            if entry[0] != num_res or ser != entry[2] + 1:
+                raise ValueError("pdb seqres chain")
+            entry[1] += len(filled)
+            entry[2] = ser
+        elif record == "MODRES":
+            _pdb_name(_pdb_field(line, 7, 11), "idCode")
+            _pdb_name(_pdb_field(line, 12, 15), "resName")
+            _pdb_int(_pdb_field(line, 18, 22), "seqNum")
+            _pdb_name(_pdb_field(line, 24, 27), "stdRes")
+        elif record == "HET":
+            _pdb_name(_pdb_field(line, 7, 10), "hetID")
+            _pdb_int(_pdb_field(line, 13, 17), "seqNum")
+            if _pdb_int(_pdb_field(line, 20, 25), "numHetAtoms") < 1:
+                raise ValueError("pdb numHetAtoms range")
+        elif record in ("HETNAM", "HETSYN"):
+            _pdb_opt_int(_pdb_field(line, 8, 10), "continuation")
+            _pdb_name(_pdb_field(line, 11, 14), "hetID")
+            _pdb_name(line[15:], "het text")
+        elif record == "FORMUL":
+            _pdb_int(_pdb_field(line, 8, 10), "compNum")
+            _pdb_name(_pdb_field(line, 12, 15), "hetID")
+            _pdb_opt_int(_pdb_field(line, 16, 18), "continuation")
+            if _pdb_field(line, 18, 19) not in (" ", "*"):
+                raise ValueError("pdb formul asterisk")
+            _pdb_name(line[19:], "formul text")
+        elif record == "HELIX":
+            _pdb_int(_pdb_field(line, 7, 10), "serNum")
+            _pdb_name(_pdb_field(line, 11, 14), "helixID")
+            _pdb_name(_pdb_field(line, 15, 18), "initResName")
+            init_seq = _pdb_int(_pdb_field(line, 21, 25), "initSeqNum")
+            _pdb_name(_pdb_field(line, 27, 30), "endResName")
+            end_seq = _pdb_int(_pdb_field(line, 33, 37), "endSeqNum")
+            helix_class = _pdb_int(_pdb_field(line, 38, 40), "helixClass")
+            if not 1 <= helix_class <= 10:
+                raise ValueError("pdb helixClass range")
+            length = _pdb_int(_pdb_field(line, 71, 76), "helix length")
+            if length < 1:
+                raise ValueError("pdb helix length range")
+            if (
+                _pdb_field(line, 19, 20) == _pdb_field(line, 31, 32)
+                and not _pdb_field(line, 25, 26).strip()
+                and not _pdb_field(line, 37, 38).strip()
+                and length != end_seq - init_seq + 1
+            ):
+                raise ValueError("pdb helix length mismatch")
+        elif record == "SHEET":
+            strand = _pdb_int(_pdb_field(line, 7, 10), "strand")
+            sheet_id = _pdb_name(_pdb_field(line, 11, 14), "sheetID")
+            num_strands = _pdb_int(_pdb_field(line, 14, 16), "numStrands")
+            _pdb_name(_pdb_field(line, 17, 20), "initResName")
+            _pdb_int(_pdb_field(line, 22, 26), "initSeqNum")
+            _pdb_name(_pdb_field(line, 28, 31), "endResName")
+            _pdb_int(_pdb_field(line, 33, 37), "endSeqNum")
+            sense = _pdb_int(_pdb_field(line, 38, 40), "sense")
+            if sense not in (-1, 0, 1) or num_strands < 1:
+                raise ValueError("pdb sheet sense")
+            entry = sheets.setdefault(sheet_id, [num_strands, 0])
+            if entry[0] != num_strands or strand != entry[1] + 1:
+                raise ValueError("pdb sheet strands")
+            entry[1] = strand
+        elif record in ("SSBOND", "CISPEP"):
+            _pdb_int(_pdb_field(line, 7, 10), "serNum")
+            _pdb_name(_pdb_field(line, 11, 14), "resName1")
+            _pdb_int(_pdb_field(line, 17, 21), "seqNum1")
+            _pdb_name(_pdb_field(line, 25, 28), "resName2")
+            _pdb_int(_pdb_field(line, 31, 35), "seqNum2")
+            if record == "SSBOND":
+                length = _pdb_field(line, 73, 78)
+                if length.strip():
+                    _pdb_float(length, _PDB_FLOAT_RE, "ssbond length")
+            else:
+                _pdb_opt_int(_pdb_field(line, 43, 46), "modNum")
+                measure = _pdb_field(line, 53, 59)
+                if measure.strip():
+                    _pdb_float(measure, _PDB_FLOAT_RE, "cispep measure")
+        elif record == "LINK":
+            _pdb_name(_pdb_field(line, 12, 16), "name1")
+            _pdb_name(_pdb_field(line, 17, 20), "resName1")
+            _pdb_int(_pdb_field(line, 22, 26), "seqNum1")
+            _pdb_name(_pdb_field(line, 42, 46), "name2")
+            _pdb_name(_pdb_field(line, 47, 50), "resName2")
+            _pdb_int(_pdb_field(line, 52, 56), "seqNum2")
+            length = _pdb_field(line, 73, 78)
+            if length.strip():
+                _pdb_float(length, _PDB_FLOAT_RE, "link length")
+        elif record == "SITE":
+            seq_num = _pdb_int(_pdb_field(line, 7, 10), "seqNum")
+            site_id = _pdb_name(_pdb_field(line, 11, 14), "siteID")
+            num_res = _pdb_int(_pdb_field(line, 15, 17), "numRes")
+            filled = 0
+            gap = False
+            for start in (18, 29, 40, 51):
+                if _pdb_field(line, start, start + 3).strip():
+                    if gap:
+                        raise ValueError("pdb site slots")
+                    _pdb_int(_pdb_field(line, start + 5, start + 9), "site seq")
+                    filled += 1
+                elif _pdb_field(line, start, start + 9).strip():
+                    raise ValueError("pdb site slots")
+                else:
+                    gap = True
+            if not filled or num_res < 1:
+                raise ValueError("pdb site numRes")
+            entry = sites.setdefault(site_id, [num_res, 0, 0])
+            if entry[0] != num_res or seq_num != entry[2] + 1:
+                raise ValueError("pdb site chain")
+            entry[1] += filled
+            entry[2] = seq_num
+        elif record == "CRYST1":
+            if len(line) < 54:
+                raise ValueError("pdb cryst1 short")
+            for start in (6, 15, 24):
+                cell = _pdb_float(
+                    _pdb_field(line, start, start + 9),
+                    _PDB_FLOAT_RE,
+                    "cell",
+                )
+                if cell <= 0:
+                    raise ValueError("pdb cell range")
+            for start in (33, 40, 47):
+                angle = _pdb_float(
+                    _pdb_field(line, start, start + 7),
+                    _PDB_FLOAT_RE,
+                    "angle",
+                )
+                if not 0 < angle < 180:
+                    raise ValueError("pdb angle range")
+            _pdb_name(_pdb_field(line, 55, 66), "sGroup")
+            z_value = _pdb_opt_int(_pdb_field(line, 66, 70), "zValue")
+            if z_value is not None and z_value < 1:
+                raise ValueError("pdb zValue range")
+        elif record.startswith(("ORIGX", "SCALE", "MTRIX")):
+            for start in (10, 20, 30):
+                _pdb_float(
+                    _pdb_field(line, start, start + 10),
+                    _PDB_FLOAT_RE,
+                    "matrix",
+                )
+            _pdb_float(_pdb_field(line, 45, 55), _PDB_FLOAT_RE, "vector")
+            if record.startswith("MTRIX") and _pdb_field(line, 59, 60) not in (
+                " ",
+                "1",
+            ):
+                raise ValueError("pdb iGiven")
+        elif record == "TVECT":
+            _pdb_int(_pdb_field(line, 7, 10), "serial")
+            for start in (13, 23, 33):
+                _pdb_float(
+                    _pdb_field(line, start, start + 10),
+                    _PDB_FLOAT_RE,
+                    "tvect",
+                )
+        elif record == "MODEL":
+            if in_model or (not models and atoms):
+                raise ValueError("pdb model position")
+            models += 1
+            if _pdb_int(_pdb_field(line, 10, 14), "model serial") != models:
+                raise ValueError("pdb model serial sequence")
+            in_model = True
+            model_atoms = 0
+            model_serials = set()
+            last_serial = 0
+        elif record == "ENDMDL":
+            if not in_model or not model_atoms:
+                raise ValueError("pdb endmdl")
+            in_model = False
+        elif record in ("ATOM", "HETATM"):
+            if models and not in_model:
+                raise ValueError("pdb atom outside model")
+            serial = _pdb_atom(line, record)
+            if serial <= last_serial or serial in model_serials:
+                raise ValueError("pdb serial sequence")
+            last_serial = serial
+            model_serials.add(serial)
+            serials.add(serial)
+            atoms += 1
+            model_atoms += 1
+        elif record == "ANISOU":
+            if len(line) < 70:
+                raise ValueError("pdb anisou short")
+            serial = _pdb_int(_pdb_field(line, 6, 11), "serial")
+            if serial not in model_serials:
+                raise ValueError("pdb anisou serial")
+            _pdb_name(_pdb_field(line, 12, 16), "atom name")
+            _pdb_name(_pdb_field(line, 17, 20), "resName")
+            _pdb_int(_pdb_field(line, 22, 26), "resSeq")
+            for pos, start in enumerate((28, 35, 42, 49, 56, 63)):
+                value = _pdb_int(_pdb_field(line, start, start + 7), "uij")
+                if pos < 3 and value < 0:
+                    raise ValueError("pdb uij range")
+            element = _pdb_field(line, 76, 78).strip()
+            if element and element.upper() not in _PDB_ELEMENTS:
+                raise ValueError("pdb element")
+        elif record == "TER":
+            _pdb_opt_int(_pdb_field(line, 6, 11), "serial")
+            if _pdb_field(line, 17, 26).strip():
+                _pdb_name(_pdb_field(line, 17, 20), "resName")
+                _pdb_int(_pdb_field(line, 22, 26), "resSeq")
+        elif record == "CONECT":
+            refs = [
+                _pdb_opt_int(_pdb_field(line, start, start + 5), "conect")
+                for start in range(6, 61, 5)
+            ]
+            if refs[0] is None or refs[1] is None:
+                raise ValueError("pdb conect empty")
+            filled = [ref for ref in refs if ref is not None]
+            if refs[: len(filled)] != filled:
+                raise ValueError("pdb conect slots")
+            if any(ref not in serials for ref in filled):
+                raise ValueError("pdb conect dangling")
+        elif record == "MASTER":
+            if counts[record] > 1 or len(line) < 70:
+                raise ValueError("pdb master shape")
+            master = [
+                _pdb_int(_pdb_field(line, start, start + 5), "master")
+                for start in range(10, 70, 5)
+            ]
+            if any(value < 0 for value in master):
+                raise ValueError("pdb master range")
+        elif record == "END":
+            if line != "END" or counts[record] > 1:
+                raise ValueError("pdb end shape")
+            seen_end = True
+        units.append(" ".join(line.split()))
+    if in_model or not atoms:
+        raise ValueError("pdb no atoms")
+    if nummdl is not None and models != nummdl:
+        raise ValueError("pdb nummdl mismatch")
+    for num_res, listed, _ser in seqres.values():
+        if listed != num_res:
+            raise ValueError("pdb seqres count")
+    for num_strands, listed in sheets.values():
+        if listed != num_strands:
+            raise ValueError("pdb sheet count")
+    for num_res, listed, _seq in sites.values():
+        if listed != num_res:
+            raise ValueError("pdb site count")
+    if master is not None:
+        expected = [
+            counts.get("REMARK", 0),
+            0,
+            counts.get("HET", 0),
+            counts.get("HELIX", 0),
+            counts.get("SHEET", 0),
+            master[5],
+            counts.get("SITE", 0),
+            master[7],
+            master[8],
+            counts.get("TER", 0),
+            counts.get("CONECT", 0),
+            counts.get("SEQRES", 0),
+        ]
+        if master != expected:
+            raise ValueError("pdb master counts")
+    return units
+
+
+def _pdb_lines(document: Path) -> list[str]:
+    """一份 PDB → 结构行（坏回空）。
+
+    .pdb 是定列结构形：
+    HEADER/TITLE 等题
+    名段、REMARK、DBREF/
+    SEQRES、HET/HETNAM/
+    FORMUL、HELIX/SHEET、
+    SSBOND/LINK/CISPEP、
+    SITE、CRYST1/矩阵、
+    MODEL/ATOM/ANISOU/
+    TER/HETATM/ENDMDL、
+    CONECT、MASTER/END，
+    段序不许倒退。严格对
+    账：ATOM/HETATM 定
+    列字段与序号递增、
+    SEQRES/SHEET/SITE
+    计数、HELIX 长度、
+    NUMMDL 与 MODEL 个
+    数、CONECT 引用存
+    在、MASTER 计数与实
+    际记录数相等，至少
+    一条坐标，空行/超
+    80 列整份拒绝。逐行
+    渲染（多空格压一），
+    只渲染不做结构计算。
+    编码走 decode_local_text
+    单点；文件封顶
+    64MiB，行/字数封顶同
+    GFA。不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_PDB_LINES:
+        return []
+    if len(text) > _MAX_PDB_TEXT_CHARS:
+        return []
+    try:
+        units = _pdb_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"PDB 结构 {document.stem}", *units]
+    if len(lines) > _MAX_PDB_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_PDB_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_pdb(document: Path) -> list[tuple[str, str]]:
+    """展开 PDB → [(text, URL)]。
+
+    与 GFA 同缓存口径
+    （ADR-1173）：结构
+    抽成单个纯文本 .txt
+    进 typetype-import-pdb
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。
+    行/字数封顶同 GFA。
+    """
+    if not document.name.lower().endswith(PDB_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-pdb")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "pdb", _pdb_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -113091,6 +113690,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_gfa(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(PDB_SUFFIXES):
+            # ADR-1173：PDB 抽成单个文本进文本组
+            # （占原文件在队列中的位置）；不存在的
+            # 无从展开、不按后缀照收（同 GFA）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_pdb(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
