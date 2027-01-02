@@ -3092,6 +3092,11 @@ PSF_SUFFIXES = (".psf",)
 # 一律 name.lower().endswith；
 # 形不符整份拒绝，不调外部工具。
 PRMTOP_SUFFIXES = (".prmtop", ".parm7")
+# TOP 后缀（ADR-1181）：.top/.itp
+# 是 GROMACS 拓扑形。判定
+# 一律 name.lower().endswith；
+# 形不符整份拒绝，不调外部工具。
+TOP_SUFFIXES = (".top", ".itp")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -5203,6 +5208,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1180：夹内 PRMTOP 同顶层口径展开，
                 # 抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_prmtop(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(TOP_SUFFIXES):
+                # ADR-1181：夹内 TOP 同顶层口径展开，
+                # 抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_top(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -113080,6 +113091,678 @@ def _expand_prmtop(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "prmtop", _prmtop_lines(document))
 
 
+# ---- TOP 拓扑展开（ADR-1181） ----
+_MAX_TOP_LINES = 100_000
+_MAX_TOP_TEXT_CHARS = 16_000_000
+_TOP_SECTION_RE = re.compile(r"\[\s*([A-Za-z][A-Za-z0-9_]*)\s*\]")
+_TOP_INCLUDE_RE = re.compile(r'#include\s+(?:"([^"\s]+)"|<([^<>\s]+)>)')
+_TOP_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# 力场节（分子类型之前、单例）：节名 → (中文名, 名称字段数)
+_TOP_FF_SECTIONS = {
+    "atomtypes": ("原子类型", 1),
+    "bondtypes": ("键类型", 2),
+    "constrainttypes": ("约束类型", 2),
+    "angletypes": ("角类型", 3),
+    "dihedraltypes": ("二面角类型", 4),
+    "cmaptypes": ("CMAP 类型", 5),
+    "pairtypes": ("对类型", 2),
+    "nonbond_params": ("非键参数", 2),
+}
+# 分子内子节：节名 → (中文名, 原子索引字段数)
+_TOP_SUB_SECTIONS = {
+    "bonds": ("键", 2),
+    "pairs": ("对", 2),
+    "angles": ("角", 3),
+    "dihedrals": ("二面角", 4),
+    "constraints": ("约束", 2),
+}
+_TOP_KNOWN_SECTIONS = (
+    set(_TOP_FF_SECTIONS)
+    | set(_TOP_SUB_SECTIONS)
+    | {
+        "defaults",
+        "moleculetype",
+        "atoms",
+        "exclusions",
+        "settles",
+        "virtual_sites2",
+        "virtual_sites3",
+        "virtual_sites4",
+        "virtual_sitesn",
+        "position_restraints",
+        "system",
+        "molecules",
+    }
+)
+
+
+def _top_int(token: str, what: str) -> int:
+    if _PRMTOP_INT_RE.fullmatch(token) is None:
+        raise ValueError(f"top {what}")
+    value = int(token)
+    if abs(value) > 2**31 - 1:
+        raise ValueError(f"top {what} overflow")
+    return value
+
+
+def _top_float(token: str, what: str) -> float:
+    try:
+        return _xyz_float(token, what)
+    except ValueError:
+        raise ValueError(f"top {what}") from None
+
+
+def _top_name(token: str) -> str:
+    if not token or not token.isprintable() or token.startswith(("[", "#", ";")):
+        raise ValueError("top name")
+    return token
+
+
+def _top_contexts_compatible(
+    left: tuple[tuple[int, int], ...], right: tuple[tuple[int, int], ...]
+) -> bool:
+    branches = dict(left)
+    return all(branches.get(key, branch) == branch for key, branch in right)
+
+
+def _top_check_duplicate(
+    seen: list[tuple[object, tuple[tuple[int, int], ...]]],
+    key: object,
+    context: tuple[tuple[int, int], ...],
+) -> None:
+    for old_key, old_context in seen:
+        if old_key == key and _top_contexts_compatible(old_context, context):
+            raise ValueError("top duplicate")
+    seen.append((key, context))
+
+
+def _top_parse(text: str) -> list[str]:
+    rendered: list[str] = []
+    includes: list[str] = []
+    defined: dict[str, int] = {}
+    singletons: list[tuple[object, tuple[tuple[int, int], ...]]] = []
+    ff_entries: dict[str, list[tuple[object, tuple[tuple[int, int], ...]]]] = {
+        name: [] for name in _TOP_FF_SECTIONS
+    }
+    condition_stack: list[list[object]] = []
+    condition_seq = 0
+    section: str | None = None
+    section_lines: list[str] = []
+    section_entries = 0
+    molecule: dict[str, object] | None = None
+    phase = "ff"  # ff → molecule → system → molecules
+    has_ff_content = False
+    system_seen = False
+    molecules_seen = False
+
+    def context() -> tuple[tuple[int, int], ...]:
+        return tuple((int(item[0]), int(item[1])) for item in condition_stack)
+
+    def flush_section() -> None:
+        nonlocal section, section_lines, section_entries, has_ff_content
+        if section is None:
+            return
+        if section_entries == 0:
+            raise ValueError("top empty section")
+        if section in _TOP_FF_SECTIONS:
+            label = _TOP_FF_SECTIONS[section][0]
+            rendered.append(f"{label} {section_entries} 种")
+            has_ff_content = True
+        elif section in _TOP_SUB_SECTIONS:
+            rendered.append(f"{_TOP_SUB_SECTIONS[section][0]} {section_entries} 条")
+        elif section == "atoms":
+            rendered.append(f"原子 {section_entries} 个")
+        elif section in (
+            "exclusions",
+            "settles",
+            "virtual_sites2",
+            "virtual_sites3",
+            "virtual_sites4",
+            "virtual_sitesn",
+            "position_restraints",
+        ):
+            label = {
+                "exclusions": "排除",
+                "settles": "SETTLE 约束",
+                "virtual_sites2": "虚拟位点 2",
+                "virtual_sites3": "虚拟位点 3",
+                "virtual_sites4": "虚拟位点 4",
+                "virtual_sitesn": "虚拟位点 n",
+                "position_restraints": "位置约束",
+            }[section]
+            rendered.append(f"{label} {section_entries} 条")
+        elif section == "molecules":
+            rendered.append(f"分子组成 {section_entries} 种")
+        rendered.extend(section_lines)
+        section = None
+        section_lines = []
+        section_entries = 0
+
+    def finish_molecule() -> None:
+        nonlocal molecule
+        if molecule is not None and molecule["natoms"] is None:
+            raise ValueError("top molecule without atoms")
+        molecule = None
+
+    def atom_index(token: str) -> int:
+        assert molecule is not None
+        value = _top_int(token, "atom index")
+        natoms = molecule["natoms"]
+        if natoms is None or not 1 <= value <= int(natoms):  # type: ignore[arg-type]
+            raise ValueError("top atom index range")
+        return value
+
+    for raw_line in text.splitlines():
+        line = raw_line.split(";", 1)[0].strip()
+        if not line:
+            continue
+        if line.startswith("#"):
+            parts = line.split(None, 1)
+            directive = parts[0]
+            rest = parts[1].strip() if len(parts) > 1 else ""
+            if directive == "#include":
+                match = _TOP_INCLUDE_RE.fullmatch(line)
+                if match is None:
+                    raise ValueError("top include")
+                target = match.group(1) or match.group(2)
+                # 只记录不跟随：不读外部文件、不递归。
+                includes.append(target)
+                flush_section()
+                rendered.append(f"包含 {target}（未跟随读取）")
+            elif directive in ("#ifdef", "#ifndef"):
+                if _TOP_NAME_RE.fullmatch(rest) is None:
+                    raise ValueError("top conditional name")
+                condition_seq += 1
+                if len(condition_stack) >= 32:
+                    raise ValueError("top conditional depth")
+                condition_stack.append([condition_seq, 0, False])
+            elif directive == "#else":
+                if rest or not condition_stack or condition_stack[-1][2]:
+                    raise ValueError("top else")
+                condition_stack[-1][1] = 1
+                condition_stack[-1][2] = True
+            elif directive == "#endif":
+                if rest or not condition_stack:
+                    raise ValueError("top endif")
+                condition_stack.pop()
+            elif directive == "#define":
+                fields = rest.split(None, 1)
+                if not fields or _TOP_NAME_RE.fullmatch(fields[0]) is None:
+                    raise ValueError("top define")
+                flush_section()
+                suffix = f" {fields[1]}" if len(fields) > 1 else ""
+                rendered.append(f"预处理定义 {fields[0]}{suffix}")
+            elif directive == "#undef":
+                if _TOP_NAME_RE.fullmatch(rest) is None:
+                    raise ValueError("top undef")
+            else:
+                raise ValueError("top directive")
+            continue
+        header = _TOP_SECTION_RE.fullmatch(line)
+        if header is not None:
+            name = header.group(1).lower()
+            if name not in _TOP_KNOWN_SECTIONS:
+                raise ValueError("top unknown section")
+            flush_section()
+            ctx = context()
+            if name == "defaults" or name in _TOP_FF_SECTIONS:
+                if phase != "ff":
+                    raise ValueError("top ff section order")
+                _top_check_duplicate(singletons, name, ctx)
+            elif name == "moleculetype":
+                if phase in ("system", "molecules"):
+                    raise ValueError("top moleculetype order")
+                finish_molecule()
+                phase = "molecule"
+            elif name == "system":
+                if phase == "molecules" or system_seen:
+                    raise ValueError("top system order")
+                finish_molecule()
+                phase = "system"
+                system_seen = True
+            elif name == "molecules":
+                if phase != "system" or molecules_seen:
+                    raise ValueError("top molecules order")
+                phase = "molecules"
+                molecules_seen = True
+            else:
+                if phase != "molecule" or molecule is None:
+                    raise ValueError("top subsection outside molecule")
+                if name == "atoms":
+                    if molecule["natoms"] is not None or molecule["subsections"]:
+                        raise ValueError("top atoms order")
+            section = name
+            continue
+        if line.startswith("["):
+            raise ValueError("top section header")
+        if section is None:
+            raise ValueError("top data outside section")
+        fields = line.split()
+        ctx = context()
+        if section == "defaults":
+            if section_entries or len(fields) != 5:
+                raise ValueError("top defaults fields")
+            nbfunc = _top_int(fields[0], "defaults nbfunc")
+            comb = _top_int(fields[1], "defaults comb-rule")
+            if nbfunc not in (1, 2) or comb not in (1, 2, 3):
+                raise ValueError("top defaults values")
+            if fields[2].lower() not in ("yes", "no"):
+                raise ValueError("top defaults gen-pairs")
+            if _top_float(fields[3], "defaults fudge") < 0 or (
+                _top_float(fields[4], "defaults fudge") < 0
+            ):
+                raise ValueError("top defaults fudge")
+            section_lines.append(
+                f"默认参数 非键函数 {fields[0]} 组合规则 {fields[1]} "
+                f"生成对 {fields[2].lower()} fudgeLJ {fields[3]} "
+                f"fudgeQQ {fields[4]}"
+            )
+        elif section in _TOP_FF_SECTIONS:
+            label, name_count = _TOP_FF_SECTIONS[section]
+            names = [_top_name(token) for token in fields[:name_count]]
+            if section == "atomtypes":
+                if len(fields) not in (7, 8):
+                    raise ValueError("top atomtypes fields")
+                offset = len(fields) - 7
+                atomic = _top_int(fields[1 + offset], "atomtypes atomic number")
+                if not 0 <= atomic <= 118:
+                    raise ValueError("top atomtypes atomic number range")
+                if _top_float(fields[2 + offset], "atomtypes mass") < 0:
+                    raise ValueError("top atomtypes mass")
+                _top_float(fields[3 + offset], "atomtypes charge")
+                if fields[4 + offset] not in ("A", "S", "D", "V"):
+                    raise ValueError("top atomtypes ptype")
+                if _top_float(fields[5 + offset], "atomtypes sigma") < 0:
+                    raise ValueError("top atomtypes sigma")
+                if _top_float(fields[6 + offset], "atomtypes epsilon") < 0:
+                    raise ValueError("top atomtypes epsilon")
+                _top_check_duplicate(ff_entries[section], names[0], ctx)
+                bonded = f" 键合类型 {fields[1]}" if offset else ""
+                section_lines.append(
+                    f"{label} {names[0]}{bonded} 原子序数 {fields[1 + offset]} "
+                    f"质量 {fields[2 + offset]} 电荷 {fields[3 + offset]} "
+                    f"类型 {fields[4 + offset]} sigma {fields[5 + offset]} "
+                    f"epsilon {fields[6 + offset]}"
+                )
+            elif section == "cmaptypes":
+                if len(fields) < name_count + 3:
+                    raise ValueError("top cmaptypes fields")
+                funct = _top_int(fields[name_count], "cmaptypes funct")
+                rows = _top_int(fields[name_count + 1], "cmaptypes rows")
+                cols = _top_int(fields[name_count + 2], "cmaptypes cols")
+                if funct < 1 or rows < 1 or cols < 1:
+                    raise ValueError("top cmaptypes values")
+                values = fields[name_count + 3 :]
+                if len(values) != rows * cols:
+                    raise ValueError("top cmaptypes grid")
+                for token in values:
+                    _top_float(token, "cmaptypes value")
+                _top_check_duplicate(ff_entries[section], (tuple(names), funct), ctx)
+                section_lines.append(
+                    f"{label} {'-'.join(names)} 函数 {funct} 网格 {rows}x{cols}"
+                )
+            else:
+                allowed = {
+                    "bondtypes": (5,),
+                    "constrainttypes": (4,),
+                    "angletypes": (6, 8),
+                    "dihedraltypes": (7, 8, 11),
+                    "pairtypes": (5,),
+                    "nonbond_params": (5,),
+                }[section]
+                if len(fields) not in allowed:
+                    raise ValueError(f"top {section} fields")
+                funct = _top_int(fields[name_count], f"{section} funct")
+                if funct < 1:
+                    raise ValueError(f"top {section} funct range")
+                for token in fields[name_count + 1 :]:
+                    _top_float(token, f"{section} parameter")
+                if section == "bondtypes" and (
+                    _top_float(fields[3], "bondtypes b0") < 0
+                    or _top_float(fields[4], "bondtypes kb") < 0
+                ):
+                    raise ValueError("top bondtypes values")
+                canonical = tuple(names)
+                if section in (
+                    "bondtypes",
+                    "constrainttypes",
+                    "pairtypes",
+                    "nonbond_params",
+                ):
+                    canonical = tuple(sorted(names))
+                elif section == "angletypes":
+                    canonical = (
+                        min(names[0], names[2]),
+                        names[1],
+                        max(names[0], names[2]),
+                    )
+                elif section == "dihedraltypes":
+                    canonical = min(tuple(names), tuple(reversed(names)))
+                _top_check_duplicate(ff_entries[section], (canonical, funct), ctx)
+                params = " ".join(fields[name_count + 1 :])
+                section_lines.append(
+                    f"{label} {'-'.join(names)} 函数 {funct} 参数 {params}"
+                )
+        elif section == "moleculetype":
+            if section_entries or len(fields) != 2:
+                raise ValueError("top moleculetype fields")
+            name = _top_name(fields[0])
+            nrexcl = _top_int(fields[1], "moleculetype nrexcl")
+            if not 0 <= nrexcl <= 10:
+                raise ValueError("top moleculetype nrexcl range")
+            if name in defined:
+                raise ValueError("top moleculetype duplicate")
+            defined[name] = 0
+            molecule = {
+                "name": name,
+                "natoms": None,
+                "subsections": False,
+                "seen": {},
+                "residues": {},
+                "atom_names": set(),
+                "last_resnr": 0,
+            }
+            section_lines.append(f"分子类型 {name} 排除邻居 {nrexcl}")
+        elif section == "atoms":
+            assert molecule is not None
+            if len(fields) not in (8, 11):
+                raise ValueError("top atoms fields")
+            nr = _top_int(fields[0], "atoms nr")
+            if nr != section_entries + 1:
+                raise ValueError("top atoms numbering")
+            atom_type = _top_name(fields[1])
+            resnr = _top_int(fields[2], "atoms resnr")
+            residue = _top_name(fields[3])
+            atom_name = _top_name(fields[4])
+            cgnr = _top_int(fields[5], "atoms cgnr")
+            if resnr < 1 or cgnr < 1:
+                raise ValueError("top atoms residue/charge group")
+            if resnr < int(molecule["last_resnr"]):  # type: ignore[arg-type]
+                raise ValueError("top atoms resnr order")
+            molecule["last_resnr"] = resnr
+            residues = molecule["residues"]
+            assert isinstance(residues, dict)
+            if residues.setdefault(resnr, residue) != residue:
+                raise ValueError("top atoms residue name")
+            atom_names = molecule["atom_names"]
+            assert isinstance(atom_names, set)
+            if (resnr, atom_name) in atom_names:
+                raise ValueError("top atoms name duplicate")
+            atom_names.add((resnr, atom_name))
+            _top_float(fields[6], "atoms charge")
+            if _top_float(fields[7], "atoms mass") < 0:
+                raise ValueError("top atoms mass")
+            extra = ""
+            if len(fields) == 11:
+                _top_name(fields[8])
+                _top_float(fields[9], "atoms chargeB")
+                if _top_float(fields[10], "atoms massB") < 0:
+                    raise ValueError("top atoms massB")
+                extra = f" B 态类型 {fields[8]} 电荷 {fields[9]} 质量 {fields[10]}"
+            section_lines.append(
+                f"原子 {nr} {atom_name} 类型 {atom_type} 残基 {resnr} "
+                f"{residue} 电荷组 {cgnr} 电荷 {fields[6]} 质量 {fields[7]}"
+                f"{extra}"
+            )
+            molecule["natoms"] = nr
+            defined[str(molecule["name"])] = nr
+        elif section in _TOP_SUB_SECTIONS:
+            assert molecule is not None
+            molecule["subsections"] = True
+            label, arity = _TOP_SUB_SECTIONS[section]
+            allowed = {
+                "bonds": range(3, 7),
+                "pairs": (3, 5),
+                "angles": range(4, 11),
+                "dihedrals": range(5, 12),
+                "constraints": (4,),
+            }[section]
+            if len(fields) not in allowed:
+                raise ValueError(f"top {section} fields")
+            indices = [atom_index(token) for token in fields[:arity]]
+            if len(set(indices)) != arity:
+                raise ValueError(f"top {section} index repeat")
+            funct = _top_int(fields[arity], f"{section} funct")
+            if funct < 1:
+                raise ValueError(f"top {section} funct range")
+            for token in fields[arity + 1 :]:
+                _top_float(token, f"{section} parameter")
+            if (
+                section == "constraints"
+                and _top_float(fields[3], "constraints b0") <= 0
+            ):
+                raise ValueError("top constraints b0")
+            if arity == 2:
+                canonical: object = tuple(sorted(indices))
+            elif arity == 3:
+                canonical = (
+                    min(indices[0], indices[2]),
+                    indices[1],
+                    max(indices[0], indices[2]),
+                )
+            else:
+                canonical = min(tuple(indices), tuple(reversed(indices)))
+            seen = molecule["seen"]
+            assert isinstance(seen, dict)
+            _top_check_duplicate(seen.setdefault(section, []), (canonical, funct), ctx)
+            params = " ".join(fields[arity + 1 :])
+            suffix = f" 参数 {params}" if params else ""
+            section_lines.append(
+                f"{label} {'-'.join(str(i) for i in indices)} 函数 {funct}{suffix}"
+            )
+        elif section == "exclusions":
+            assert molecule is not None
+            molecule["subsections"] = True
+            if len(fields) < 2:
+                raise ValueError("top exclusions fields")
+            indices = [atom_index(token) for token in fields]
+            if len(set(indices)) != len(indices):
+                raise ValueError("top exclusions repeat")
+            seen = molecule["seen"]
+            assert isinstance(seen, dict)
+            _top_check_duplicate(seen.setdefault(section, []), indices[0], ctx)
+            section_lines.append(
+                f"排除 原子 {indices[0]}：" + " ".join(str(i) for i in indices[1:])
+            )
+        elif section == "settles":
+            assert molecule is not None
+            molecule["subsections"] = True
+            if len(fields) != 4:
+                raise ValueError("top settles fields")
+            index = atom_index(fields[0])
+            funct = _top_int(fields[1], "settles funct")
+            if funct not in (1, 2):
+                raise ValueError("top settles funct range")
+            if _top_float(fields[2], "settles doh") <= 0 or (
+                _top_float(fields[3], "settles dhh") <= 0
+            ):
+                raise ValueError("top settles distances")
+            seen = molecule["seen"]
+            assert isinstance(seen, dict)
+            _top_check_duplicate(seen.setdefault(section, []), index, ctx)
+            section_lines.append(
+                f"SETTLE 约束 原子 {index} 函数 {funct} doh {fields[2]} dhh {fields[3]}"
+            )
+        elif section.startswith("virtual_sites"):
+            assert molecule is not None
+            molecule["subsections"] = True
+            constructors = {
+                "virtual_sites2": 2,
+                "virtual_sites3": 3,
+                "virtual_sites4": 4,
+            }.get(section)
+            if constructors is None:
+                # virtual_sitesn: site funct a1 a2 ...
+                if len(fields) < 4:
+                    raise ValueError("top virtual_sitesn fields")
+                site = atom_index(fields[0])
+                funct = _top_int(fields[1], "virtual_sitesn funct")
+                rest = [atom_index(token) for token in fields[2:]]
+                if funct < 1 or len(set([site, *rest])) != len(rest) + 1:
+                    raise ValueError("top virtual_sitesn values")
+                section_lines.append(
+                    f"虚拟位点 n 原子 {site} 函数 {funct} 构造原子 "
+                    + "-".join(str(i) for i in rest)
+                )
+            else:
+                allowed = {
+                    2: (4, 5),
+                    3: (5, 6, 7),
+                    4: range(6, 10),
+                }[constructors]
+                if len(fields) not in allowed:
+                    raise ValueError(f"top {section} fields")
+                site = atom_index(fields[0])
+                rest = [atom_index(token) for token in fields[1 : 1 + constructors]]
+                funct = _top_int(fields[1 + constructors], f"{section} funct")
+                if funct < 1 or len(set([site, *rest])) != constructors + 1:
+                    raise ValueError(f"top {section} values")
+                for token in fields[2 + constructors :]:
+                    _top_float(token, f"{section} parameter")
+                params = " ".join(fields[2 + constructors :])
+                suffix = f" 参数 {params}" if params else ""
+                section_lines.append(
+                    f"虚拟位点 {constructors} 原子 {site} 构造原子 "
+                    + "-".join(str(i) for i in rest)
+                    + f" 函数 {funct}{suffix}"
+                )
+            seen = molecule["seen"]
+            assert isinstance(seen, dict)
+            _top_check_duplicate(seen.setdefault(section, []), site, ctx)
+        elif section == "position_restraints":
+            assert molecule is not None
+            molecule["subsections"] = True
+            if len(fields) != 5:
+                raise ValueError("top position_restraints fields")
+            index = atom_index(fields[0])
+            funct = _top_int(fields[1], "position_restraints funct")
+            if funct not in (1, 2):
+                raise ValueError("top position_restraints funct range")
+            for token in fields[2:]:
+                if _top_float(token, "position_restraints fc") < 0:
+                    raise ValueError("top position_restraints fc range")
+            seen = molecule["seen"]
+            assert isinstance(seen, dict)
+            _top_check_duplicate(seen.setdefault(section, []), index, ctx)
+            section_lines.append(
+                f"位置约束 原子 {index} 函数 {funct} 力常数 "
+                f"{fields[2]} {fields[3]} {fields[4]}"
+            )
+        elif section == "system":
+            if section_entries:
+                raise ValueError("top system fields")
+            section_lines.append(f"体系 {line}")
+        elif section == "molecules":
+            if len(fields) != 2:
+                raise ValueError("top molecules fields")
+            name = _top_name(fields[0])
+            count = _top_int(fields[1], "molecules count")
+            if count < 1:
+                raise ValueError("top molecules count range")
+            seen_names = [item for item in section_lines]
+            if any(item.startswith(f"分子 {name} ") for item in seen_names):
+                raise ValueError("top molecules duplicate")
+            if name in defined:
+                suffix = ""
+            elif includes:
+                suffix = "（外部定义）"
+            else:
+                raise ValueError("top molecules undefined")
+            section_lines.append(f"分子 {name} {count} 个{suffix}")
+        else:  # pragma: no cover - 已知节全覆盖
+            raise ValueError("top section")
+        section_entries += 1
+    flush_section()
+    if condition_stack:
+        raise ValueError("top conditional unclosed")
+    finish_molecule()
+    if system_seen != molecules_seen:
+        raise ValueError("top system/molecules pair")
+    if not defined and not has_ff_content and not molecules_seen:
+        raise ValueError("top no content")
+    if not rendered:
+        raise ValueError("top empty")
+    return rendered
+
+
+def _top_lines(document: Path) -> list[str]:
+    """一份 TOP/ITP → 拓扑行（坏回空）。
+
+    .top/.itp 是 GROMACS
+    拓扑形：[ section ]
+    分节、; 注释、#include
+    等预处理行。严格对
+    账：节名合法、单例
+    节不重复（分子内子
+    节可重复合并、条目
+    不重复）、atoms 编
+    号连续、残基号/电荷/
+    质量有限、键/角/二
+    面角索引在原子范围
+    内同条不重复、
+    molecules 引用已定
+    义分子类型（有
+    #include 时外部定义
+    如实标注）。#include
+    只记录不跟随读取外
+    部文件。只渲染文本
+    不做力场计算。编码
+    走 decode_local_text
+    单点；文件封顶
+    64MiB，行/字数封顶
+    同 PRMTOP。不调外部
+    工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_TOP_LINES:
+        return []
+    if len(text) > _MAX_TOP_TEXT_CHARS:
+        return []
+    try:
+        units = _top_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"TOP 拓扑 {document.stem}", *units]
+    if len(lines) > _MAX_TOP_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_TOP_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_top(document: Path) -> list[tuple[str, str]]:
+    """展开 TOP/ITP → [(text, URL)]。
+
+    与 PRMTOP 同缓存口径
+    （ADR-1181）：拓扑
+    抽成单个纯文本 .txt
+    进 typetype-import-top
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不跟随 #include，
+    不调外部工具。行/字
+    数封顶同 PRMTOP。
+    """
+    if not document.name.lower().endswith(TOP_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-top")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "top", _top_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -116198,6 +116881,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_prmtop(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(TOP_SUFFIXES):
+            # ADR-1181：TOP 抽成单个文本进文本组
+            # （占原文件在队列中的位置）；不存在的
+            # 无从展开、不按后缀照收（同 PRMTOP）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_top(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

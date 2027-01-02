@@ -333,6 +333,7 @@ from .import_expand import (
     CIF_SUFFIXES,
     GRO_SUFFIXES,
     PRMTOP_SUFFIXES,
+    TOP_SUFFIXES,
     PSF_SUFFIXES,
     GENBANK_SUFFIXES,
     GTF_SUFFIXES,
@@ -789,7 +790,8 @@ def usage_text(version: str) -> str:
         "  CIF .cif 抽结构为文本（至多 20 个）、\n"
         "  GRO .gro 抽结构为文本（至多 20 个）、\n"
         "  PSF .psf 抽拓扑为文本（至多 20 个）、\n"
-        "  PRMTOP .prmtop/.parm7 抽拓扑为文本（至多 20 个）\n"
+        "  PRMTOP .prmtop/.parm7 抽拓扑为文本（至多 20 个）、\n"
+        "  TOP .top/.itp 抽拓扑为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -4894,6 +4896,19 @@ def _open_arg_kind(
                 "不上的文件读不出文字）"
             )
         return "prmtop", None
+    if lowered.endswith(TOP_SUFFIXES):
+        # ADR-1181：TOP 与 PRMTOP 同口径预扫分类
+        # 单点，无可抽文字/坏文件明说退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"TOP 里没有可导入的文本: {_echo(arg)}"
+                "（抽拓扑，损坏或形态对"
+                "不上的文件读不出文字）"
+            )
+        return "top", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -5339,6 +5354,7 @@ def evaluate_cli_args(
                 "gro",
                 "psf",
                 "prmtop",
+                "top",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -5930,6 +5946,8 @@ def evaluate_cli_args(
                 if kind == "psf"
                 else "PRMTOP"
                 if kind == "prmtop"
+                else "TOP"
+                if kind == "top"
                 else _KIND_LABELS[kind]
             )
             return _error(
