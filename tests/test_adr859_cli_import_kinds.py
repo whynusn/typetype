@@ -78,8 +78,9 @@ def test_cli_direct_caps_per_kind(tmp_path):
 
 
 def test_cli_unknown_and_missing_still_exit_2(tmp_path):
-    # ADR-873 起 .pdf 已认抽文字层，不支持类型例子换 .xyz。
-    bad = _touch(tmp_path / "a.xyz", "x")
+    # ADR-873 起 .pdf、ADR-1174 起 .xyz 已认抽文字，
+    # 不支持类型例子换 .unknownext。
+    bad = _touch(tmp_path / "a.unknownext", "x")
     decision = evaluate_cli_args([str(bad)], "0.0.0")
     assert decision.exit_code == 2
     assert "不支持的文件类型" in decision.stderr

@@ -3057,6 +3057,11 @@ GFA_SUFFIXES = (".gfa",)
 # name.lower().endswith；
 # 形不符整份拒绝，不调外部工具。
 PDB_SUFFIXES = (".pdb",)
+# XYZ 后缀（ADR-1174）：.xyz
+# 是分子坐标形。判定一律
+# name.lower().endswith；
+# 形不符整份拒绝，不调外部工具。
+XYZ_SUFFIXES = (".xyz",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -5126,6 +5131,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1173：夹内 PDB 同顶层口径展开，
                 # 抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_pdb(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(XYZ_SUFFIXES):
+                # ADR-1174：夹内 XYZ 同顶层口径展开，
+                # 抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_xyz(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -110644,6 +110655,266 @@ def _expand_pdb(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "pdb", _pdb_lines(document))
 
 
+# ---- XYZ 坐标展开（ADR-1174） ----
+_MAX_XYZ_LINES = 100_000
+_MAX_XYZ_TEXT_CHARS = 16_000_000
+_XYZ_COUNT_RE = re.compile(r"[1-9][0-9]*")
+_XYZ_FLOAT_RE = re.compile(
+    r"[+-]?(?:[0-9]+\.[0-9]*|\.[0-9]+|[0-9]+)(?:[eEdD][+-]?[0-9]+)?"
+)
+_XYZ_INT_RE = re.compile(r"[+-]?(?:0|[1-9][0-9]*)")
+_XYZ_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_XYZ_ELEMENTS = _PDB_ELEMENTS | {"X"}
+
+
+def _xyz_float(value: str, what: str) -> float:
+    if _XYZ_FLOAT_RE.fullmatch(value) is None:
+        raise ValueError(f"xyz {what}")
+    number = float(value.replace("D", "E").replace("d", "e"))
+    if not math.isfinite(number):
+        raise ValueError(f"xyz {what}")
+    return number
+
+
+def _xyz_element(value: str) -> None:
+    if value.upper() not in _XYZ_ELEMENTS or value != value.capitalize():
+        raise ValueError("xyz element")
+
+
+def _xyz_kv(comment: str) -> dict[str, str] | None:
+    """注释行 key=value 全解析；无等号回 None（自由文字）。"""
+    if "=" not in comment:
+        return None
+    pairs: dict[str, str] = {}
+    pos = 0
+    while pos < len(comment):
+        match = _XYZ_KEY_RE.match(comment, pos)
+        if match is None or match.end() >= len(comment):
+            raise ValueError("xyz comment key")
+        key = match.group(0)
+        if comment[match.end()] != "=" or key in pairs:
+            raise ValueError("xyz comment key")
+        pos = match.end() + 1
+        if pos < len(comment) and comment[pos] == '"':
+            end = comment.find('"', pos + 1)
+            if end < 0:
+                raise ValueError("xyz comment quote")
+            pairs[key] = comment[pos + 1 : end]
+            pos = end + 1
+        else:
+            end = pos
+            while end < len(comment) and comment[end] != " ":
+                end += 1
+            if end == pos or '"' in comment[pos:end]:
+                raise ValueError("xyz comment value")
+            pairs[key] = comment[pos:end]
+            pos = end
+        if pos < len(comment):
+            if comment[pos] != " ":
+                raise ValueError("xyz comment space")
+            pos += 1
+            if pos >= len(comment):
+                raise ValueError("xyz comment trailing")
+    return pairs
+
+
+def _xyz_columns(pairs: dict[str, str]) -> list[tuple[str, str, int]]:
+    """Properties 声明 → [(名, 型, 列数)]；无声明回默认四列。"""
+    spec = pairs.get("Properties")
+    if spec is None:
+        return [("species", "S", 1), ("pos", "R", 3)]
+    fields = spec.split(":")
+    if len(fields) % 3 or not fields:
+        raise ValueError("xyz properties")
+    columns = []
+    names = set()
+    for index in range(0, len(fields), 3):
+        name, kind, count = fields[index : index + 3]
+        if _XYZ_KEY_RE.fullmatch(name) is None or name in names:
+            raise ValueError("xyz properties name")
+        if kind not in ("S", "I", "R", "L"):
+            raise ValueError("xyz properties type")
+        if _XYZ_COUNT_RE.fullmatch(count) is None:
+            raise ValueError("xyz properties count")
+        names.add(name)
+        columns.append((name, kind, int(count)))
+    if columns[0] != ("species", "S", 1):
+        raise ValueError("xyz properties species")
+    if ("pos", "R", 3) not in columns:
+        raise ValueError("xyz properties pos")
+    return columns
+
+
+def _xyz_check_pairs(pairs: dict[str, str]) -> None:
+    lattice = pairs.get("Lattice")
+    if lattice is not None:
+        values = [_xyz_float(item, "lattice") for item in lattice.split(" ")]
+        if len(values) != 9:
+            raise ValueError("xyz lattice count")
+        a, b, c, d, e, f, g, h, i = values
+        det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+        if det == 0.0:
+            raise ValueError("xyz lattice singular")
+    pbc = pairs.get("pbc")
+    if pbc is not None and pbc.split(" ") not in (
+        ["T", "T", "T"],
+        ["T", "T", "F"],
+        ["T", "F", "T"],
+        ["T", "F", "F"],
+        ["F", "T", "T"],
+        ["F", "T", "F"],
+        ["F", "F", "T"],
+        ["F", "F", "F"],
+    ):
+        raise ValueError("xyz pbc")
+    if "energy" in pairs:
+        _xyz_float(pairs["energy"], "energy")
+
+
+def _xyz_atom(line: str, columns: list[tuple[str, str, int]]) -> str:
+    fields = line.split()
+    if len(fields) != sum(count for _, _, count in columns):
+        raise ValueError("xyz atom columns")
+    pos = 0
+    for name, kind, count in columns:
+        values = fields[pos : pos + count]
+        pos += count
+        if name == "species":
+            _xyz_element(values[0])
+        elif kind == "R":
+            for value in values:
+                _xyz_float(value, name)
+        elif kind == "I":
+            for value in values:
+                if _XYZ_INT_RE.fullmatch(value) is None:
+                    raise ValueError(f"xyz {name}")
+        elif kind == "L":
+            for value in values:
+                if value not in ("T", "F"):
+                    raise ValueError(f"xyz {name}")
+        else:
+            for value in values:
+                if not value.isprintable():
+                    raise ValueError(f"xyz {name}")
+    return " ".join(fields)
+
+
+def _xyz_parse(text: str) -> list[str]:
+    lines = text.splitlines()
+    if not lines:
+        raise ValueError("xyz empty")
+    units: list[str] = []
+    index = 0
+    frame = 0
+    while index < len(lines):
+        frame += 1
+        count_line = lines[index].strip()
+        if _XYZ_COUNT_RE.fullmatch(count_line) is None:
+            raise ValueError("xyz count")
+        count = int(count_line)
+        if index + 2 + count > len(lines):
+            raise ValueError("xyz truncated")
+        comment = lines[index + 1].strip()
+        if comment and not all(ch.isprintable() or ch == " " for ch in comment):
+            raise ValueError("xyz comment chars")
+        if "\t" in lines[index + 1]:
+            raise ValueError("xyz comment tab")
+        pairs = _xyz_kv(" ".join(comment.split()))
+        columns = [("species", "S", 1), ("pos", "R", 3)]
+        if pairs is not None:
+            _xyz_check_pairs(pairs)
+            columns = _xyz_columns(pairs)
+        units.append(f"帧 {frame}：{count} 个原子")
+        if comment:
+            units.append(" ".join(comment.split()))
+        for offset in range(count):
+            units.append(_xyz_atom(lines[index + 2 + offset], columns))
+        index += 2 + count
+    return units
+
+
+def _xyz_lines(document: Path) -> list[str]:
+    """一份 XYZ → 坐标行（坏回空）。
+
+    .xyz 是分子坐标形：
+    每帧原子数行、注释
+    行、逐原子元素加三
+    坐标，多帧拼接；扩
+    展形注释带 Lattice/
+    Properties/pbc 等
+    key=value。严格对
+    账：帧头计数与原子
+    行数相等、元素符号
+    大小写与元素表对
+    账、坐标有限浮点、
+    Properties 首列
+    species:S:1 且含
+    pos:R:3、原子行列
+    数与声明相等且逐列
+    按型校验、Lattice
+    九数行列式非零、
+    pbc 三值、energy
+    浮点，注释含等号必
+    须整行 key=value
+    解析、键不重名。逐
+    行渲染（多空格压
+    一），只渲染不做结
+    构计算。编码走
+    decode_local_text
+    单点；文件封顶
+    64MiB，行/字数封顶
+    同 PDB。不调外部
+    工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_XYZ_LINES:
+        return []
+    if len(text) > _MAX_XYZ_TEXT_CHARS:
+        return []
+    try:
+        units = _xyz_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"XYZ 坐标 {document.stem}", *units]
+    if len(lines) > _MAX_XYZ_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_XYZ_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_xyz(document: Path) -> list[tuple[str, str]]:
+    """展开 XYZ → [(text, URL)]。
+
+    与 PDB 同缓存口径
+    （ADR-1174）：坐标
+    抽成单个纯文本 .txt
+    进 typetype-import-xyz
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。
+    行/字数封顶同 PDB。
+    """
+    if not document.name.lower().endswith(XYZ_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-xyz")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "xyz", _xyz_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -113699,6 +113970,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_pdb(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(XYZ_SUFFIXES):
+            # ADR-1174：XYZ 抽成单个文本进文本组
+            # （占原文件在队列中的位置）；不存在的
+            # 无从展开、不按后缀照收（同 PDB）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_xyz(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
