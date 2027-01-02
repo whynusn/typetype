@@ -324,6 +324,7 @@ from .import_expand import (
     SAM_SUFFIXES,
     GFF3_SUFFIXES,
     BED_SUFFIXES,
+    GENBANK_SUFFIXES,
     GTF_SUFFIXES,
     TEXTGRID_SUFFIXES,
     TRN_SUFFIXES,
@@ -767,7 +768,8 @@ def usage_text(version: str) -> str:
         "  SAM .sam 抽比对为文本（至多 20 个）、\n"
         "  GFF3 .gff3 抽标注为文本（至多 20 个）、\n"
         "  BED .bed 抽区间为文本（至多 20 个）、\n"
-        "  GTF .gtf 抽注释为文本（至多 20 个）\n"
+        "  GTF .gtf 抽注释为文本（至多 20 个）、\n"
+        "  GenBank .gb/.gbk 抽序列为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -4729,6 +4731,19 @@ def _open_arg_kind(
                 "不上的文件读不出文字）"
             )
         return "gtf", None
+    if lowered.endswith(GENBANK_SUFFIXES):
+        # ADR-1170：GenBank 与 GTF 同口径预扫分类
+        # 单点，无可抽文字/坏文件明说退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"GenBank 里没有可导入的文本: {_echo(arg)}"
+                "（抽序列，损坏或形态对"
+                "不上的文件读不出文字）"
+            )
+        return "genbank", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -5163,6 +5178,7 @@ def evaluate_cli_args(
                 "gff3",
                 "bed",
                 "gtf",
+                "genbank",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -5732,6 +5748,8 @@ def evaluate_cli_args(
                 if kind == "bed"
                 else "GTF"
                 if kind == "gtf"
+                else "GenBank"
+                if kind == "genbank"
                 else _KIND_LABELS[kind]
             )
             return _error(

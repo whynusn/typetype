@@ -3037,6 +3037,11 @@ BED_SUFFIXES = (".bed",)
 # .endswith；形不符整份拒绝，不调
 # 外部工具。
 GTF_SUFFIXES = (".gtf",)
+# GenBank 后缀（ADR-1170）：.gb/.gbk
+# 是序列记录形。判定一律
+# name.lower().endswith；形不符整份
+# 拒绝，不调外部工具。
+GENBANK_SUFFIXES = (".gb", ".gbk")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -5082,6 +5087,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1169：夹内 GTF 同顶层口径展开，
                 # 抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_gtf(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(GENBANK_SUFFIXES):
+                # ADR-1170：夹内 GenBank 同顶层口径展开，
+                # 抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_genbank(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -109324,6 +109335,226 @@ def _expand_gtf(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "gtf", _gtf_lines(document))
 
 
+# ---- GenBank 序列展开（ADR-1170） ----
+_MAX_GENBANK_LINES = 100_000
+_MAX_GENBANK_TEXT_CHARS = 16_000_000
+_GENBANK_LOCUS_RE = re.compile(
+    r"LOCUS +([A-Za-z0-9_.\-]+) +([0-9]+) bp"
+    r"(?: +([A-Za-z][A-Za-z0-9\-]*))?"
+    r"(?: +(linear|circular))?"
+    r"(?: +([A-Z]{3}))?"
+    r" +([0-9]{2}-[A-Z]{3}-[0-9]{4})"
+)
+_GENBANK_HEADER_RE = re.compile(r"([A-Z][A-Z0-9 ]*?)(?: {2,}(.*))?")
+_GENBANK_FEATURE_RE = re.compile(r" {5}([A-Za-z][A-Za-z0-9_\-]*) {2,}(\S.*)")
+_GENBANK_QUALIFIER_RE = re.compile(r" {21}/([A-Za-z][A-Za-z0-9_\-]*)(?:=(.*))?")
+_GENBANK_SEQ_RE = re.compile(r" *([0-9]+) ((?:[A-Za-z]+ )*[A-Za-z]+)")
+_GENBANK_BASES_RE = re.compile(r"[A-Za-z]+")
+
+
+def _genbank_printable(value: str) -> bool:
+    """可打印、无首尾/双空格。"""
+    return (
+        bool(value)
+        and value.isprintable()
+        and value == value.strip()
+        and "  " not in value
+    )
+
+
+def _genbank_record(lines: list[str], start: int) -> tuple[list[str], int]:
+    """一条 GenBank 记录 → (渲染行, 下一条下标)。"""
+    match = _GENBANK_LOCUS_RE.fullmatch(lines[start])
+    if match is None:
+        raise ValueError("genbank locus")
+    length_field = match.group(2)
+    if len(length_field) > 1 and length_field.startswith("0"):
+        raise ValueError("genbank locus length")
+    declared = int(length_field)
+    if declared < 1:
+        raise ValueError("genbank locus length")
+    units = [lines[start]]
+    index = start + 1
+    # 头部：关键词行或缩进续行，直到 FEATURES。
+    saw_definition = False
+    saw_accession = False
+    while (
+        index < len(lines)
+        and lines[index] != "FEATURES             Location/Qualifiers"
+    ):
+        line = lines[index]
+        if line.startswith("LOCUS") or line in ("ORIGIN", "//"):
+            raise ValueError("genbank header end")
+        if line.startswith(" "):
+            stripped = line.strip()
+            if not stripped or not stripped.isprintable():
+                raise ValueError("genbank header continuation")
+        else:
+            head = _GENBANK_HEADER_RE.fullmatch(line)
+            if head is None:
+                raise ValueError("genbank header")
+            keyword = head.group(1).strip()
+            rest = head.group(2)
+            if rest is not None and not _genbank_printable(rest):
+                raise ValueError("genbank header value")
+            if keyword == "DEFINITION":
+                saw_definition = True
+            elif keyword == "ACCESSION":
+                saw_accession = True
+        units.append(line.strip())
+        index += 1
+    if index >= len(lines) or not saw_definition or not saw_accession:
+        raise ValueError("genbank header required")
+    units.append("FEATURES")
+    index += 1
+    features = 0
+    while index < len(lines) and lines[index] != "ORIGIN":
+        line = lines[index]
+        feature = _GENBANK_FEATURE_RE.fullmatch(line)
+        if feature is not None:
+            if not _genbank_printable(feature.group(2)):
+                raise ValueError("genbank feature location")
+            units.append(f"{feature.group(1)} {feature.group(2)}")
+            features += 1
+            index += 1
+            continue
+        qualifier = _GENBANK_QUALIFIER_RE.fullmatch(line)
+        if qualifier is not None and features:
+            value = qualifier.group(2)
+            if value is not None and not _genbank_printable(value):
+                raise ValueError("genbank qualifier value")
+            units.append(line.strip())
+            index += 1
+            continue
+        if (
+            line.startswith(" " * 21)
+            and features
+            and _genbank_printable(line.strip())
+            and not line[21:].startswith("/")
+        ):
+            # 限定符值或位置的续行。
+            units.append(line.strip())
+            index += 1
+            continue
+        raise ValueError("genbank feature line")
+    if index >= len(lines) or not features:
+        raise ValueError("genbank features required")
+    units.append("ORIGIN")
+    index += 1
+    bases = 0
+    expected_pos = 1
+    while index < len(lines) and lines[index] != "//":
+        seq = _GENBANK_SEQ_RE.fullmatch(lines[index])
+        if seq is None:
+            raise ValueError("genbank sequence line")
+        if int(seq.group(1)) != expected_pos:
+            raise ValueError("genbank sequence position")
+        groups = seq.group(2).split(" ")
+        if any(len(group) > 10 for group in groups):
+            raise ValueError("genbank sequence group")
+        chunk = "".join(groups)
+        if _GENBANK_BASES_RE.fullmatch(chunk) is None:
+            raise ValueError("genbank sequence bases")
+        bases += len(chunk)
+        expected_pos += len(chunk)
+        units.append(f"{seq.group(1)} {seq.group(2)}")
+        index += 1
+    if index >= len(lines) or bases != declared:
+        raise ValueError("genbank sequence length")
+    units.append("//")
+    return units, index + 1
+
+
+def _genbank_parse(text: str) -> list[str]:
+    """GenBank 文本 → 序列行（坏抛 ValueError）。"""
+    lines = [raw.rstrip("\r") for raw in text.splitlines()]
+    if not lines or any(not line or line != line.rstrip() for line in lines):
+        raise ValueError("genbank blank line")
+    units: list[str] = []
+    index = 0
+    records = 0
+    while index < len(lines):
+        record, index = _genbank_record(lines, index)
+        units.extend(record)
+        records += 1
+    if not records:
+        raise ValueError("genbank no record")
+    return units
+
+
+def _genbank_lines(document: Path) -> list[str]:
+    """一份 GenBank → 序列行（坏回空）。
+
+    .gb/.gbk 是序列记录
+    形：LOCUS 头行、头部
+    关键词（DEFINITION/
+    ACCESSION 必备）、
+    FEATURES 特征与限定
+    符、ORIGIN 序列、//
+    终结，可多条。严格对
+    账：LOCUS 声明长度与
+    ORIGIN 碱基数相等、序
+    列行位置连续、特征至
+    少一条、空行整份拒
+    绝。逐行渲染去缩进后
+    的头/特征/限定符/序
+    列，只渲染不做翻译。
+    编码走
+    decode_local_text 单
+    点；文件封顶 64MiB，
+    行/字数封顶同 GTF。不
+    调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_GENBANK_LINES:
+        return []
+    if len(text) > _MAX_GENBANK_TEXT_CHARS:
+        return []
+    try:
+        units = _genbank_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"GenBank 序列句 {document.stem}", *units]
+    if len(lines) > _MAX_GENBANK_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_GENBANK_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_genbank(document: Path) -> list[tuple[str, str]]:
+    """展开 GenBank → [(text, URL)]。
+
+    与 GTF 同缓存口径
+    （ADR-1170）：序列抽
+    成单个纯文本 .txt 进
+    typetype-import-
+    genbank 缓存；坏文件/
+    形态对不上回 []，调用
+    方按空包承接。只读本
+    地文件，不调外部工
+    具。行/字数封顶同
+    GTF。
+    """
+    if not document.name.lower().endswith(GENBANK_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-genbank")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "genbank", _genbank_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -112343,6 +112574,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_gtf(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(GENBANK_SUFFIXES):
+            # ADR-1170：GenBank 抽成单个文本进文本组
+            # （占原文件在队列中的位置）；不存在的
+            # 无从展开、不按后缀照收（同 GTF）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_genbank(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
