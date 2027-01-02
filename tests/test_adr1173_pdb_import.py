@@ -311,7 +311,7 @@ def test_text_dialog_pdb_expands_and_filter_lists_it(tmp_path):
     bridge.openTextFileDialog()
 
     assert (
-        "*.gfa *.pdb *.xyz *.mol *.sdf *.mol2 *.cif *.gro *.psf *.prmtop *.parm7 *.top *.itp *.txt.gz"
+        "*.gfa *.pdb *.xyz *.mol *.sdf *.mol2 *.cif *.gro *.psf *.prmtop *.parm7 *.top *.itp *.inpcrd *.rst7 *.txt.gz"
         in _FakeFileDialog.filters[0]
     )
     assert [Path(file_url_to_path(u) or u).name for u in previews] == ["demo.txt"]

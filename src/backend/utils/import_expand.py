@@ -3097,6 +3097,11 @@ PRMTOP_SUFFIXES = (".prmtop", ".parm7")
 # 一律 name.lower().endswith；
 # 形不符整份拒绝，不调外部工具。
 TOP_SUFFIXES = (".top", ".itp")
+# INPCRD 后缀（ADR-1182）：.inpcrd/.rst7
+# 是 Amber 坐标重启形。判定
+# 一律 name.lower().endswith；
+# 形不符整份拒绝，不调外部工具。
+INPCRD_SUFFIXES = (".inpcrd", ".rst7")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -5214,6 +5219,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1181：夹内 TOP 同顶层口径展开，
                 # 抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_top(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(INPCRD_SUFFIXES):
+                # ADR-1182：夹内 INPCRD 同顶层口径展开，
+                # 抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_inpcrd(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -113763,6 +113774,203 @@ def _expand_top(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "top", _top_lines(document))
 
 
+# ---- INPCRD 坐标展开（ADR-1182） ----
+_MAX_INPCRD_LINES = 100_000
+_MAX_INPCRD_TEXT_CHARS = 16_000_000
+_INPCRD_FLOAT_RE = re.compile(
+    r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eEdD][+-]?[0-9]+)?"
+)
+
+
+def _inpcrd_float(token: str) -> float:
+    """INPCRD 数值字段 → 有限浮点（形不符抛错）。"""
+    if _INPCRD_FLOAT_RE.fullmatch(token) is None:
+        raise ValueError("inpcrd number shape")
+    value = float(token.replace("D", "E").replace("d", "e"))
+    if not math.isfinite(value):
+        raise ValueError("inpcrd number finite")
+    return value
+
+
+def _inpcrd_data_line(line: str) -> list[str]:
+    """一行定列数据 → 字段表（每行至多 6 个 12 列字段）。"""
+    if not line.strip() or len(line) > 72:
+        raise ValueError("inpcrd data line")
+    fields = []
+    for start in range(0, len(line), 12):
+        token = line[start : start + 12].strip()
+        if not token:
+            raise ValueError("inpcrd blank field")
+        _inpcrd_float(token)
+        fields.append(token)
+    if not 1 <= len(fields) <= 6:
+        raise ValueError("inpcrd field count")
+    return fields
+
+
+def _inpcrd_section(
+    rows: list[list[str]], start: int, count: int
+) -> tuple[list[str], int]:
+    """自 start 取 count 个定列值的整节，返回 (值表, 下一行)。"""
+    values: list[str] = []
+    index = start
+    while len(values) < count:
+        if index >= len(rows):
+            raise ValueError("inpcrd section short")
+        row = rows[index]
+        want = min(6, count - len(values))
+        if len(row) != want:
+            raise ValueError("inpcrd section row width")
+        values.extend(row)
+        index += 1
+    return values, index
+
+
+def _inpcrd_parse(text: str) -> list[str]:
+    """INPCRD 全文 → 渲染行（形不符抛 ValueError）。
+
+    形：首行标题、次行原子数
+    [时间]、其后坐标节（每原
+    子 3 值、6F12.7 定列）、
+    可选速度节（同坐标节）、
+    可选盒子行（3 边长或 3 边
+    长 + 3 角）。各节行数与原
+    子数严格对账：坐标节之后
+    只剩一行 3/6 值时作盒子
+    （小体系速度节与盒子行同
+    形时以盒子为准）；多余行、
+    空行、非有限数整份拒绝。
+    netCDF 二进制重启形不认。
+    只渲染不做动力学计算。
+    """
+    lines = text.splitlines()
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if len(lines) < 3:
+        raise ValueError("inpcrd too short")
+    title = lines[0].strip()
+    if any(not char.isprintable() for char in title):
+        raise ValueError("inpcrd title")
+    head = lines[1].split()
+    if not 1 <= len(head) <= 2 or not head[0].isdigit():
+        raise ValueError("inpcrd head")
+    natom = int(head[0])
+    if not 1 <= natom <= 90_000:
+        raise ValueError("inpcrd natom")
+    time_token = head[1] if len(head) == 2 else ""
+    if time_token and _inpcrd_float(time_token) < 0:
+        raise ValueError("inpcrd time")
+    rows = [_inpcrd_data_line(line) for line in lines[2:]]
+    coords, index = _inpcrd_section(rows, 0, 3 * natom)
+    velocities: list[str] = []
+    box: list[str] = []
+    rest = rows[index:]
+    if len(rest) == 1 and len(rest[0]) in (3, 6):
+        box = rest[0]
+    elif rest:
+        velocities, index = _inpcrd_section(rows, index, 3 * natom)
+        rest = rows[index:]
+        if len(rest) == 1 and len(rest[0]) in (3, 6):
+            box = rest[0]
+        elif rest:
+            raise ValueError("inpcrd trailing rows")
+    if box:
+        lengths = [_inpcrd_float(token) for token in box[:3]]
+        if any(value <= 0 for value in lengths):
+            raise ValueError("inpcrd box lengths")
+        if len(box) == 6:
+            angles = [_inpcrd_float(token) for token in box[3:]]
+            if any(not 0 < value < 180 for value in angles):
+                raise ValueError("inpcrd box angles")
+    rendered: list[str] = []
+    if title:
+        rendered.append(f"标题 {title}")
+    rendered.append(f"原子 {natom} 个")
+    if time_token:
+        rendered.append(f"时间 {time_token}")
+    for atom in range(natom):
+        xyz = " ".join(coords[3 * atom : 3 * atom + 3])
+        line = f"原子 {atom + 1} 坐标 {xyz}"
+        if velocities:
+            vxyz = " ".join(velocities[3 * atom : 3 * atom + 3])
+            line += f" 速度 {vxyz}"
+        rendered.append(line)
+    if box:
+        rendered.append(f"盒子 边 {' '.join(box[:3])}")
+        if len(box) == 6:
+            rendered[-1] += f" 角度 {' '.join(box[3:])}"
+    return rendered
+
+
+def _inpcrd_lines(document: Path) -> list[str]:
+    """一份 INPCRD → 坐标行（坏回空）。
+
+    .inpcrd/.rst7 是
+    Amber 坐标重启形：
+    标题行、原子数[时
+    间]行、6F12.7 定列
+    坐标节、可选速度节
+    与盒子行。严格对账
+    各节行数与原子数、
+    数值有限、盒子边长
+    为正角度在 (0,180)。
+    逐原子渲染坐标（与
+    速度），只渲染不做
+    动力学计算。编码走
+    decode_local_text 单
+    点；文件封顶 64MiB，
+    行/字数封顶同 TOP。
+    不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_INPCRD_LINES:
+        return []
+    if len(text) > _MAX_INPCRD_TEXT_CHARS:
+        return []
+    try:
+        units = _inpcrd_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"INPCRD 坐标 {document.stem}", *units]
+    if len(lines) > _MAX_INPCRD_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_INPCRD_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_inpcrd(document: Path) -> list[tuple[str, str]]:
+    """展开 INPCRD → [(text, URL)]。
+
+    与 TOP 同缓存口径
+    （ADR-1182）：坐标
+    抽成单个纯文本 .txt
+    进 typetype-import-inpcrd
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地
+    文件，不调外部工具。
+    行/字数封顶同 TOP。
+    """
+    if not document.name.lower().endswith(INPCRD_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-inpcrd")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "inpcrd", _inpcrd_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -116890,6 +117098,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_top(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(INPCRD_SUFFIXES):
+            # ADR-1182：INPCRD 抽成单个文本进文本组
+            # （占原文件在队列中的位置）；不存在的
+            # 无从展开、不按后缀照收（同 TOP）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_inpcrd(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
