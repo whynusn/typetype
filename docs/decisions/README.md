@@ -1201,6 +1201,7 @@
 | 1182 | [INPCRD .inpcrd/.rst7 导入](./1182-inpcrd-import.md) | 2027-01-02 | accepted |
 | 1183 | [LAMMPS .lammpstrj/.dump 导入](./1183-lammps-import.md) | 2027-01-02 | accepted |
 | 1184 | [POSCAR .poscar/.contcar 导入](./1184-poscar-import.md) | 2027-01-02 | accepted |
+| 1185 | [XSF .xsf 导入](./1185-xsf-import.md) | 2027-01-02 | accepted |
 
 ---
 

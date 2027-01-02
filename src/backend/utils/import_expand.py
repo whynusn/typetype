@@ -3112,6 +3112,11 @@ LAMMPS_SUFFIXES = (".lammpstrj", ".dump")
 # 一律 name.lower().endswith；
 # 形不符整份拒绝，不调外部工具。
 POSCAR_SUFFIXES = (".poscar", ".contcar")
+# XSF 后缀（ADR-1185）：.xsf 是 XCrySDen
+# 结构形。判定一律
+# name.lower().endswith；形不符整份
+# 拒绝，不调外部工具。
+XSF_SUFFIXES = (".xsf",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -5247,6 +5252,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1184：夹内 POSCAR 同顶层口径展开，
                 # 抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_poscar(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(XSF_SUFFIXES):
+                # ADR-1185：夹内 XSF 同顶层口径展开，
+                # 抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_xsf(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -114529,6 +114540,300 @@ def _expand_poscar(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "poscar", _poscar_lines(document))
 
 
+# ---- XSF 结构展开（ADR-1185） ----
+_MAX_XSF_LINES = 100_000
+_MAX_XSF_TEXT_CHARS = 16_000_000
+_XSF_FLOAT_RE = re.compile(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eEdD][+-]?[0-9]+)?")
+_XSF_ELEMENTS = tuple(
+    (
+        "H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn "
+        "Fe Co Ni Cu Zn Ga Ge As Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag "
+        "Cd In Sn Sb Te I Xe Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm "
+        "Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th Pa "
+        "U Np Pu Am Cm Bk Cf Es Fm Md No Lr Rf Db Sg Bh Hs Mt Ds Rg Cn Nh "
+        "Fl Mc Lv Ts Og"
+    ).split()
+)
+_XSF_TYPES = {
+    "crystal": "晶体",
+    "molecule": "分子",
+    "slab": "薄层",
+    "polymer": "聚合物",
+}
+_XSF_KEYWORDS = frozenset(
+    ("animsteps", "primvec", "convvec", "primcoord", "atoms", *_XSF_TYPES)
+)
+
+
+def _xsf_float(token: str) -> float:
+    """XSF 数值字段 → 有限浮点（形不符抛错）。"""
+    if _XSF_FLOAT_RE.fullmatch(token) is None:
+        raise ValueError("xsf number shape")
+    value = float(token.replace("D", "E").replace("d", "e"))
+    if not math.isfinite(value):
+        raise ValueError("xsf number finite")
+    return value
+
+
+def _xsf_count(token: str) -> int:
+    """XSF 计数字段 → 非负整数（形不符抛错）。"""
+    if re.fullmatch(r"[0-9]+", token) is None:
+        raise ValueError("xsf count shape")
+    return int(token)
+
+
+def _xsf_vec(tokens: list[str]) -> list[float]:
+    """三数值字段 → 三维向量（行宽/形不符抛错）。"""
+    if len(tokens) != 3:
+        raise ValueError("xsf vec width")
+    return [_xsf_float(token) for token in tokens]
+
+
+def _xsf_atom(tokens: list[str], pos: int) -> str:
+    """一行原子字段 → 渲染行（形不符抛错）。"""
+    if len(tokens) not in (4, 7):
+        raise ValueError("xsf atom width")
+    head = tokens[0]
+    if head in _XSF_ELEMENTS:
+        element = head
+    elif re.fullmatch(r"[0-9]+", head) and 1 <= int(head) <= len(_XSF_ELEMENTS):
+        element = _XSF_ELEMENTS[int(head) - 1]
+    else:
+        raise ValueError("xsf element shape")
+    _xsf_vec(tokens[1:4])
+    line = f"原子 {pos} {element} {' '.join(tokens[1:4])}"
+    if len(tokens) == 7:
+        _xsf_vec(tokens[4:7])
+        line += f" 力 {' '.join(tokens[4:7])}"
+    return line
+
+
+def _xsf_parse(text: str) -> list[str]:
+    """XSF 全文 → 渲染行（形不符抛 ValueError）。
+
+    形：可选 ANIMSTEPS 与
+    类型行（CRYSTAL/
+    MOLECULE/SLAB/
+    POLYMER，两序皆可），
+    其后逐帧可选 PRIMVEC/
+    CONVVEC（三行晶格，
+    行列式非零）与必填
+    PRIMCOORD（计数行 +
+    逐原子对账）或 ATOMS
+    （逐行至空行/注释/关
+    键字）；原子首字段为
+    元素符号或原子序数
+    1–118，坐标三数值、
+    可选力三数值。注释行
+    （# 起）与空行只在段
+    间出现并渲染注释；体
+    数据段等未知关键字、
+    帧号不符、数值有限性
+    不符整份拒绝。只渲染
+    不做结构计算。
+    """
+    lines = text.splitlines()
+    rendered: list[str] = []
+    index = 0
+
+    def skip_trivia() -> None:
+        nonlocal index
+        while index < len(lines):
+            stripped = lines[index].strip()
+            if not stripped:
+                index += 1
+            elif stripped.startswith("#"):
+                note = stripped.lstrip("#").strip()
+                if note:
+                    rendered.append(f"注释 {note}")
+                index += 1
+            else:
+                return
+
+    def header(frame: int, animated: bool) -> tuple[str, list[str]]:
+        nonlocal index
+        if index >= len(lines):
+            raise ValueError("xsf section short")
+        tokens = lines[index].split()
+        keyword = tokens[0].casefold()
+        if keyword not in _XSF_KEYWORDS:
+            raise ValueError("xsf keyword shape")
+        rest = tokens[1:]
+        if keyword in ("primvec", "convvec", "primcoord", "atoms"):
+            if animated and len(rest) != 1:
+                raise ValueError("xsf frame number missing")
+            if len(rest) > 1:
+                raise ValueError("xsf header width")
+            if rest and _xsf_count(rest[0]) != frame:
+                raise ValueError("xsf frame number mismatch")
+        index += 1
+        return keyword, rest
+
+    skip_trivia()
+    frames = 1
+    animated = False
+    kind = ""
+    for _ in range(2):
+        if index >= len(lines):
+            break
+        tokens = lines[index].split()
+        keyword = tokens[0].casefold()
+        if keyword == "animsteps" and not animated:
+            if len(tokens) != 2:
+                raise ValueError("xsf animsteps width")
+            frames = _xsf_count(tokens[1])
+            if frames < 1 or frames > 10_000:
+                raise ValueError("xsf animsteps range")
+            animated = True
+            index += 1
+            rendered.append(f"动画帧数 {frames}")
+        elif keyword in _XSF_TYPES and not kind:
+            if len(tokens) != 1:
+                raise ValueError("xsf type width")
+            kind = keyword
+            index += 1
+            rendered.append(f"类型 {_XSF_TYPES[keyword]}")
+        else:
+            break
+        skip_trivia()
+    for frame in range(1, frames + 1):
+        skip_trivia()
+        if animated:
+            rendered.append(f"帧 {frame}")
+        seen_vec = False
+        for _ in range(2):
+            if index >= len(lines):
+                break
+            keyword = lines[index].split()[0].casefold()
+            if keyword not in ("primvec", "convvec"):
+                break
+            header(frame, animated)
+            if index + 3 > len(lines):
+                raise ValueError("xsf lattice short")
+            rows = [lines[index + row].split() for row in range(3)]
+            vecs = [_xsf_vec(row) for row in rows]
+            (a, b, c) = vecs
+            det = (
+                a[0] * (b[1] * c[2] - b[2] * c[1])
+                - a[1] * (b[0] * c[2] - b[2] * c[0])
+                + a[2] * (b[0] * c[1] - b[1] * c[0])
+            )
+            if det == 0 or not math.isfinite(det):
+                raise ValueError("xsf lattice singular")
+            label = "晶格" if keyword == "primvec" else "常规晶格"
+            for axis, row in zip("abc", rows, strict=True):
+                rendered.append(f"{label} {axis} {' '.join(row)}")
+            index += 3
+            seen_vec = True
+            skip_trivia()
+        if kind == "crystal" and not seen_vec:
+            raise ValueError("xsf crystal lattice missing")
+        keyword, _rest = header(frame, animated)
+        if keyword == "primcoord":
+            if index >= len(lines):
+                raise ValueError("xsf primcoord short")
+            counts = lines[index].split()
+            if len(counts) != 2:
+                raise ValueError("xsf primcoord count width")
+            natom = _xsf_count(counts[0])
+            _xsf_count(counts[1])
+            if natom < 1 or natom > 90_000:
+                raise ValueError("xsf natom range")
+            index += 1
+            if index + natom > len(lines):
+                raise ValueError("xsf atoms short")
+            rendered.append(f"原子数 {natom}")
+            for offset in range(natom):
+                rendered.append(_xsf_atom(lines[index + offset].split(), offset + 1))
+            index += natom
+        elif keyword == "atoms":
+            atoms: list[str] = []
+            while index < len(lines):
+                stripped = lines[index].strip()
+                if not stripped or stripped.startswith("#"):
+                    break
+                if stripped.split()[0].casefold() in _XSF_KEYWORDS:
+                    break
+                atoms.append(_xsf_atom(stripped.split(), len(atoms) + 1))
+                index += 1
+            if not atoms or len(atoms) > 90_000:
+                raise ValueError("xsf atoms range")
+            rendered.append(f"原子数 {len(atoms)}")
+            rendered.extend(atoms)
+        else:
+            raise ValueError("xsf coord section missing")
+    skip_trivia()
+    if index != len(lines):
+        raise ValueError("xsf trailing")
+    return rendered
+
+
+def _xsf_lines(document: Path) -> list[str]:
+    """一份 XSF → 结构行（坏回空）。
+
+    .xsf 是 XCrySDen 结
+    构形：类型/动画帧数、
+    晶格与逐原子坐标（可
+    带力）。严格对账帧数、
+    帧号、晶格非奇异与原
+    子行数，数值有限；逐
+    条渲染类型/晶格/原子，
+    只渲染不做结构计算。
+    编码走 decode_local_
+    text 单点；文件封顶
+    64MiB，行/字数封顶同
+    POSCAR。不调外部工
+    具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_XSF_LINES:
+        return []
+    if len(text) > _MAX_XSF_TEXT_CHARS:
+        return []
+    try:
+        units = _xsf_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"XSF 结构 {document.stem}", *units]
+    if len(lines) > _MAX_XSF_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_XSF_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_xsf(document: Path) -> list[tuple[str, str]]:
+    """展开 XSF → [(text, URL)]。
+
+    与 POSCAR 同缓存口径
+    （ADR-1185）：结构抽
+    成单个纯文本 .txt 进
+    typetype-import-xsf
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。行/
+    字数封顶同 POSCAR。
+    """
+    if not document.name.lower().endswith(XSF_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-xsf")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "xsf", _xsf_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -117683,6 +117988,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_poscar(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(XSF_SUFFIXES):
+            # ADR-1185：XSF 抽成单个文本进文本组
+            # （占原文件在队列中的位置）；不存在的
+            # 无从展开、不按后缀照收（同 POSCAR）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_xsf(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
