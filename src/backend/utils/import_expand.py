@@ -3107,6 +3107,11 @@ INPCRD_SUFFIXES = (".inpcrd", ".rst7")
 # 一律 name.lower().endswith；
 # 形不符整份拒绝，不调外部工具。
 LAMMPS_SUFFIXES = (".lammpstrj", ".dump")
+# POSCAR 后缀（ADR-1184）：.poscar/.contcar
+# 是 VASP 结构形。判定
+# 一律 name.lower().endswith；
+# 形不符整份拒绝，不调外部工具。
+POSCAR_SUFFIXES = (".poscar", ".contcar")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -5236,6 +5241,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1183：夹内 LAMMPS 同顶层口径展开，
                 # 抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_lammps(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(POSCAR_SUFFIXES):
+                # ADR-1184：夹内 POSCAR 同顶层口径展开，
+                # 抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_poscar(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -114258,6 +114269,266 @@ def _expand_lammps(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "lammps", _lammps_lines(document))
 
 
+# ---- POSCAR 结构展开（ADR-1184） ----
+_MAX_POSCAR_LINES = 100_000
+_MAX_POSCAR_TEXT_CHARS = 16_000_000
+_POSCAR_FLOAT_RE = re.compile(
+    r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eEdD][+-]?[0-9]+)?"
+)
+_POSCAR_ELEMENTS = frozenset(
+    (
+        "H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn "
+        "Fe Co Ni Cu Zn Ga Ge As Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag "
+        "Cd In Sn Sb Te I Xe Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm "
+        "Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th Pa "
+        "U Np Pu Am Cm Bk Cf Es Fm Md No Lr Rf Db Sg Bh Hs Mt Ds Rg Cn Nh "
+        "Fl Mc Lv Ts Og"
+    ).split()
+)
+_POSCAR_DIRECT = frozenset(("direct", "d"))
+_POSCAR_CARTESIAN = frozenset(("cartesian", "kartesian", "c", "k"))
+_POSCAR_SELECTIVE = frozenset(("selective dynamics", "selective", "s"))
+
+
+def _poscar_float(token: str) -> float:
+    """POSCAR 数值字段 → 有限浮点（形不符抛错）。"""
+    if _POSCAR_FLOAT_RE.fullmatch(token) is None:
+        raise ValueError("poscar number shape")
+    value = float(token.replace("D", "E").replace("d", "e"))
+    if not math.isfinite(value):
+        raise ValueError("poscar number finite")
+    return value
+
+
+def _poscar_count(token: str) -> int:
+    """POSCAR 原子数字段 → 正整数（形不符抛错）。"""
+    if re.fullmatch(r"[0-9]+", token) is None:
+        raise ValueError("poscar count shape")
+    value = int(token)
+    if value < 1:
+        raise ValueError("poscar count range")
+    return value
+
+
+def _poscar_vec(tokens: list[str]) -> list[float]:
+    """三数值字段 → 三维向量（行宽/形不符抛错）。"""
+    if len(tokens) != 3:
+        raise ValueError("poscar vec width")
+    return [_poscar_float(token) for token in tokens]
+
+
+def _poscar_parse(text: str) -> list[str]:
+    """POSCAR 全文 → 渲染行（形不符抛 ValueError）。
+
+    形：标题行、缩放行、
+    三行晶格向量、元素
+    行（VASP5）或计数行
+    （VASP4）、计数行、
+    可选 Selective
+    dynamics、Direct/
+    Cartesian 行、与计
+    数逐行对账的坐标行；
+    其后可选速度段与预
+    测校正段（空行分隔）。
+    晶格行列式须非零，
+    数值有限，空行与多
+    余行整份拒绝；只渲
+    染不做结构计算，数
+    值原样列出。
+    """
+    lines = text.splitlines()
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if len(lines) < 8:
+        raise ValueError("poscar short")
+    title = lines[0].strip()
+    scale_tokens = lines[1].split()
+    if len(scale_tokens) != 1:
+        raise ValueError("poscar scale width")
+    scale = _poscar_float(scale_tokens[0])
+    if scale == 0:
+        raise ValueError("poscar scale zero")
+    lattice = [_poscar_vec(lines[row].split()) for row in (2, 3, 4)]
+    (a, b, c) = lattice
+    det = (
+        a[0] * (b[1] * c[2] - b[2] * c[1])
+        - a[1] * (b[0] * c[2] - b[2] * c[0])
+        + a[2] * (b[0] * c[1] - b[1] * c[0])
+    )
+    if det == 0 or not math.isfinite(det):
+        raise ValueError("poscar lattice singular")
+    head = lines[5].split()
+    if not head:
+        raise ValueError("poscar species blank")
+    elements: list[str | None]
+    if all(token in _POSCAR_ELEMENTS for token in head):
+        elements = list(head)
+        count_tokens = lines[6].split()
+        index = 7
+    elif all(re.fullmatch(r"[0-9]+", token) for token in head):
+        elements = [None] * len(head)
+        count_tokens = head
+        index = 6
+    else:
+        raise ValueError("poscar species shape")
+    if len(count_tokens) != len(elements):
+        raise ValueError("poscar count width")
+    counts = [_poscar_count(token) for token in count_tokens]
+    natom = sum(counts)
+    if natom > 90_000:
+        raise ValueError("poscar natom cap")
+    selective = False
+    if index < len(lines) and lines[index].strip().casefold() in _POSCAR_SELECTIVE:
+        selective = True
+        index += 1
+    if index >= len(lines):
+        raise ValueError("poscar mode short")
+    mode_tokens = lines[index].split()
+    if len(mode_tokens) != 1:
+        raise ValueError("poscar mode width")
+    mode = mode_tokens[0].casefold()
+    if mode in _POSCAR_DIRECT:
+        label = "直接坐标"
+    elif mode in _POSCAR_CARTESIAN:
+        label = "笛卡尔坐标"
+    else:
+        raise ValueError("poscar mode shape")
+    index += 1
+    if index + natom > len(lines):
+        raise ValueError("poscar positions short")
+    atom_elements: list[str | None] = []
+    for element, count in zip(elements, counts, strict=True):
+        atom_elements.extend([element] * count)
+    rendered: list[str] = []
+    if title:
+        rendered.append(f"标题 {title}")
+    scale_line = f"缩放 {scale_tokens[0]}"
+    if scale < 0:
+        scale_line += " 目标体积"
+    rendered.append(scale_line)
+    for axis, row in zip("abc", (2, 3, 4), strict=True):
+        rendered.append(f"晶格 {axis} {' '.join(lines[row].split())}")
+    for pos, (element, count) in enumerate(zip(elements, counts, strict=True), start=1):
+        if element is None:
+            rendered.append(f"原子组 {pos} {count} 个")
+        else:
+            rendered.append(f"元素 {element} {count} 个")
+    mode_line = f"坐标 {label}"
+    if selective:
+        mode_line += " 选择性动力学"
+    rendered.append(mode_line)
+    for offset in range(natom):
+        tokens = lines[index + offset].split()
+        want = 6 if selective else 3
+        if len(tokens) != want:
+            raise ValueError("poscar position width")
+        _poscar_vec(tokens[:3])
+        flags = [token.upper() for token in tokens[3:]]
+        if any(flag not in ("T", "F") for flag in flags):
+            raise ValueError("poscar selective flag")
+        element = atom_elements[offset]
+        atom_line = f"原子 {offset + 1}"
+        if element is not None:
+            atom_line += f" {element}"
+        atom_line += f" {label} {' '.join(tokens[:3])}"
+        if selective:
+            atom_line += f" 选择性 {' '.join(flags)}"
+        rendered.append(atom_line)
+    index += natom
+    if index < len(lines):
+        if not lines[index].strip():
+            index += 1
+        if index + natom > len(lines):
+            raise ValueError("poscar velocities short")
+        for offset in range(natom):
+            tokens = lines[index + offset].split()
+            _poscar_vec(tokens)
+            rendered.append(f"速度 {offset + 1} {' '.join(tokens)}")
+        index += natom
+    if index < len(lines):
+        if lines[index].strip():
+            raise ValueError("poscar trailing")
+        index += 1
+        if index >= len(lines):
+            raise ValueError("poscar predictor short")
+        for row in range(index, len(lines)):
+            tokens = lines[row].split()
+            if not tokens:
+                raise ValueError("poscar predictor blank")
+            for token in tokens:
+                _poscar_float(token)
+            rendered.append(f"预测校正 {' '.join(tokens)}")
+    return rendered
+
+
+def _poscar_lines(document: Path) -> list[str]:
+    """一份 POSCAR → 结构行（坏回空）。
+
+    .poscar/.contcar 是
+    VASP 结构形：标题、
+    缩放、晶格、元素计
+    数与逐原子坐标。严
+    格对账计数与坐标行
+    数、晶格非奇异、数
+    值有限；逐条渲染标
+    题/缩放/晶格/元素/
+    坐标/速度，只渲染不
+    做结构计算。编码走
+    decode_local_text 单
+    点；文件封顶 64MiB，
+    行/字数封顶同
+    LAMMPS。不调外部
+    工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_POSCAR_LINES:
+        return []
+    if len(text) > _MAX_POSCAR_TEXT_CHARS:
+        return []
+    try:
+        units = _poscar_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"POSCAR 结构 {document.stem}", *units]
+    if len(lines) > _MAX_POSCAR_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_POSCAR_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_poscar(document: Path) -> list[tuple[str, str]]:
+    """展开 POSCAR → [(text, URL)]。
+
+    与 LAMMPS 同缓存口径
+    （ADR-1184）：结构抽
+    成单个纯文本 .txt 进
+    typetype-import-poscar
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地
+    文件，不调外部工具。
+    行/字数封顶同 LAMMPS。
+    """
+    if not document.name.lower().endswith(POSCAR_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-poscar")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "poscar", _poscar_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -117403,6 +117674,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_lammps(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(POSCAR_SUFFIXES):
+            # ADR-1184：POSCAR 抽成单个文本进文本组
+            # （占原文件在队列中的位置）；不存在的
+            # 无从展开、不按后缀照收（同 LAMMPS）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_poscar(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
