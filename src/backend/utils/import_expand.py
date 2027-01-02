@@ -3117,6 +3117,11 @@ POSCAR_SUFFIXES = (".poscar", ".contcar")
 # name.lower().endswith；形不符整份
 # 拒绝，不调外部工具。
 XSF_SUFFIXES = (".xsf",)
+# CELL 后缀（ADR-1186）：.cell 是 CASTEP
+# 晶胞形。判定一律
+# name.lower().endswith；形不符整份
+# 拒绝，不调外部工具。
+CELL_SUFFIXES = (".cell",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -5258,6 +5263,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1185：夹内 XSF 同顶层口径展开，
                 # 抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_xsf(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(CELL_SUFFIXES):
+                # ADR-1186：夹内 CELL 同顶层口径展开，
+                # 抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_cell(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -114834,6 +114845,350 @@ def _expand_xsf(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "xsf", _xsf_lines(document))
 
 
+# ---- CELL 晶胞展开（ADR-1186） ----
+_MAX_CELL_LINES = 100_000
+_MAX_CELL_TEXT_CHARS = 16_000_000
+_CELL_BLOCKS = frozenset(
+    (
+        "latticecart",
+        "latticeabc",
+        "positionsfrac",
+        "positionsabs",
+        "speciesmass",
+        "speciespot",
+        "kpointslist",
+    )
+)
+_CELL_LATTICE_UNITS = frozenset(("ang", "bohr", "nm", "pm", "m", "cm"))
+_CELL_MASS_UNITS = frozenset(("amu", "kg", "g", "me"))
+_CELL_BOOLEANS = {
+    "true": True,
+    "t": True,
+    "yes": True,
+    "on": True,
+    "1": True,
+    "false": False,
+    "f": False,
+    "no": False,
+    "off": False,
+    "0": False,
+}
+_CELL_FLAGS = {
+    "symmetrygenerate": "对称生成",
+    "fixallcell": "固定晶胞",
+    "fixallions": "固定离子",
+    "snaptosymmetry": "贴合对称",
+}
+
+
+def _cell_name(raw: str) -> str:
+    """块/关键字名 → 归一形（去空白下划线）。"""
+    return re.sub(r"[\s_]+", "", raw).casefold()
+
+
+def _cell_species(token: str) -> str:
+    """物种标签 → 本体元素（形不符抛错）。
+
+    元素符号后可带数字
+    后缀区分同元素物种
+    （Si1 一类）。
+    """
+    match = re.fullmatch(r"([A-Z][a-z]?)([0-9]*)", token)
+    if match is None or match.group(1) not in _XSF_ELEMENTS:
+        raise ValueError("cell species shape")
+    return match.group(1)
+
+
+def _cell_block_rows(name: str, rows: list[list[str]], species: set[str]) -> list[str]:
+    """一个 CELL 块 → 渲染行（形不符抛错）。"""
+    if name in ("latticecart", "latticeabc"):
+        unit = ""
+        if rows and len(rows[0]) == 1:
+            unit = rows[0][0].casefold()
+            if unit not in _CELL_LATTICE_UNITS:
+                raise ValueError("cell lattice unit")
+            rows = rows[1:]
+        if len(rows) == 3 and name == "latticecart":
+            vecs = [_xsf_vec(row) for row in rows]
+            (a, b, c) = vecs
+            det = (
+                a[0] * (b[1] * c[2] - b[2] * c[1])
+                - a[1] * (b[0] * c[2] - b[2] * c[0])
+                + a[2] * (b[0] * c[1] - b[1] * c[0])
+            )
+            if det == 0 or not math.isfinite(det):
+                raise ValueError("cell lattice singular")
+            out = [f"晶格单位 {unit}"] if unit else []
+            for axis, row in zip("abc", rows, strict=True):
+                out.append(f"晶格 {axis} {' '.join(row)}")
+            return out
+        if len(rows) == 2 and name == "latticeabc":
+            lengths = _xsf_vec(rows[0])
+            angles = _xsf_vec(rows[1])
+            if any(value <= 0 for value in lengths):
+                raise ValueError("cell lattice length")
+            if any(not 0 < value < 180 for value in angles):
+                raise ValueError("cell lattice angle")
+            out = [f"晶格单位 {unit}"] if unit else []
+            out.append(f"晶格长度 {' '.join(rows[0])}")
+            out.append(f"晶格角度 {' '.join(rows[1])}")
+            return out
+        raise ValueError("cell lattice rows")
+    if name in ("positionsfrac", "positionsabs"):
+        if not rows or len(rows) > 90_000:
+            raise ValueError("cell positions range")
+        label = "分数坐标" if name == "positionsfrac" else "直角坐标"
+        out = [label, f"原子数 {len(rows)}"]
+        for pos, row in enumerate(rows, 1):
+            if len(row) != 4:
+                raise ValueError("cell position width")
+            species.add(_cell_species(row[0]))
+            _xsf_vec(row[1:4])
+            out.append(f"原子 {pos} {row[0]} {' '.join(row[1:4])}")
+        return out
+    if name == "speciesmass":
+        unit = ""
+        if rows and len(rows[0]) == 1:
+            unit = rows[0][0].casefold()
+            if unit not in _CELL_MASS_UNITS:
+                raise ValueError("cell mass unit")
+            rows = rows[1:]
+        if not rows:
+            raise ValueError("cell species mass empty")
+        out = [f"质量单位 {unit}"] if unit else []
+        seen: set[str] = set()
+        for row in rows:
+            if len(row) != 2:
+                raise ValueError("cell species mass width")
+            element = _cell_species(row[0])
+            if row[0] in seen:
+                raise ValueError("cell species mass duplicate")
+            seen.add(row[0])
+            if _xsf_float(row[1]) <= 0:
+                raise ValueError("cell species mass range")
+            out.append(f"物种质量 {row[0]} {row[1]}")
+            species.add(element)
+        return out
+    if name == "speciespot":
+        if not rows:
+            raise ValueError("cell species pot empty")
+        out = []
+        seen = set()
+        for row in rows:
+            if len(row) != 2:
+                raise ValueError("cell species pot width")
+            element = _cell_species(row[0])
+            if row[0] in seen:
+                raise ValueError("cell species pot duplicate")
+            seen.add(row[0])
+            out.append(f"物种赝势 {row[0]} {row[1]}")
+            species.add(element)
+        return out
+    # kpointslist：逐行分数坐标 + 权重。
+    if not rows or len(rows) > 90_000:
+        raise ValueError("cell kpoints range")
+    out = [f"k 点数 {len(rows)}"]
+    total = 0.0
+    for pos, row in enumerate(rows, 1):
+        if len(row) != 4:
+            raise ValueError("cell kpoint width")
+        _xsf_vec(row[:3])
+        weight = _xsf_float(row[3])
+        if weight < 0:
+            raise ValueError("cell kpoint weight")
+        total += weight
+        out.append(f"k 点 {pos} {' '.join(row[:3])} 权重 {row[3]}")
+    if total <= 0:
+        raise ValueError("cell kpoint weight sum")
+    return out
+
+
+def _cell_parse(text: str) -> list[str]:
+    """CELL 全文 → 渲染行（形不符抛 ValueError）。
+
+    形：%block/%endblock
+    块（晶格 cart/abc 二
+    选一必填、坐标 frac/
+    abs 二选一必填，物种
+    质量/赝势与 k 点列表
+    可选）加白名单标量关
+    键字（k 点网格/间距、
+    对称与固定开关）；块
+    名与关键字去空白下划
+    线后大小写不敏感。注
+    释（#、;、! 起）整行
+    渲染、行尾剥除；未知
+    块/关键字、重复块/关
+    键字、块名不配对、晶
+    格奇异、物种不在坐标
+    内、数值有限性不符整
+    份拒绝。只渲染不做结
+    构计算。
+    """
+    rendered: list[str] = []
+    blocks: set[str] = set()
+    scalars: set[str] = set()
+    position_species: set[str] = set()
+    declared_species: set[str] = set()
+    block_name = ""
+    block_rows: list[list[str]] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line[0] in "#;!":
+            note = line.lstrip("#;!").strip()
+            if note:
+                rendered.append(f"注释 {note}")
+            continue
+        for mark in ("#", ";", "!"):
+            cut = line.find(mark)
+            if cut >= 0:
+                line = line[:cut].strip()
+        if not line:
+            continue
+        tokens = line.split()
+        if tokens[0] == "%" and len(tokens) >= 2:
+            tokens = [tokens[0] + tokens[1], *tokens[2:]]
+        head = tokens[0].casefold()
+        if head == "%block":
+            if block_name or len(tokens) < 2:
+                raise ValueError("cell block open")
+            block_name = _cell_name(" ".join(tokens[1:]))
+            if block_name not in _CELL_BLOCKS or block_name in blocks:
+                raise ValueError("cell block name")
+            blocks.add(block_name)
+            block_rows = []
+            continue
+        if head == "%endblock":
+            if not block_name:
+                raise ValueError("cell block close stray")
+            if len(tokens) >= 2:
+                closing = _cell_name(" ".join(tokens[1:]))
+                if closing != block_name:
+                    raise ValueError("cell block close mismatch")
+            target = (
+                position_species
+                if block_name.startswith("positions")
+                else declared_species
+            )
+            rendered.extend(_cell_block_rows(block_name, block_rows, target))
+            block_name = ""
+            block_rows = []
+            continue
+        if block_name:
+            if head.startswith("%"):
+                raise ValueError("cell block nested")
+            block_rows.append(tokens)
+            continue
+        # 标量关键字：名与值可由冒号或等号分隔。
+        joined = " ".join(tokens).replace(":", " ").replace("=", " ")
+        parts = joined.split()
+        name = _cell_name(parts[0])
+        values = parts[1:]
+        if name in scalars:
+            raise ValueError("cell scalar duplicate")
+        if name == "kpointsmpgrid":
+            if len(values) != 3:
+                raise ValueError("cell kgrid width")
+            grid = [_xsf_count(value) for value in values]
+            if any(value < 1 for value in grid):
+                raise ValueError("cell kgrid range")
+            rendered.append(f"k 点网格 {' '.join(values)}")
+        elif name == "kpointsmpspacing":
+            if len(values) != 1 or _xsf_float(values[0]) <= 0:
+                raise ValueError("cell kspacing shape")
+            rendered.append(f"k 点间距 {values[0]}")
+        elif name in _CELL_FLAGS:
+            if len(values) > 1:
+                raise ValueError("cell flag width")
+            flag = True
+            if values:
+                key = values[0].casefold()
+                if key not in _CELL_BOOLEANS:
+                    raise ValueError("cell flag value")
+                flag = _CELL_BOOLEANS[key]
+            rendered.append(f"{_CELL_FLAGS[name]} {'是' if flag else '否'}")
+        else:
+            raise ValueError("cell scalar unknown")
+        scalars.add(name)
+    if block_name:
+        raise ValueError("cell block unclosed")
+    lattices = blocks & {"latticecart", "latticeabc"}
+    positions = blocks & {"positionsfrac", "positionsabs"}
+    if len(lattices) != 1 or len(positions) != 1:
+        raise ValueError("cell required blocks")
+    if not declared_species <= position_species:
+        raise ValueError("cell species outside positions")
+    return rendered
+
+
+def _cell_lines(document: Path) -> list[str]:
+    """一份 CELL → 结构行（坏回空）。
+
+    .cell 是 CASTEP 晶
+    胞形：晶格块、坐标块
+    与可选物种/k 点段。严
+    格对账块配对、必填块
+    二选一、晶格非奇异与
+    物种归属，数值有限；
+    逐条渲染晶格/原子/物
+    种/k 点，只渲染不做
+    结构计算。编码走
+    decode_local_text 单
+    点；文件封顶 64MiB，
+    行/字数封顶同 XSF。
+    不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_CELL_LINES:
+        return []
+    if len(text) > _MAX_CELL_TEXT_CHARS:
+        return []
+    try:
+        units = _cell_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"CELL 结构 {document.stem}", *units]
+    if len(lines) > _MAX_CELL_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_CELL_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_cell(document: Path) -> list[tuple[str, str]]:
+    """展开 CELL → [(text, URL)]。
+
+    与 XSF 同缓存口径
+    （ADR-1186）：结构抽
+    成单个纯文本 .txt 进
+    typetype-import-cell
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。行/
+    字数封顶同 XSF。
+    """
+    if not document.name.lower().endswith(CELL_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-cell")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "cell", _cell_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -117997,6 +118352,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_xsf(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(CELL_SUFFIXES):
+            # ADR-1186：CELL 抽成单个文本进文本组
+            # （占原文件在队列中的位置）；不存在的
+            # 无从展开、不按后缀照收（同 XSF）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_cell(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
