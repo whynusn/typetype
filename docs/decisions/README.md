@@ -1204,6 +1204,7 @@
 | 1185 | [XSF .xsf 导入](./1185-xsf-import.md) | 2027-01-02 | accepted |
 | 1186 | [CELL .cell 导入](./1186-cell-import.md) | 2027-01-03 | accepted |
 | 1187 | [PARAM .param 导入](./1187-param-import.md) | 2027-01-03 | accepted |
+| 1188 | [FDF .fdf 导入](./1188-fdf-import.md) | 2027-01-03 | accepted |
 
 ---
 

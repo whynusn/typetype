@@ -3127,6 +3127,12 @@ CELL_SUFFIXES = (".cell",)
 # 判定一律 name.lower().endswith；
 # 形不符整份拒绝，不调外部工具。
 PARAM_SUFFIXES = (".param",)
+# FDF 后缀（ADR-1188）：.fdf 是
+# SIESTA 输入形（标量关键字 +
+# %block 块）。判定一律
+# name.lower().endswith；形不符
+# 整份拒绝，不调外部工具。
+FDF_SUFFIXES = (".fdf",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -5280,6 +5286,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1187：夹内 PARAM 同顶层口径展开，
                 # 抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_param(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(FDF_SUFFIXES):
+                # ADR-1188：夹内 FDF 同顶层口径展开，
+                # 抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_fdf(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -115459,6 +115471,335 @@ def _expand_param(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "param", _param_lines(document))
 
 
+# ---- FDF 输入展开（ADR-1188） ----
+_MAX_FDF_LINES = 100_000
+_MAX_FDF_TEXT_CHARS = 16_000_000
+_FDF_UNITS = {
+    "length": frozenset(("ang", "bohr", "nm")),
+    "energy": frozenset(("ry", "ev", "ha", "hartree")),
+    "temp": frozenset(("k", "mev", "ev")),
+    "force": frozenset(("ev/ang", "ev/bohr", "ha/bohr")),
+}
+_FDF_ENUMS = {
+    "xcfunctional": frozenset(("lda", "gga", "vdw", "vanderwaals")),
+    "xcauthors": frozenset(
+        (
+            "ca",
+            "pz",
+            "pbe",
+            "pbesol",
+            "rpbe",
+            "wc",
+            "blyp",
+            "pw91",
+            "vdwdf",
+            "vdwdf2",
+            "optb88",
+            "optpbe",
+        )
+    ),
+    "paobasissize": frozenset(("sz", "szp", "dz", "dzp", "tz", "tzp", "tzdp")),
+    "mdtypeofrun": frozenset(
+        ("cg", "verlet", "nose", "parrinellorahman", "anneal", "fire", "broyden", "fc")
+    ),
+    "solutionmethod": frozenset(("diagon", "ordern", "transiesta")),
+    "atomiccoordinatesformat": frozenset(
+        (
+            "ang",
+            "bohr",
+            "scaledcartesian",
+            "fractional",
+            "notscaledcartesianang",
+            "notscaledcartesianbohr",
+        )
+    ),
+}
+# 归一关键字名 → (渲染标签, 值种类)。种类见 _fdf_value；
+# 枚举种类与关键字同名，查 _FDF_ENUMS。
+_FDF_KEYWORDS = {
+    "systemname": ("系统名", "text"),
+    "systemlabel": ("系统标签", "token"),
+    "numberofatoms": ("原子数", "int"),
+    "numberofspecies": ("物种数", "int"),
+    "latticeconstant": ("晶格常数", "length"),
+    "atomiccoordinatesformat": ("坐标格式", "atomiccoordinatesformat"),
+    "meshcutoff": ("网格截断", "energy"),
+    "xcfunctional": ("交换关联泛函", "xcfunctional"),
+    "xcauthors": ("交换关联作者", "xcauthors"),
+    "paobasissize": ("基组大小", "paobasissize"),
+    "spinpolarized": ("自旋极化", "bool"),
+    "maxscfiterations": ("最大 SCF 步数", "int"),
+    "dmmixingweight": ("密度混合权重", "weight"),
+    "dmtolerance": ("密度容差", "tol"),
+    "electronictemperature": ("电子温度", "temp"),
+    "mdtypeofrun": ("分子动力学类型", "mdtypeofrun"),
+    "mdnumcgsteps": ("共轭梯度步数", "int0"),
+    "mdmaxforcetol": ("最大力容差", "force"),
+    "solutionmethod": ("求解方法", "solutionmethod"),
+    "writeforces": ("写出力", "bool"),
+    "writemullikenpop": ("写出 Mulliken 布居", "int0"),
+}
+_FDF_BLOCKS = frozenset(
+    (
+        "chemicalspecieslabel",
+        "atomiccoordinatesandatomicspecies",
+        "latticevectors",
+        "kgridmonkhorstpack",
+    )
+)
+
+
+def _fdf_name(raw: str) -> str:
+    """关键字/块名 → 归一形（去空白下划线点连字符）。"""
+    return re.sub(r"[\s_.-]+", "", raw).casefold()
+
+
+def _fdf_value(kind: str, rest: str) -> str:
+    """一个 FDF 标量值 → 渲染串（形不符抛错）。"""
+    if kind == "text":
+        if not rest:
+            raise ValueError("fdf text empty")
+        return rest
+    values = rest.split()
+    if kind in _FDF_ENUMS:
+        if len(values) != 1 or _fdf_name(values[0]) not in _FDF_ENUMS[kind]:
+            raise ValueError("fdf enum value")
+        return values[0]
+    if kind in _FDF_UNITS:
+        if len(values) not in (1, 2):
+            raise ValueError("fdf quantity width")
+        if _xsf_float(values[0]) <= 0:
+            raise ValueError("fdf quantity range")
+        if len(values) == 2 and values[1].casefold() not in _FDF_UNITS[kind]:
+            raise ValueError("fdf quantity unit")
+        return " ".join(values)
+    if len(values) != 1:
+        raise ValueError("fdf scalar width")
+    token = values[0]
+    if kind == "token":
+        return token
+    if kind == "bool":
+        key = token.strip(".").casefold()
+        if key not in _CELL_BOOLEANS:
+            raise ValueError("fdf bool value")
+        return "是" if _CELL_BOOLEANS[key] else "否"
+    if kind in ("int", "int0"):
+        count = _xsf_count(token)
+        if kind == "int" and count < 1:
+            raise ValueError("fdf int range")
+        return token
+    number = _xsf_float(token)
+    if kind == "weight" and not 0 < number <= 1:
+        raise ValueError("fdf weight range")
+    if kind == "tol" and number <= 0:
+        raise ValueError("fdf tol range")
+    return token
+
+
+def _fdf_block_row(block: str, tokens: list[str], index: int) -> str:
+    """一行块数据 → 渲染串（形不符抛错）。"""
+    if block == "chemicalspecieslabel":
+        if len(tokens) != 3:
+            raise ValueError("fdf species width")
+        species = _xsf_count(tokens[0])
+        atomic = _xsf_count(tokens[1])
+        if species < 1 or not 1 <= atomic <= 118:
+            raise ValueError("fdf species range")
+        if re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", tokens[2]) is None:
+            raise ValueError("fdf species label")
+        return f"物种 {species} 原子序数 {atomic} 标签 {tokens[2]}"
+    if block == "atomiccoordinatesandatomicspecies":
+        if len(tokens) != 4:
+            raise ValueError("fdf coord width")
+        for token in tokens[:3]:
+            _xsf_float(token)
+        species = _xsf_count(tokens[3])
+        if species < 1:
+            raise ValueError("fdf coord species")
+        return f"原子 {index} 物种 {species} 坐标 {' '.join(tokens[:3])}"
+    if block == "latticevectors":
+        if len(tokens) != 3:
+            raise ValueError("fdf lattice width")
+        if all(_xsf_float(token) == 0 for token in tokens):
+            raise ValueError("fdf lattice zero")
+        return f"晶格矢量 {index} {' '.join(tokens)}"
+    if len(tokens) != 4:
+        raise ValueError("fdf kgrid width")
+    for token in tokens:
+        if re.fullmatch(r"-?[0-9]+", token) is None:
+            raise ValueError("fdf kgrid int")
+    return f"K 网格 {index} {' '.join(tokens)}"
+
+
+def _fdf_parse(text: str) -> list[str]:
+    """FDF 全文 → 渲染行（形不符抛 ValueError）。
+
+    形：白名单标量关键字
+    逐行「名 [:=] 值」加
+    %block/%endblock 块
+    （物种、坐标必填，
+    晶格矢量与 K 网格可
+    选）；名去空白下划线
+    点连字符后大小写不敏
+    感。原子数/物种数必
+    填且与两块行数对账，
+    坐标物种编号须在物种
+    表内，物种编号恰为
+    1..N。值按种类严格
+    对账（枚举白名单、带
+    单位量为正且单位在表
+    内、混合权重 (0,1]、
+    布尔含 .true. 形）。
+    注释（# 起）整行渲
+    染、行尾剥除；未知/
+    重复关键字与块、块名
+    不配对、多余行整份拒
+    绝。只渲染不做计算。
+    """
+    rendered: list[str] = []
+    scalars: dict[str, str] = {}
+    blocks: dict[str, list[list[str]]] = {}
+    current = ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("#"):
+            note = line.lstrip("#").strip()
+            if note:
+                rendered.append(f"注释 {note}")
+            continue
+        cut = line.find("#")
+        if cut >= 0:
+            line = line[:cut].strip()
+        if not line:
+            continue
+        if line.startswith("%"):
+            parts = line[1:].split()
+            if len(parts) != 2:
+                raise ValueError("fdf block marker width")
+            marker, block = parts[0].casefold(), _fdf_name(parts[1])
+            if marker == "block":
+                if current or block not in _FDF_BLOCKS or block in blocks:
+                    raise ValueError("fdf block open")
+                current = block
+                blocks[block] = []
+            elif marker == "endblock":
+                if block != current:
+                    raise ValueError("fdf block close")
+                current = ""
+            else:
+                raise ValueError("fdf block marker")
+            continue
+        if current:
+            tokens = line.split()
+            rows = blocks[current]
+            rows.append(tokens)
+            rendered.append(_fdf_block_row(current, tokens, len(rows)))
+            continue
+        match = re.match(r"([^=:\s]+)\s*[:=]\s*(.*)$", line)
+        if match is None:
+            match = re.match(r"(\S+)\s+(.*)$", line)
+        if match is None:
+            raise ValueError("fdf scalar shape")
+        name, rest = _fdf_name(match.group(1)), match.group(2).strip()
+        if name not in _FDF_KEYWORDS or name in scalars:
+            raise ValueError("fdf keyword")
+        label, kind = _FDF_KEYWORDS[name]
+        value = _fdf_value(kind, rest)
+        scalars[name] = value
+        rendered.append(f"{label} {value}")
+    if current:
+        raise ValueError("fdf block unclosed")
+    species_rows = blocks.get("chemicalspecieslabel", [])
+    coord_rows = blocks.get("atomiccoordinatesandatomicspecies", [])
+    if "numberofatoms" not in scalars or "numberofspecies" not in scalars:
+        raise ValueError("fdf required counts")
+    if not species_rows or not coord_rows:
+        raise ValueError("fdf required blocks")
+    if int(scalars["numberofspecies"]) != len(species_rows):
+        raise ValueError("fdf species count")
+    if int(scalars["numberofatoms"]) != len(coord_rows):
+        raise ValueError("fdf atom count")
+    species_ids = sorted(int(row[0]) for row in species_rows)
+    if species_ids != list(range(1, len(species_rows) + 1)):
+        raise ValueError("fdf species ids")
+    if any(int(row[3]) not in species_ids for row in coord_rows):
+        raise ValueError("fdf coord species ref")
+    if "latticevectors" in blocks and len(blocks["latticevectors"]) != 3:
+        raise ValueError("fdf lattice rows")
+    if "kgridmonkhorstpack" in blocks and len(blocks["kgridmonkhorstpack"]) != 3:
+        raise ValueError("fdf kgrid rows")
+    return rendered
+
+
+def _fdf_lines(document: Path) -> list[str]:
+    """一份 FDF → 输入行（坏回空）。
+
+    .fdf 是 SIESTA 输入
+    形：白名单标量关键
+    字加 %block 块严格
+    对账（原子数/物种数
+    与物种/坐标块行数、
+    坐标物种编号在表
+    内），逐条渲染系统/
+    截断/泛函/物种/坐
+    标，只渲染不做计
+    算。编码走 decode_
+    local_text 单点；文
+    件封顶 64MiB，行/字
+    数封顶同 PARAM。不
+    调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_FDF_LINES:
+        return []
+    if len(text) > _MAX_FDF_TEXT_CHARS:
+        return []
+    try:
+        units = _fdf_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"FDF 输入 {document.stem}", *units]
+    if len(lines) > _MAX_FDF_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_FDF_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_fdf(document: Path) -> list[tuple[str, str]]:
+    """展开 FDF → [(text, URL)]。
+
+    与 PARAM 同缓存口径
+    （ADR-1188）：输入抽
+    成单个纯文本 .txt 进
+    typetype-import-fdf
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。行/
+    字数封顶同 PARAM。
+    """
+    if not document.name.lower().endswith(FDF_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-fdf")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "fdf", _fdf_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -118640,6 +118981,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_param(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(FDF_SUFFIXES):
+            # ADR-1188：FDF 抽成单个文本进文本组
+            # （占原文件在队列中的位置）；不存在的
+            # 无从展开、不按后缀照收（同 PARAM）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_fdf(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
