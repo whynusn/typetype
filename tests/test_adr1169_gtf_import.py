@@ -242,7 +242,7 @@ def test_text_dialog_gtf_expands_and_filter_lists_it(tmp_path):
     bridge.openTextFileDialog()
 
     assert (
-        "*.gff3 *.bed *.gtf *.gb *.gbk *.embl *.gfa *.pdb *.xyz *.mol *.sdf *.mol2 *.cif *.gro *.psf *.prmtop *.parm7 *.top *.itp *.inpcrd *.rst7 *.lammpstrj *.dump *.poscar *.contcar *.xsf *.cell *.txt.gz"
+        "*.gff3 *.bed *.gtf *.gb *.gbk *.embl *.gfa *.pdb *.xyz *.mol *.sdf *.mol2 *.cif *.gro *.psf *.prmtop *.parm7 *.top *.itp *.inpcrd *.rst7 *.lammpstrj *.dump *.poscar *.contcar *.xsf *.cell *.param *.txt.gz"
         in _FakeFileDialog.filters[0]
     )
     assert [Path(file_url_to_path(u) or u).name for u in previews] == ["genes.txt"]

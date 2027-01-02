@@ -3122,6 +3122,11 @@ XSF_SUFFIXES = (".xsf",)
 # name.lower().endswith；形不符整份
 # 拒绝，不调外部工具。
 CELL_SUFFIXES = (".cell",)
+# PARAM 后缀（ADR-1187）：.param 是
+# CASTEP 计算参数形，与 .cell 成对。
+# 判定一律 name.lower().endswith；
+# 形不符整份拒绝，不调外部工具。
+PARAM_SUFFIXES = (".param",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -5269,6 +5274,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1186：夹内 CELL 同顶层口径展开，
                 # 抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_cell(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(PARAM_SUFFIXES):
+                # ADR-1187：夹内 PARAM 同顶层口径展开，
+                # 抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_param(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -115189,6 +115200,265 @@ def _expand_cell(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "cell", _cell_lines(document))
 
 
+# ---- PARAM 参数展开（ADR-1187） ----
+_MAX_PARAM_LINES = 100_000
+_MAX_PARAM_TEXT_CHARS = 16_000_000
+_PARAM_TASKS = frozenset(
+    (
+        "singlepoint",
+        "geometryoptimization",
+        "geometryoptimisation",
+        "moleculardynamics",
+        "electronicminimisation",
+        "electronicminimization",
+        "phonon",
+        "bandstructure",
+        "tssearch",
+        "optics",
+        "magres",
+        "elnes",
+        "spectral",
+        "efield",
+        "develcode",
+    )
+)
+_PARAM_XC = frozenset(
+    (
+        "lda",
+        "pw91",
+        "pbe",
+        "rpbe",
+        "wc",
+        "pbesol",
+        "blyp",
+        "hf",
+        "hflda",
+        "pbe0",
+        "b3lyp",
+        "hse03",
+        "hse06",
+        "sx",
+        "sxlda",
+        "m06l",
+        "zero",
+    )
+)
+_PARAM_PRECISION = frozenset(("coarse", "medium", "fine", "precise", "extreme"))
+_PARAM_ENSEMBLE = frozenset(("nve", "nvt", "npt", "nph"))
+_PARAM_SPECTRAL = frozenset(("bandstructure", "dos", "optics", "elnes", "core"))
+_PARAM_UNITS = {
+    "energy": frozenset(("ev", "hartree", "ha", "rydberg", "ry", "kcal/mol", "kj/mol")),
+    "force": frozenset(("ev/ang", "ev/nm", "hartree/bohr", "ha/bohr", "n/m")),
+    "stress": frozenset(("gpa", "mpa", "kbar", "bar")),
+    "length": frozenset(("ang", "nm", "bohr", "pm", "m", "cm")),
+    "time": frozenset(("fs", "ps", "ns", "s")),
+    "temp": frozenset(("k",)),
+}
+# 归一关键字名 → (渲染标签, 值种类)。种类见 _param_value。
+_PARAM_KEYWORDS = {
+    "task": ("任务", "task"),
+    "xcfunctional": ("交换关联泛函", "xc"),
+    "cutoffenergy": ("截断能", "energy"),
+    "basisprecision": ("基组精度", "precision"),
+    "elecenergytol": ("电子能量容差", "energy"),
+    "maxscfcycles": ("最大 SCF 步数", "int"),
+    "spinpolarized": ("自旋极化", "bool"),
+    "spin": ("总自旋", "nonnegfloat"),
+    "charge": ("净电荷", "float"),
+    "fixoccupancy": ("固定占据", "bool"),
+    "smearingwidth": ("展宽", "energy"),
+    "geommaxiter": ("几何优化最大步数", "int"),
+    "geomenergytol": ("几何能量容差", "energy"),
+    "geomforcetol": ("几何力容差", "force"),
+    "geomstresstol": ("几何应力容差", "stress"),
+    "geomdisptol": ("几何位移容差", "length"),
+    "mdnumiter": ("分子动力学步数", "int"),
+    "mdensemble": ("分子动力学系综", "ensemble"),
+    "mdtemperature": ("分子动力学温度", "temp"),
+    "mdtimestep": ("分子动力学时间步", "time"),
+    "spectraltask": ("谱学任务", "spectral"),
+    "calculateelf": ("计算电子局域函数", "bool"),
+    "calculatestress": ("计算应力", "bool"),
+    "numdumpcycles": ("倾倒周期数", "int0"),
+    "randomseed": ("随机种子", "int0"),
+    "iprint": ("输出详略", "iprint"),
+    "pagewvfns": ("波函数分页", "int0"),
+}
+_PARAM_ENUMS = {
+    "task": _PARAM_TASKS,
+    "xc": _PARAM_XC,
+    "precision": _PARAM_PRECISION,
+    "ensemble": _PARAM_ENSEMBLE,
+    "spectral": _PARAM_SPECTRAL,
+}
+
+
+def _param_value(kind: str, values: list[str]) -> str:
+    """一个 PARAM 值 → 渲染串（形不符抛错）。"""
+    if kind in _PARAM_ENUMS:
+        if len(values) != 1:
+            raise ValueError("param enum width")
+        norm = re.sub(r"[_\s-]+", "", values[0]).casefold()
+        if norm not in _PARAM_ENUMS[kind]:
+            raise ValueError("param enum value")
+        return values[0]
+    if kind in _PARAM_UNITS:
+        if len(values) not in (1, 2):
+            raise ValueError("param quantity width")
+        if _xsf_float(values[0]) <= 0:
+            raise ValueError("param quantity range")
+        if len(values) == 2 and values[1].casefold() not in _PARAM_UNITS[kind]:
+            raise ValueError("param quantity unit")
+        return " ".join(values)
+    if len(values) != 1:
+        raise ValueError("param scalar width")
+    token = values[0]
+    if kind == "bool":
+        key = token.casefold()
+        if key not in _CELL_BOOLEANS:
+            raise ValueError("param bool value")
+        return "是" if _CELL_BOOLEANS[key] else "否"
+    if kind in ("int", "int0", "iprint"):
+        count = _xsf_count(token)
+        if kind == "int" and count < 1:
+            raise ValueError("param int range")
+        if kind == "iprint" and count > 3:
+            raise ValueError("param iprint range")
+        return token
+    number = _xsf_float(token)
+    if kind == "nonnegfloat" and number < 0:
+        raise ValueError("param float range")
+    return token
+
+
+def _param_parse(text: str) -> list[str]:
+    """PARAM 全文 → 渲染行（形不符抛 ValueError）。
+
+    形：白名单关键字逐行
+    「名 [:|=] 值」，名可
+    带空白下划线、大小写
+    不敏感，task 必填且
+    至少两个关键字；值按
+    种类严格对账（枚举白
+    名单、带单位量为正且
+    单位在表内、整数/布
+    尔/浮点范围）。comment
+    关键字整行自由文本。
+    注释（#、;、! 起）整
+    行渲染、行尾剥除；未
+    知/重复关键字与多余
+    行整份拒绝。只渲染不
+    做计算。
+    """
+    rendered: list[str] = []
+    seen: set[str] = set()
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line[0] in "#;!":
+            note = line.lstrip("#;!").strip()
+            if note:
+                rendered.append(f"注释 {note}")
+            continue
+        for mark in ("#", ";", "!"):
+            cut = line.find(mark)
+            if cut >= 0:
+                line = line[:cut].strip()
+        if not line:
+            continue
+        tokens = line.replace(":", " ").replace("=", " ").split()
+        name = ""
+        values: list[str] = []
+        # 名可分写（cut off energy）：取最长
+        # 命中白名单的前缀，其余为值。
+        for width in range(min(4, len(tokens)), 0, -1):
+            candidate = _cell_name(" ".join(tokens[:width]))
+            if candidate in _PARAM_KEYWORDS or candidate == "comment":
+                name = candidate
+                values = tokens[width:]
+                break
+        if not name or name in seen:
+            raise ValueError("param keyword")
+        seen.add(name)
+        if name == "comment":
+            if not values:
+                raise ValueError("param comment empty")
+            rendered.append(f"说明 {' '.join(values)}")
+            continue
+        label, kind = _PARAM_KEYWORDS[name]
+        rendered.append(f"{label} {_param_value(kind, values)}")
+    keywords = seen - {"comment"}
+    if "task" not in keywords or len(keywords) < 2:
+        raise ValueError("param required keywords")
+    return rendered
+
+
+def _param_lines(document: Path) -> list[str]:
+    """一份 PARAM → 参数行（坏回空）。
+
+    .param 是 CASTEP 计算
+    参数形，与 .cell 成
+    对：白名单关键字逐行
+    严格对账（task 必填、
+    枚举/单位/范围在表
+    内），逐条渲染任务/
+    泛函/截断能/容差/开
+    关，只渲染不做计算。
+    编码走 decode_local_
+    text 单点；文件封顶
+    64MiB，行/字数封顶同
+    CELL。不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_PARAM_LINES:
+        return []
+    if len(text) > _MAX_PARAM_TEXT_CHARS:
+        return []
+    try:
+        units = _param_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"PARAM 参数 {document.stem}", *units]
+    if len(lines) > _MAX_PARAM_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_PARAM_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_param(document: Path) -> list[tuple[str, str]]:
+    """展开 PARAM → [(text, URL)]。
+
+    与 CELL 同缓存口径
+    （ADR-1187）：参数抽
+    成单个纯文本 .txt 进
+    typetype-import-param
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。行/
+    字数封顶同 CELL。
+    """
+    if not document.name.lower().endswith(PARAM_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-param")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "param", _param_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -118361,6 +118631,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_cell(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(PARAM_SUFFIXES):
+            # ADR-1187：PARAM 抽成单个文本进文本组
+            # （占原文件在队列中的位置）；不存在的
+            # 无从展开、不按后缀照收（同 CELL）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_param(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

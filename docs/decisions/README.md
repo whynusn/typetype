@@ -1203,6 +1203,7 @@
 | 1184 | [POSCAR .poscar/.contcar 导入](./1184-poscar-import.md) | 2027-01-02 | accepted |
 | 1185 | [XSF .xsf 导入](./1185-xsf-import.md) | 2027-01-02 | accepted |
 | 1186 | [CELL .cell 导入](./1186-cell-import.md) | 2027-01-03 | accepted |
+| 1187 | [PARAM .param 导入](./1187-param-import.md) | 2027-01-03 | accepted |
 
 ---
 
