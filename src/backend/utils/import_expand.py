@@ -3102,6 +3102,11 @@ TOP_SUFFIXES = (".top", ".itp")
 # 一律 name.lower().endswith；
 # 形不符整份拒绝，不调外部工具。
 INPCRD_SUFFIXES = (".inpcrd", ".rst7")
+# LAMMPS 后缀（ADR-1183）：.lammpstrj/.dump
+# 是 LAMMPS 文本轨迹形。判定
+# 一律 name.lower().endswith；
+# 形不符整份拒绝，不调外部工具。
+LAMMPS_SUFFIXES = (".lammpstrj", ".dump")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -5225,6 +5230,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1182：夹内 INPCRD 同顶层口径展开，
                 # 抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_inpcrd(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(LAMMPS_SUFFIXES):
+                # ADR-1183：夹内 LAMMPS 同顶层口径展开，
+                # 抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_lammps(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -113971,6 +113982,282 @@ def _expand_inpcrd(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "inpcrd", _inpcrd_lines(document))
 
 
+# ---- LAMMPS 轨迹展开（ADR-1183） ----
+_MAX_LAMMPS_LINES = 100_000
+_MAX_LAMMPS_TEXT_CHARS = 16_000_000
+_LAMMPS_FLOAT_RE = re.compile(
+    r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eEdD][+-]?[0-9]+)?"
+)
+_LAMMPS_COLUMN_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
+_LAMMPS_BOUNDARY_RE = re.compile(r"[pfsm]{2}")
+_LAMMPS_COORD_SETS = (
+    (("x", "y", "z"), "坐标"),
+    (("xs", "ys", "zs"), "缩放坐标"),
+    (("xu", "yu", "zu"), "未包裹坐标"),
+)
+
+
+def _lammps_float(token: str) -> float:
+    """LAMMPS 数值字段 → 有限浮点（形不符抛错）。"""
+    if _LAMMPS_FLOAT_RE.fullmatch(token) is None:
+        raise ValueError("lammps number shape")
+    value = float(token.replace("D", "E").replace("d", "e"))
+    if not math.isfinite(value):
+        raise ValueError("lammps number finite")
+    return value
+
+
+def _lammps_int(token: str, low: int) -> int:
+    """LAMMPS 整数字段 → 不小于 low 的整数。"""
+    if re.fullmatch(r"[+-]?[0-9]+", token) is None:
+        raise ValueError("lammps int shape")
+    value = int(token)
+    if value < low:
+        raise ValueError("lammps int range")
+    return value
+
+
+def _lammps_frame(lines: list[str], start: int) -> tuple[list[str], int, int]:
+    """自 start 解析一帧，返回 (渲染行, 下一行, 步数)。"""
+    index = start
+    if lines[index] != "ITEM: TIMESTEP":
+        raise ValueError("lammps timestep head")
+    index += 1
+    if index >= len(lines):
+        raise ValueError("lammps timestep short")
+    step_tokens = lines[index].split()
+    if len(step_tokens) != 1:
+        raise ValueError("lammps timestep shape")
+    step = _lammps_int(step_tokens[0], 0)
+    index += 1
+    if index >= len(lines) or lines[index] != "ITEM: NUMBER OF ATOMS":
+        raise ValueError("lammps natom head")
+    index += 1
+    if index >= len(lines):
+        raise ValueError("lammps natom short")
+    natom_tokens = lines[index].split()
+    if len(natom_tokens) != 1:
+        raise ValueError("lammps natom shape")
+    natom = _lammps_int(natom_tokens[0], 1)
+    if natom > 90_000:
+        raise ValueError("lammps natom cap")
+    index += 1
+    if index >= len(lines):
+        raise ValueError("lammps box head short")
+    box_head = lines[index].split()
+    if box_head[:3] != ["ITEM:", "BOX", "BOUNDS"]:
+        raise ValueError("lammps box head")
+    rest = box_head[3:]
+    tilt_names: list[str] = []
+    if rest[:3] == ["xy", "xz", "yz"]:
+        tilt_names = rest[:3]
+        rest = rest[3:]
+    if rest and (
+        len(rest) != 3
+        or any(_LAMMPS_BOUNDARY_RE.fullmatch(code) is None for code in rest)
+    ):
+        raise ValueError("lammps boundary")
+    index += 1
+    bounds: list[list[str]] = []
+    for _axis in range(3):
+        if index >= len(lines):
+            raise ValueError("lammps box short")
+        row = lines[index].split()
+        if len(row) != (3 if tilt_names else 2):
+            raise ValueError("lammps box row width")
+        low = _lammps_float(row[0])
+        high = _lammps_float(row[1])
+        if not low < high:
+            raise ValueError("lammps box range")
+        if tilt_names:
+            _lammps_float(row[2])
+        bounds.append(row)
+        index += 1
+    if index >= len(lines):
+        raise ValueError("lammps atoms head short")
+    atoms_head = lines[index].split()
+    if atoms_head[:2] != ["ITEM:", "ATOMS"]:
+        raise ValueError("lammps atoms head")
+    columns = atoms_head[2:]
+    if not 3 <= len(columns) <= 32 or len(set(columns)) != len(columns):
+        raise ValueError("lammps columns count")
+    if any(_LAMMPS_COLUMN_RE.fullmatch(name) is None for name in columns):
+        raise ValueError("lammps column name")
+    if "id" not in columns:
+        raise ValueError("lammps id column")
+    coord_names: tuple[str, str, str] | None = None
+    coord_label = ""
+    for names, label in _LAMMPS_COORD_SETS:
+        if all(name in columns for name in names):
+            coord_names = names
+            coord_label = label
+            break
+    if coord_names is None:
+        raise ValueError("lammps coord columns")
+    index += 1
+    if index + natom > len(lines):
+        raise ValueError("lammps atoms short")
+    seen_ids: set[int] = set()
+    atom_lines: list[str] = []
+    for offset in range(natom):
+        row = lines[index + offset].split()
+        if len(row) != len(columns):
+            raise ValueError("lammps atom row width")
+        values = dict(zip(columns, row, strict=True))
+        atom_id = _lammps_int(values["id"], 1)
+        if atom_id in seen_ids:
+            raise ValueError("lammps duplicate id")
+        seen_ids.add(atom_id)
+        for name, token in values.items():
+            if name in ("id", "type"):
+                _lammps_int(token, 1)
+            elif name == "mol":
+                _lammps_int(token, 0)
+            elif name in ("ix", "iy", "iz"):
+                _lammps_int(token, -(10**9))
+            elif name == "element":
+                if re.fullmatch(r"[A-Za-z]{1,3}", token) is None:
+                    raise ValueError("lammps element")
+            else:
+                _lammps_float(token)
+        line = f"原子 {values['id']}"
+        if "type" in values:
+            line += f" 类型 {values['type']}"
+        if "element" in values:
+            line += f" 元素 {values['element']}"
+        coords = " ".join(values[name] for name in coord_names)
+        line += f" {coord_label} {coords}"
+        handled = {"id", "type", "element", *coord_names}
+        extras = [f"{name}={values[name]}" for name in columns if name not in handled]
+        if extras:
+            line += " " + " ".join(extras)
+        atom_lines.append(line)
+    index += natom
+    rendered = [f"步数 {step} 原子 {natom} 个"]
+    box_line = "盒子"
+    if rest:
+        box_line += f" 边界 {' '.join(rest)}"
+    for axis, row in zip("xyz", bounds, strict=True):
+        box_line += f" {axis} {row[0]} {row[1]}"
+    if tilt_names:
+        tilts = " ".join(
+            f"{name}={bounds[pos][2]}" for pos, name in enumerate(tilt_names)
+        )
+        box_line += f" 倾斜 {tilts}"
+    rendered.append(box_line)
+    rendered.extend(atom_lines)
+    return rendered, index, step
+
+
+def _lammps_parse(text: str) -> list[str]:
+    """LAMMPS dump 全文 → 渲染行（形不符抛 ValueError）。
+
+    形：一至多帧，每帧
+    ITEM: TIMESTEP / 步
+    数、ITEM: NUMBER OF
+    ATOMS / 原子数、ITEM:
+    BOX BOUNDS [xy xz yz]
+    [边界码] + 3 行盒界、
+    ITEM: ATOMS 列名… +
+    与原子数逐行对账的
+    原子行。列须含 id 与
+    一组坐标列（x/y/z、
+    xs/ys/zs 或 xu/yu/zu），
+    id 帧内唯一，数值有
+    限，步数非递减。空
+    行、多余行整份拒绝；
+    只渲染不做动力学计
+    算，数值原样列出。
+    """
+    lines = text.splitlines()
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if not lines or any(not line.strip() for line in lines):
+        raise ValueError("lammps blank line")
+    rendered: list[str] = []
+    index = 0
+    frame = 0
+    last_step = -1
+    while index < len(lines):
+        frame += 1
+        units, index, step = _lammps_frame(lines, index)
+        if step < last_step:
+            raise ValueError("lammps step order")
+        last_step = step
+        rendered.append(f"帧 {frame} {units[0]}")
+        rendered.extend(units[1:])
+    if not frame:
+        raise ValueError("lammps empty")
+    return rendered
+
+
+def _lammps_lines(document: Path) -> list[str]:
+    """一份 LAMMPS dump → 轨迹行（坏回空）。
+
+    .lammpstrj/.dump 是
+    LAMMPS 文本轨迹形：
+    多帧 ITEM 节、盒界
+    与逐原子列。严格对
+    账帧结构、原子行数
+    与 id 唯一、数值有
+    限；逐帧渲染步数、
+    盒子与原子坐标及附
+    加列，只渲染不做动
+    力学计算。编码走
+    decode_local_text 单
+    点；文件封顶 64MiB，
+    行/字数封顶同 INPCRD。
+    不调外部工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_LAMMPS_LINES:
+        return []
+    if len(text) > _MAX_LAMMPS_TEXT_CHARS:
+        return []
+    try:
+        units = _lammps_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"LAMMPS 轨迹 {document.stem}", *units]
+    if len(lines) > _MAX_LAMMPS_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_LAMMPS_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_lammps(document: Path) -> list[tuple[str, str]]:
+    """展开 LAMMPS → [(text, URL)]。
+
+    与 INPCRD 同缓存口径
+    （ADR-1183）：轨迹抽
+    成单个纯文本 .txt 进
+    typetype-import-lammps
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地
+    文件，不调外部工具。
+    行/字数封顶同 INPCRD。
+    """
+    if not document.name.lower().endswith(LAMMPS_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-lammps")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "lammps", _lammps_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -117107,6 +117394,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_inpcrd(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(LAMMPS_SUFFIXES):
+            # ADR-1183：LAMMPS 抽成单个文本进文本组
+            # （占原文件在队列中的位置）；不存在的
+            # 无从展开、不按后缀照收（同 INPCRD）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_lammps(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
