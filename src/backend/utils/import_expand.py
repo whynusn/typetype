@@ -3067,6 +3067,11 @@ XYZ_SUFFIXES = (".xyz",)
 # name.lower().endswith；
 # 形不符整份拒绝，不调外部工具。
 MOL_SUFFIXES = (".mol", ".sdf")
+# MOL2 后缀（ADR-1176）：.mol2
+# 是 Tripos SYBYL 结构形。判定
+# 一律 name.lower().endswith；
+# 形不符整份拒绝，不调外部工具。
+MOL2_SUFFIXES = (".mol2",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -5148,6 +5153,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1175：夹内 MOL/SDF 同顶层口径展开，
                 # 抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_mol(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(MOL2_SUFFIXES):
+                # ADR-1176：夹内 MOL2 同顶层口径展开，
+                # 抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_mol2(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -111330,6 +111341,344 @@ def _expand_mol(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "mol", _mol_lines(document))
 
 
+# ---- MOL2 结构展开（ADR-1176） ----
+_MAX_MOL2_LINES = 100_000
+_MAX_MOL2_TEXT_CHARS = 16_000_000
+_MOL2_INT_RE = re.compile(r"(?:0|[1-9][0-9]*)")
+_MOL2_SECTION_RE = re.compile(r"@<TRIPOS>([A-Z][A-Z0-9_]*)")
+_MOL2_MOL_TYPES = frozenset(
+    {"SMALL", "BIOPOLYMER", "PROTEIN", "NUCLEIC_ACID", "SACCHARIDE"}
+)
+_MOL2_CHARGE_TYPES = frozenset(
+    {
+        "NO_CHARGES",
+        "DEL_RE",
+        "GASTEIGER",
+        "GAST_HUCK",
+        "HUCKEL",
+        "PULLMAN",
+        "GAUSS80_CHARGES",
+        "AMPAC_CHARGES",
+        "MULLIKEN_CHARGES",
+        "DICT_CHARGES",
+        "MMFF94_CHARGES",
+        "USER_CHARGES",
+    }
+)
+_MOL2_ATOM_TYPES = frozenset(
+    {
+        "H.spc",
+        "H.t3p",
+        "C.3",
+        "C.2",
+        "C.1",
+        "C.ar",
+        "C.cat",
+        "N.3",
+        "N.2",
+        "N.1",
+        "N.ar",
+        "N.am",
+        "N.pl3",
+        "N.4",
+        "O.3",
+        "O.2",
+        "O.co2",
+        "O.spc",
+        "O.t3p",
+        "P.3",
+        "P.o",
+        "S.3",
+        "S.2",
+        "S.o",
+        "S.o2",
+        "Cr.th",
+        "Cr.oh",
+        "Co.oh",
+        "Du",
+        "Du.C",
+        "Lp",
+        "Any",
+        "Hal",
+        "Het",
+    }
+)
+_MOL2_BOND_TYPES = frozenset({"1", "2", "3", "am", "ar", "du", "un", "nc"})
+_MOL2_SECTIONS = frozenset(
+    {
+        "MOLECULE",
+        "ATOM",
+        "BOND",
+        "SUBSTRUCTURE",
+        "CRYSIN",
+        "COMMENT",
+        "DICT",
+        "FORCEFIELD",
+        "SET",
+        "ALT_TYPE",
+        "ANCHOR_ATOM",
+        "ASSOCIATED_ANNOTATION",
+        "CENTROID",
+        "CHARGE",
+        "FF_PBC",
+        "GAUSSIAN",
+        "LINE",
+        "LSPLANE",
+        "NORMAL",
+        "QSAR_ALIGN_RULE",
+        "RING_CLOSURE",
+        "ROTATABLE_BOND",
+        "SEARCH_OPTIONS",
+        "UNITY_ATOM_ATTR",
+        "UNITY_BOND_ATTR",
+    }
+)
+
+
+def _mol2_int(value: str, what: str) -> int:
+    if _MOL2_INT_RE.fullmatch(value) is None:
+        raise ValueError(f"mol2 {what}")
+    return int(value)
+
+
+def _mol2_atom_type(value: str) -> None:
+    if value in _MOL2_ATOM_TYPES:
+        return
+    if value.upper() in _PDB_ELEMENTS and value == value.capitalize():
+        return
+    raise ValueError("mol2 atom type")
+
+
+def _mol2_molecule(sections: list[tuple[str, list[str]]], number: int) -> list[str]:
+    """一份 MOL2 记录（段表）→ 渲染行，计数逐项对账。"""
+    names = [name for name, _lines in sections]
+    if not names or names[0] != "MOLECULE" or names.count("MOLECULE") != 1:
+        raise ValueError("mol2 molecule section")
+    if len(set(names)) != len(names):
+        raise ValueError("mol2 duplicate section")
+    by_name = dict(sections)
+    head = by_name["MOLECULE"]
+    if not 4 <= len(head) <= 6:
+        raise ValueError("mol2 molecule lines")
+    title = head[0].strip()
+    if not title:
+        raise ValueError("mol2 molecule name")
+    counts = head[1].split()
+    if not 1 <= len(counts) <= 5:
+        raise ValueError("mol2 counts")
+    values = [_mol2_int(item, "counts") for item in counts]
+    atoms, bonds, substs = (values + [0, 0, 0])[:3]
+    if atoms == 0:
+        raise ValueError("mol2 counts atoms")
+    mol_type = head[2].strip()
+    charge_type = head[3].strip()
+    if mol_type not in _MOL2_MOL_TYPES:
+        raise ValueError("mol2 mol type")
+    if charge_type not in _MOL2_CHARGE_TYPES:
+        raise ValueError("mol2 charge type")
+    units = [f"记录 {number}：{title}，{atoms} 个原子，{bonds} 条键"]
+    units.append(f"类型 {mol_type}，电荷 {charge_type}")
+    for extra in head[4:]:
+        if extra.strip():
+            units.append(" ".join(extra.split()))
+    atom_lines = by_name.get("ATOM")
+    if atom_lines is None or len(atom_lines) != atoms:
+        raise ValueError("mol2 atom count")
+    atom_ids: set[int] = set()
+    for line in atom_lines:
+        tokens = line.split()
+        if not 6 <= len(tokens) <= 10:
+            raise ValueError("mol2 atom fields")
+        atom_id = _mol2_int(tokens[0], "atom id")
+        if atom_id == 0 or atom_id in atom_ids:
+            raise ValueError("mol2 atom id")
+        atom_ids.add(atom_id)
+        for coord in tokens[2:5]:
+            _xyz_float(coord, "mol2 coord")
+        _mol2_atom_type(tokens[5])
+        rendered = f"原子 {atom_id} {tokens[1]} {tokens[5]} {' '.join(tokens[2:5])}"
+        if len(tokens) >= 7:
+            subst_id = _mol2_int(tokens[6], "atom subst")
+            if substs and not 1 <= subst_id <= substs:
+                raise ValueError("mol2 atom subst")
+        if len(tokens) >= 8:
+            rendered += f" {tokens[7]}"
+        if len(tokens) >= 9:
+            _xyz_float(tokens[8], "mol2 charge")
+            rendered += f" 电荷 {tokens[8]}"
+        units.append(rendered)
+    bond_lines = by_name.get("BOND", [])
+    if len(bond_lines) != bonds:
+        raise ValueError("mol2 bond count")
+    bond_ids: set[int] = set()
+    for line in bond_lines:
+        tokens = line.split()
+        if not 4 <= len(tokens) <= 5:
+            raise ValueError("mol2 bond fields")
+        bond_id = _mol2_int(tokens[0], "bond id")
+        if bond_id == 0 or bond_id in bond_ids:
+            raise ValueError("mol2 bond id")
+        bond_ids.add(bond_id)
+        first = _mol2_int(tokens[1], "bond atom")
+        second = _mol2_int(tokens[2], "bond atom")
+        if first not in atom_ids or second not in atom_ids or first == second:
+            raise ValueError("mol2 bond atom")
+        if tokens[3] not in _MOL2_BOND_TYPES:
+            raise ValueError("mol2 bond type")
+        units.append(f"键 {first}-{second} 型 {tokens[3]}")
+    subst_lines = by_name.get("SUBSTRUCTURE", [])
+    if len(subst_lines) != substs:
+        raise ValueError("mol2 subst count")
+    subst_ids: set[int] = set()
+    for line in subst_lines:
+        tokens = line.split()
+        if not 3 <= len(tokens) <= 10:
+            raise ValueError("mol2 subst fields")
+        subst_id = _mol2_int(tokens[0], "subst id")
+        if subst_id == 0 or subst_id in subst_ids:
+            raise ValueError("mol2 subst id")
+        subst_ids.add(subst_id)
+        root = _mol2_int(tokens[2], "subst root")
+        if root not in atom_ids:
+            raise ValueError("mol2 subst root")
+        units.append(f"子结构 {subst_id} {tokens[1]} 根原子 {root}")
+    for name, lines in sections:
+        if name in ("MOLECULE", "ATOM", "BOND", "SUBSTRUCTURE"):
+            continue
+        if not lines:
+            raise ValueError("mol2 empty section")
+        if name == "CRYSIN":
+            if len(lines) != 1:
+                raise ValueError("mol2 crysin")
+            tokens = lines[0].split()
+            if len(tokens) != 8:
+                raise ValueError("mol2 crysin fields")
+            cell = [_xyz_float(item, "mol2 cell") for item in tokens[:6]]
+            if any(value <= 0 for value in cell[:3]):
+                raise ValueError("mol2 cell lengths")
+            if any(not 0 < value < 180 for value in cell[3:]):
+                raise ValueError("mol2 cell angles")
+            group = _mol2_int(tokens[6], "space group")
+            if not 1 <= group <= 230:
+                raise ValueError("mol2 space group")
+            _mol2_int(tokens[7], "cell setting")
+            units.append(f"晶胞 {' '.join(tokens[:6])} 空间群 {group} 设置 {tokens[7]}")
+        elif name == "COMMENT":
+            units.extend(" ".join(line.split()) for line in lines)
+        else:
+            units.extend(f"{name}：{' '.join(line.split())}" for line in lines)
+    return units
+
+
+def _mol2_parse(text: str) -> list[str]:
+    records: list[list[tuple[str, list[str]]]] = []
+    current: list[tuple[str, list[str]]] | None = None
+    for raw in text.splitlines():
+        line = raw.rstrip()
+        if not all(ch.isprintable() or ch == " " for ch in line):
+            raise ValueError("mol2 chars")
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        match = _MOL2_SECTION_RE.fullmatch(stripped)
+        if match is not None:
+            name = match.group(1)
+            if name not in _MOL2_SECTIONS:
+                raise ValueError("mol2 section name")
+            if name == "MOLECULE":
+                current = []
+                records.append(current)
+            if current is None:
+                raise ValueError("mol2 before molecule")
+            current.append((name, []))
+            continue
+        if stripped.startswith("@<TRIPOS>") or current is None or not current:
+            raise ValueError("mol2 stray line")
+        current[-1][1].append(stripped)
+    if not records:
+        raise ValueError("mol2 empty")
+    units: list[str] = []
+    for number, sections in enumerate(records, 1):
+        units.extend(_mol2_molecule(sections, number))
+    return units
+
+
+def _mol2_lines(document: Path) -> list[str]:
+    """一份 MOL2 → 结构行（坏回空）。
+
+    .mol2 是 Tripos
+    SYBYL 结构形：@<TRIPOS>
+    分段、多份记录同文件。
+    严格对账：段名只认已知
+    表且同记录不重、MOLECULE
+    四至六行（名/计数/分子
+    类型/电荷类型在已知表
+    内）、ATOM/BOND/
+    SUBSTRUCTURE 行数与计
+    数相等、编号不重、坐标
+    与电荷有限浮点、原子型
+    只认 SYBYL 型表或元素
+    符号、键引用存在且型在
+    已知表内、子结构根原子
+    存在、CRYSIN 晶胞六数
+    与空间群对账。逐行渲染
+    只渲染不做结构计算。
+    编码走
+    decode_local_text
+    单点；文件封顶
+    64MiB，行/字数封顶
+    同 MOL。不调外部
+    工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_MOL2_LINES:
+        return []
+    if len(text) > _MAX_MOL2_TEXT_CHARS:
+        return []
+    try:
+        units = _mol2_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"MOL2 结构 {document.stem}", *units]
+    if len(lines) > _MAX_MOL2_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_MOL2_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_mol2(document: Path) -> list[tuple[str, str]]:
+    """展开 MOL2 → [(text, URL)]。
+
+    与 MOL 同缓存口径
+    （ADR-1176）：结构
+    抽成单个纯文本 .txt
+    进 typetype-import-mol2
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。
+    行/字数封顶同 MOL。
+    """
+    if not document.name.lower().endswith(MOL2_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-mol2")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "mol2", _mol2_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -114403,6 +114752,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_mol(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(MOL2_SUFFIXES):
+            # ADR-1176：MOL2 抽成单个文本进文本组
+            # （占原文件在队列中的位置）；不存在的
+            # 无从展开、不按后缀照收（同 MOL/SDF）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_mol2(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

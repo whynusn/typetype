@@ -1192,6 +1192,7 @@
 | 1173 | [PDB .pdb 导入](./1173-pdb-import.md) | 2027-01-02 | accepted |
 | 1174 | [XYZ .xyz 导入](./1174-xyz-import.md) | 2027-01-02 | accepted |
 | 1175 | [MOL/SDF .mol/.sdf 导入](./1175-mol-import.md) | 2027-01-02 | accepted |
+| 1176 | [MOL2 .mol2 导入](./1176-mol2-import.md) | 2027-01-02 | accepted |
 
 ---
 
