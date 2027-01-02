@@ -244,7 +244,10 @@ def test_text_dialog_bed_expands_and_filter_lists_it(tmp_path):
 
     bridge.openTextFileDialog()
 
-    assert "*.sam *.gff3 *.bed *.gtf *.gb *.gbk *.txt.gz" in _FakeFileDialog.filters[0]
+    assert (
+        "*.sam *.gff3 *.bed *.gtf *.gb *.gbk *.embl *.txt.gz"
+        in _FakeFileDialog.filters[0]
+    )
     assert [Path(file_url_to_path(u) or u).name for u in previews] == ["genes.txt"]
     assert Bridge._dialog_import_paths([str(path)], "font") == []
 

@@ -3042,6 +3042,11 @@ GTF_SUFFIXES = (".gtf",)
 # name.lower().endswith；形不符整份
 # 拒绝，不调外部工具。
 GENBANK_SUFFIXES = (".gb", ".gbk")
+# EMBL 后缀（ADR-1171）：.embl
+# 是平面文件序列记录形。判定
+# 一律 name.lower().endswith；
+# 形不符整份拒绝，不调外部工具。
+EMBL_SUFFIXES = (".embl",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -5093,6 +5098,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1170：夹内 GenBank 同顶层口径展开，
                 # 抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_genbank(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(EMBL_SUFFIXES):
+                # ADR-1171：夹内 EMBL 同顶层口径展开，
+                # 抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_embl(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -109555,6 +109566,222 @@ def _expand_genbank(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "genbank", _genbank_lines(document))
 
 
+# ---- EMBL 序列展开（ADR-1171） ----
+_MAX_EMBL_LINES = 100_000
+_MAX_EMBL_TEXT_CHARS = 16_000_000
+_EMBL_ID_RE = re.compile(r"ID   ([A-Za-z0-9_.\-]+);(?: [^;]+;)* ([0-9]+) BP\.")
+_EMBL_HEADER_RE = re.compile(r"([A-Z]{2})   (\S.*)")
+_EMBL_FEATURE_RE = re.compile(r"FT   ([A-Za-z][A-Za-z0-9_\-]*) {2,}(\S.*)")
+_EMBL_QUALIFIER_RE = re.compile(r"FT {19}/([A-Za-z][A-Za-z0-9_\-]*)(?:=(.*))?")
+_EMBL_SQ_RE = re.compile(r"SQ   Sequence ([0-9]+) BP;((?: [0-9]+ [A-Za-z]+;)*)")
+_EMBL_SEQ_RE = re.compile(r" {5}((?:[A-Za-z]+ )*[A-Za-z]+) +([0-9]+)")
+_EMBL_BASES_RE = re.compile(r"[A-Za-z]+")
+
+
+def _embl_printable(value: str) -> bool:
+    """可打印、无首尾/双空格。"""
+    return (
+        bool(value)
+        and value.isprintable()
+        and value == value.strip()
+        and "  " not in value
+    )
+
+
+def _embl_record(lines: list[str], start: int) -> tuple[list[str], int]:
+    """一条 EMBL 记录 → (渲染行, 下一条下标)。"""
+    match = _EMBL_ID_RE.fullmatch(lines[start])
+    if match is None or not _embl_printable(lines[start][5:]):
+        raise ValueError("embl id")
+    length_field = match.group(2)
+    if len(length_field) > 1 and length_field.startswith("0"):
+        raise ValueError("embl id length")
+    declared = int(length_field)
+    if declared < 1:
+        raise ValueError("embl id length")
+    units = [lines[start]]
+    index = start + 1
+    # 头部：两字母代码行或 XX 分隔，直到 FT 段。
+    saw_accession = False
+    saw_description = False
+    while index < len(lines) and not lines[index].startswith("FT   "):
+        line = lines[index]
+        if line == "XX":
+            units.append(line)
+            index += 1
+            continue
+        head = _EMBL_HEADER_RE.fullmatch(line)
+        if head is None or head.group(1) in ("ID", "FT", "SQ"):
+            raise ValueError("embl header")
+        if not _embl_printable(head.group(2)):
+            raise ValueError("embl header value")
+        if head.group(1) == "AC":
+            saw_accession = True
+        elif head.group(1) == "DE":
+            saw_description = True
+        units.append(line)
+        index += 1
+    if index >= len(lines) or not saw_accession or not saw_description:
+        raise ValueError("embl header required")
+    features = 0
+    while index < len(lines) and lines[index].startswith("FT"):
+        line = lines[index]
+        feature = _EMBL_FEATURE_RE.fullmatch(line)
+        if feature is not None:
+            if not _embl_printable(feature.group(2)):
+                raise ValueError("embl feature location")
+            units.append(f"FT {feature.group(1)} {feature.group(2)}")
+            features += 1
+            index += 1
+            continue
+        qualifier = _EMBL_QUALIFIER_RE.fullmatch(line)
+        if qualifier is not None and features:
+            value = qualifier.group(2)
+            if value is not None and not _embl_printable(value):
+                raise ValueError("embl qualifier value")
+            units.append(f"FT {line[21:]}")
+            index += 1
+            continue
+        if (
+            line.startswith("FT" + " " * 19)
+            and features
+            and _embl_printable(line[21:])
+            and not line[21:].startswith("/")
+        ):
+            # 限定符值或位置的续行。
+            units.append(f"FT {line[21:]}")
+            index += 1
+            continue
+        raise ValueError("embl feature line")
+    if not features:
+        raise ValueError("embl features required")
+    while index < len(lines) and lines[index] == "XX":
+        units.append("XX")
+        index += 1
+    if index >= len(lines):
+        raise ValueError("embl sq required")
+    sq = _EMBL_SQ_RE.fullmatch(lines[index])
+    if sq is None:
+        raise ValueError("embl sq")
+    if int(sq.group(1)) != declared:
+        raise ValueError("embl sq length")
+    composition = re.findall(r" ([0-9]+) [A-Za-z]+;", sq.group(2))
+    if composition and sum(int(count) for count in composition) != declared:
+        raise ValueError("embl sq composition")
+    units.append(lines[index])
+    index += 1
+    bases = 0
+    while index < len(lines) and lines[index] != "//":
+        seq = _EMBL_SEQ_RE.fullmatch(lines[index])
+        if seq is None:
+            raise ValueError("embl sequence line")
+        groups = seq.group(1).split(" ")
+        if any(len(group) > 10 for group in groups):
+            raise ValueError("embl sequence group")
+        chunk = "".join(groups)
+        if _EMBL_BASES_RE.fullmatch(chunk) is None:
+            raise ValueError("embl sequence bases")
+        bases += len(chunk)
+        if int(seq.group(2)) != bases:
+            raise ValueError("embl sequence count")
+        units.append(f"{seq.group(1)} {seq.group(2)}")
+        index += 1
+    if index >= len(lines) or bases != declared:
+        raise ValueError("embl sequence length")
+    units.append("//")
+    return units, index + 1
+
+
+def _embl_parse(text: str) -> list[str]:
+    """EMBL 文本 → 序列行（坏抛 ValueError）。"""
+    lines = [raw.rstrip("\r") for raw in text.splitlines()]
+    if not lines or any(not line or line != line.rstrip() for line in lines):
+        raise ValueError("embl blank line")
+    units: list[str] = []
+    index = 0
+    records = 0
+    while index < len(lines):
+        record, index = _embl_record(lines, index)
+        units.extend(record)
+        records += 1
+    if not records:
+        raise ValueError("embl no record")
+    return units
+
+
+def _embl_lines(document: Path) -> list[str]:
+    """一份 EMBL → 序列行（坏回空）。
+
+    .embl 是序列记录形：
+    ID 头行、两字母代码
+    头部（AC/DE 必备）、
+    FT 特征与限定符、SQ
+    序列头与序列行、//
+    终结，可多条。严格对
+    账：ID 与 SQ 声明长
+    度、SQ 碱基组成合计、
+    序列行累计计数与碱基
+    总数全部相等，特征至
+    少一条，空行整份拒
+    绝。逐行渲染代码行/
+    特征/限定符/序列，
+    只渲染不做翻译。编码
+    走 decode_local_text
+    单点；文件封顶
+    64MiB，行/字数封顶同
+    GenBank。不调外部工
+    具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_EMBL_LINES:
+        return []
+    if len(text) > _MAX_EMBL_TEXT_CHARS:
+        return []
+    try:
+        units = _embl_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"EMBL 序列句 {document.stem}", *units]
+    if len(lines) > _MAX_EMBL_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_EMBL_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_embl(document: Path) -> list[tuple[str, str]]:
+    """展开 EMBL → [(text, URL)]。
+
+    与 GenBank 同缓存口径
+    （ADR-1171）：序列抽
+    成单个纯文本 .txt 进
+    typetype-import-embl
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。
+    行/字数封顶同
+    GenBank。
+    """
+    if not document.name.lower().endswith(EMBL_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-embl")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "embl", _embl_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -112583,6 +112810,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_genbank(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(EMBL_SUFFIXES):
+            # ADR-1171：EMBL 抽成单个文本进文本组
+            # （占原文件在队列中的位置）；不存在的
+            # 无从展开、不按后缀照收（同 GenBank）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_embl(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

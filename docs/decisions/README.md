@@ -1187,6 +1187,7 @@
 | 1168 | [BED .bed 导入](./1168-bed-import.md) | 2027-01-02 | accepted |
 | 1169 | [GTF .gtf 导入](./1169-gtf-import.md) | 2027-01-02 | accepted |
 | 1170 | [GenBank .gb/.gbk 导入](./1170-genbank-import.md) | 2027-01-02 | accepted |
+| 1171 | [EMBL .embl 导入](./1171-embl-import.md) | 2027-01-02 | accepted |
 
 ---
 
