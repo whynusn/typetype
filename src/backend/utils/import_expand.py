@@ -3047,6 +3047,11 @@ GENBANK_SUFFIXES = (".gb", ".gbk")
 # 一律 name.lower().endswith；
 # 形不符整份拒绝，不调外部工具。
 EMBL_SUFFIXES = (".embl",)
+# GFA 后缀（ADR-1172）：.gfa
+# 是组装图形。判定一律
+# name.lower().endswith；
+# 形不符整份拒绝，不调外部工具。
+GFA_SUFFIXES = (".gfa",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -5104,6 +5109,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1171：夹内 EMBL 同顶层口径展开，
                 # 抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_embl(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(GFA_SUFFIXES):
+                # ADR-1172：夹内 GFA 同顶层口径展开，
+                # 抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_gfa(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -109782,6 +109793,258 @@ def _expand_embl(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "embl", _embl_lines(document))
 
 
+# ---- GFA 组装图展开（ADR-1172） ----
+_MAX_GFA_LINES = 100_000
+_MAX_GFA_TEXT_CHARS = 16_000_000
+_GFA_NAME_RE = re.compile(r"[!-~]+")
+_GFA_SEQ_RE = re.compile(r"[A-Za-z=.]+")
+_GFA_CIGAR_RE = re.compile(r"(?:[0-9]+[MIDNSHP=X])+")
+_GFA_TAG_RE = re.compile(r"([A-Za-z][A-Za-z0-9]):([AifZHBJ]):(\S.*)")
+_GFA_INT_RE = re.compile(r"-?(?:0|[1-9][0-9]*)")
+_GFA_FLOAT_RE = re.compile(r"-?(?:[0-9]+\.[0-9]*|\.[0-9]+|[0-9]+)(?:[eE][+-]?[0-9]+)?")
+_GFA_HEX_RE = re.compile(r"(?:[0-9A-Fa-f]{2})+")
+_GFA_PATH_SEG_RE = re.compile(r"([!-~]+)([+-])")
+_GFA_WALK_RE = re.compile(r"(?:[<>][!-~]+)+")
+_GFA_WALK_SEG_RE = re.compile(r"[<>]([^<>]+)")
+
+
+def _gfa_printable(value: str) -> bool:
+    """可打印、无首尾/双空格。"""
+    return (
+        bool(value)
+        and value.isprintable()
+        and value == value.strip()
+        and "  " not in value
+    )
+
+
+def _gfa_name(value: str) -> bool:
+    """段名：可打印无空格，非 * / =。"""
+    return (
+        _GFA_NAME_RE.fullmatch(value) is not None
+        and value not in ("*", "=")
+        and not value.startswith(("*", "="))
+    )
+
+
+def _gfa_tag(field: str) -> tuple[str, str, str]:
+    """一个标签字段 → (名, 类型, 值)。"""
+    match = _GFA_TAG_RE.fullmatch(field)
+    if match is None or not _gfa_printable(match.group(3)):
+        raise ValueError("gfa tag")
+    name, kind, value = match.groups()
+    if kind == "A" and len(value) != 1:
+        raise ValueError("gfa tag A")
+    if kind == "i" and _GFA_INT_RE.fullmatch(value) is None:
+        raise ValueError("gfa tag i")
+    if kind == "f" and _GFA_FLOAT_RE.fullmatch(value) is None:
+        raise ValueError("gfa tag f")
+    if kind == "H" and _GFA_HEX_RE.fullmatch(value) is None:
+        raise ValueError("gfa tag H")
+    if kind == "B":
+        parts = value.split(",")
+        if parts[0] not in ("c", "C", "s", "S", "i", "I", "f") or len(parts) < 2:
+            raise ValueError("gfa tag B")
+        check = _GFA_FLOAT_RE if parts[0] == "f" else _GFA_INT_RE
+        if any(check.fullmatch(part) is None for part in parts[1:]):
+            raise ValueError("gfa tag B value")
+    return name, kind, value
+
+
+def _gfa_tags(fields: list[str]) -> dict[str, tuple[str, str]]:
+    """尾部标签列 → {名: (类型, 值)}，重名拒绝。"""
+    tags: dict[str, tuple[str, str]] = {}
+    for field in fields:
+        name, kind, value = _gfa_tag(field)
+        if name in tags:
+            raise ValueError("gfa tag duplicate")
+        tags[name] = (kind, value)
+    return tags
+
+
+def _gfa_cigar(value: str) -> None:
+    """重叠 CIGAR 或 *，否则拒绝。"""
+    if value != "*" and _GFA_CIGAR_RE.fullmatch(value) is None:
+        raise ValueError("gfa cigar")
+
+
+def _gfa_parse(text: str) -> list[str]:
+    """GFA 文本 → 渲染行（坏抛 ValueError）。"""
+    lines = [raw.rstrip("\r") for raw in text.splitlines()]
+    if not lines or any(not line or line != line.rstrip() for line in lines):
+        raise ValueError("gfa blank line")
+    segments: dict[str, int | None] = {}
+    references: list[str] = []
+    units: list[str] = []
+    seen_record = False
+    for line in lines:
+        if line.startswith("#"):
+            if not _gfa_printable(line):
+                raise ValueError("gfa comment")
+            units.append(line)
+            continue
+        fields = line.split("\t")
+        if any(not field for field in fields):
+            raise ValueError("gfa empty field")
+        record = fields[0]
+        if record == "H":
+            if seen_record:
+                raise ValueError("gfa header position")
+            _gfa_tags(fields[1:])
+        elif record == "S":
+            if len(fields) < 3 or not _gfa_name(fields[1]):
+                raise ValueError("gfa segment")
+            if fields[1] in segments:
+                raise ValueError("gfa segment duplicate")
+            sequence = fields[2]
+            if sequence != "*" and _GFA_SEQ_RE.fullmatch(sequence) is None:
+                raise ValueError("gfa sequence")
+            tags = _gfa_tags(fields[3:])
+            length = None if sequence == "*" else len(sequence)
+            if "LN" in tags:
+                kind, value = tags["LN"]
+                if kind != "i" or int(value) < 1:
+                    raise ValueError("gfa LN")
+                if length is not None and int(value) != length:
+                    raise ValueError("gfa LN mismatch")
+                length = int(value)
+            segments[fields[1]] = length
+        elif record in ("L", "C", "J"):
+            if len(fields) < 6:
+                raise ValueError("gfa edge")
+            if not _gfa_name(fields[1]) or not _gfa_name(fields[3]):
+                raise ValueError("gfa edge name")
+            if fields[2] not in ("+", "-") or fields[4] not in ("+", "-"):
+                raise ValueError("gfa edge orientation")
+            references.extend((fields[1], fields[3]))
+            if record == "L":
+                _gfa_cigar(fields[5])
+                _gfa_tags(fields[6:])
+            elif record == "C":
+                if _GFA_INT_RE.fullmatch(fields[5]) is None or len(fields) < 7:
+                    raise ValueError("gfa containment")
+                _gfa_cigar(fields[6])
+                _gfa_tags(fields[7:])
+            else:
+                if fields[5] != "*" and _GFA_INT_RE.fullmatch(fields[5]) is None:
+                    raise ValueError("gfa jump")
+                _gfa_tags(fields[6:])
+        elif record == "P":
+            if len(fields) < 4 or not _gfa_name(fields[1]):
+                raise ValueError("gfa path")
+            names = fields[2].split(",")
+            for entry in names:
+                match = _GFA_PATH_SEG_RE.fullmatch(entry)
+                if match is None or not _gfa_name(match.group(1)):
+                    raise ValueError("gfa path segment")
+                references.append(match.group(1))
+            overlaps = fields[3].split(",")
+            if overlaps != ["*"]:
+                if len(overlaps) != max(len(names) - 1, 1):
+                    raise ValueError("gfa path overlaps")
+                for overlap in overlaps:
+                    _gfa_cigar(overlap)
+            _gfa_tags(fields[4:])
+        elif record == "W":
+            if len(fields) < 7:
+                raise ValueError("gfa walk")
+            if not all(_gfa_name(field) for field in fields[1:4]):
+                raise ValueError("gfa walk name")
+            start, end = fields[4], fields[5]
+            for bound in (start, end):
+                if bound != "*" and (
+                    _GFA_INT_RE.fullmatch(bound) is None or int(bound) < 0
+                ):
+                    raise ValueError("gfa walk bound")
+            if start != "*" and end != "*" and int(end) <= int(start):
+                raise ValueError("gfa walk span")
+            if _GFA_WALK_RE.fullmatch(fields[6]) is None:
+                raise ValueError("gfa walk string")
+            references.extend(_GFA_WALK_SEG_RE.findall(fields[6]))
+            _gfa_tags(fields[7:])
+        else:
+            raise ValueError("gfa record type")
+        seen_record = seen_record or record != "H"
+        units.append(" ".join(fields))
+    if not segments:
+        raise ValueError("gfa no segment")
+    if any(name not in segments for name in references):
+        raise ValueError("gfa dangling reference")
+    return units
+
+
+def _gfa_lines(document: Path) -> list[str]:
+    """一份 GFA → 组装图行（坏回空）。
+
+    .gfa 是组装图形：
+    H 头、S 段、L 连接、
+    C 包含、J 跳跃、P 路
+    径、W 步行，# 注释。
+    严格对账：段名唯一、
+    LN 标签与序列长度相
+    等、边/路径/步行引
+    用的段全部存在、方
+    向与 CIGAR 合法、标
+    签按类型校验且不重
+    名，至少一条 S，空
+    行整份拒绝。逐行渲
+    染（制表改空格），只
+    渲染不做组装。编码走
+    decode_local_text
+    单点；文件封顶
+    64MiB，行/字数封顶同
+    EMBL。不调外部工
+    具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_GFA_LINES:
+        return []
+    if len(text) > _MAX_GFA_TEXT_CHARS:
+        return []
+    try:
+        units = _gfa_parse(text)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    lines = [f"GFA 图句 {document.stem}", *units]
+    if len(lines) > _MAX_GFA_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_GFA_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_gfa(document: Path) -> list[tuple[str, str]]:
+    """展开 GFA → [(text, URL)]。
+
+    与 EMBL 同缓存口径
+    （ADR-1172）：组装图
+    抽成单个纯文本 .txt
+    进 typetype-import-gfa
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。
+    行/字数封顶同 EMBL。
+    """
+    if not document.name.lower().endswith(GFA_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-gfa")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "gfa", _gfa_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -112819,6 +113082,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_embl(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(GFA_SUFFIXES):
+            # ADR-1172：GFA 抽成单个文本进文本组
+            # （占原文件在队列中的位置）；不存在的
+            # 无从展开、不按后缀照收（同 EMBL）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_gfa(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

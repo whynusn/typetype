@@ -1188,6 +1188,7 @@
 | 1169 | [GTF .gtf 导入](./1169-gtf-import.md) | 2027-01-02 | accepted |
 | 1170 | [GenBank .gb/.gbk 导入](./1170-genbank-import.md) | 2027-01-02 | accepted |
 | 1171 | [EMBL .embl 导入](./1171-embl-import.md) | 2027-01-02 | accepted |
+| 1172 | [GFA .gfa 导入](./1172-gfa-import.md) | 2027-01-02 | accepted |
 
 ---
 
