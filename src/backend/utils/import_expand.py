@@ -3062,6 +3062,11 @@ PDB_SUFFIXES = (".pdb",)
 # name.lower().endswith；
 # 形不符整份拒绝，不调外部工具。
 XYZ_SUFFIXES = (".xyz",)
+# MOL/SDF 后缀（ADR-1175）：.mol/.sdf
+# 是 MDL 结构形。判定一律
+# name.lower().endswith；
+# 形不符整份拒绝，不调外部工具。
+MOL_SUFFIXES = (".mol", ".sdf")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -5137,6 +5142,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-1174：夹内 XYZ 同顶层口径展开，
                 # 抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_xyz(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(MOL_SUFFIXES):
+                # ADR-1175：夹内 MOL/SDF 同顶层口径展开，
+                # 抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_mol(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -110915,6 +110926,410 @@ def _expand_xyz(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "xyz", _xyz_lines(document))
 
 
+# ---- MOL/SDF 结构展开（ADR-1175） ----
+_MAX_MOL_LINES = 100_000
+_MAX_MOL_TEXT_CHARS = 16_000_000
+_MOL_INT_RE = re.compile(r"(?:0|[1-9][0-9]*)")
+_MOL_FIELD_RE = re.compile(r">[^<>]*<([^<>]+)>")
+_MOL_SPECIALS = frozenset({"A", "Q", "*", "L", "LP"})
+_MOL_M_CODES = frozenset(
+    {
+        "CHG",
+        "ISO",
+        "RAD",
+        "ALS",
+        "RGP",
+        "SUB",
+        "SAL",
+        "SDT",
+        "SED",
+        "SPL",
+        "SNC",
+        "SDS",
+        "SMT",
+        "STY",
+        "SST",
+        "SLB",
+        "SCN",
+        "SSD",
+        "SPA",
+        "SSU",
+    }
+)
+
+
+def _mol_symbol(value: str) -> None:
+    if value in _MOL_SPECIALS:
+        return
+    if re.fullmatch(r"R[0-9]?", value):
+        return
+    if value.upper() not in _PDB_ELEMENTS or value != value.capitalize():
+        raise ValueError("mol symbol")
+
+
+def _mol_fixed_int(line: str, start: int, what: str) -> int:
+    field = line[start : start + 3].strip()
+    if _MOL_INT_RE.fullmatch(field) is None:
+        raise ValueError(f"mol {what}")
+    return int(field)
+
+
+def _mol_printable(line: str) -> None:
+    if not all(ch.isprintable() or ch == " " for ch in line):
+        raise ValueError("mol chars")
+
+
+def _mol_pairs(line: str, atoms: int, low: int, high: int, what: str) -> None:
+    """M CHG/ISO/RAD：计数与原子/值对逐项对账。"""
+    tokens = line.split()
+    if len(tokens) < 3 or _MOL_INT_RE.fullmatch(tokens[2]) is None:
+        raise ValueError(f"mol {what}")
+    count = int(tokens[2])
+    if count == 0 or len(tokens) != 3 + 2 * count:
+        raise ValueError(f"mol {what} count")
+    seen = set()
+    for index in range(count):
+        atom_token = tokens[3 + 2 * index]
+        value_token = tokens[4 + 2 * index]
+        if _MOL_INT_RE.fullmatch(atom_token) is None:
+            raise ValueError(f"mol {what} atom")
+        atom = int(atom_token)
+        if not 1 <= atom <= atoms or atom in seen:
+            raise ValueError(f"mol {what} atom")
+        seen.add(atom)
+        if re.fullmatch(r"[+-]?(?:0|[1-9][0-9]*)", value_token) is None:
+            raise ValueError(f"mol {what} value")
+        if not low <= int(value_token) <= high:
+            raise ValueError(f"mol {what} value")
+
+
+def _mol_v2000(lines: list[str], atoms: int, bonds: int) -> tuple[list[str], int]:
+    """V2000 原子/键/属性块 → (渲染行, M END 下一行下标)。"""
+    units: list[str] = []
+    index = 4
+    if index + atoms + bonds > len(lines):
+        raise ValueError("mol truncated")
+    for number in range(1, atoms + 1):
+        line = lines[index]
+        index += 1
+        _mol_printable(line)
+        if len(line) < 34:
+            raise ValueError("mol atom short")
+        coords = [line[0:10].strip(), line[10:20].strip(), line[20:30].strip()]
+        for coord in coords:
+            _xyz_float(coord, "mol coord")
+        symbol = line[31:34].strip()
+        _mol_symbol(symbol)
+        units.append(f"原子 {number} {symbol} {' '.join(coords)}")
+    for _ in range(bonds):
+        line = lines[index]
+        index += 1
+        _mol_printable(line)
+        if len(line) < 9:
+            raise ValueError("mol bond short")
+        first = _mol_fixed_int(line, 0, "bond atom")
+        second = _mol_fixed_int(line, 3, "bond atom")
+        kind = _mol_fixed_int(line, 6, "bond type")
+        if not (1 <= first <= atoms and 1 <= second <= atoms):
+            raise ValueError("mol bond atom")
+        if first == second or not 1 <= kind <= 8:
+            raise ValueError("mol bond type")
+        if len(line) > 9 and line[9:12].strip():
+            if _mol_fixed_int(line, 9, "bond stereo") > 6:
+                raise ValueError("mol bond stereo")
+        units.append(f"键 {first}-{second} 型 {kind}")
+    while True:
+        if index >= len(lines):
+            raise ValueError("mol no end")
+        line = lines[index]
+        index += 1
+        _mol_printable(line)
+        if line.strip() == "M  END":
+            return units, index
+        if line.startswith("A "):
+            atom = _mol_fixed_int(line, 2, "alias atom") if len(line) > 4 else 0
+            if not 1 <= atom <= atoms or index >= len(lines):
+                raise ValueError("mol alias")
+            alias = lines[index].strip()
+            index += 1
+            _mol_printable(alias)
+            if not alias:
+                raise ValueError("mol alias empty")
+            units.append(f"别名 {atom}：{alias}")
+            continue
+        if line.startswith(("V ", "G ")):
+            units.append(" ".join(line.split()))
+            continue
+        if not line.startswith("M "):
+            raise ValueError("mol property")
+        tokens = line.split()
+        if len(tokens) < 2 or tokens[1] not in _MOL_M_CODES:
+            raise ValueError("mol property code")
+        if tokens[1] == "CHG":
+            _mol_pairs(line, atoms, -15, 15, "chg")
+        elif tokens[1] == "ISO":
+            _mol_pairs(line, atoms, 1, 300, "iso")
+        elif tokens[1] == "RAD":
+            _mol_pairs(line, atoms, 0, 3, "rad")
+        units.append(" ".join(tokens))
+
+
+def _mol_v3000(lines: list[str]) -> tuple[list[str], int, int, int]:
+    """V3000 CTAB 块 → (渲染行, M END 下一行下标, 原子数, 键数)。"""
+    index = 4
+
+    def take(expected: str | None = None) -> list[str]:
+        nonlocal index
+        if index >= len(lines):
+            raise ValueError("mol v3000 truncated")
+        line = lines[index]
+        index += 1
+        _mol_printable(line)
+        if not line.startswith("M  V30 "):
+            raise ValueError("mol v3000 prefix")
+        tokens = line[7:].split()
+        if expected is not None and tokens != expected.split():
+            raise ValueError("mol v3000 block")
+        return tokens
+
+    take("BEGIN CTAB")
+    counts = take()
+    if len(counts) < 3 or counts[0] != "COUNTS":
+        raise ValueError("mol v3000 counts")
+    if any(_MOL_INT_RE.fullmatch(item) is None for item in counts[1:]):
+        raise ValueError("mol v3000 counts")
+    atoms, bonds = int(counts[1]), int(counts[2])
+    if atoms == 0:
+        raise ValueError("mol v3000 counts")
+    units: list[str] = []
+    atom_ids: set[int] = set()
+    take("BEGIN ATOM")
+    for _ in range(atoms):
+        tokens = take()
+        if len(tokens) < 6 or _MOL_INT_RE.fullmatch(tokens[0]) is None:
+            raise ValueError("mol v3000 atom")
+        atom_id = int(tokens[0])
+        if atom_id == 0 or atom_id in atom_ids:
+            raise ValueError("mol v3000 atom id")
+        atom_ids.add(atom_id)
+        _mol_symbol(tokens[1].strip("[]"))
+        for coord in tokens[2:5]:
+            _xyz_float(coord, "mol coord")
+        if _MOL_INT_RE.fullmatch(tokens[5]) is None:
+            raise ValueError("mol v3000 atom map")
+        for extra in tokens[6:]:
+            if "=" not in extra:
+                raise ValueError("mol v3000 atom extra")
+        units.append(f"原子 {atom_id} {tokens[1]} {' '.join(tokens[2:5])}")
+    take("END ATOM")
+    bond_ids: set[int] = set()
+    if bonds:
+        take("BEGIN BOND")
+        for _ in range(bonds):
+            tokens = take()
+            if len(tokens) < 4 or any(
+                _MOL_INT_RE.fullmatch(item) is None for item in tokens[:4]
+            ):
+                raise ValueError("mol v3000 bond")
+            bond_id, kind, first, second = (int(item) for item in tokens[:4])
+            if bond_id == 0 or bond_id in bond_ids:
+                raise ValueError("mol v3000 bond id")
+            bond_ids.add(bond_id)
+            if first not in atom_ids or second not in atom_ids:
+                raise ValueError("mol v3000 bond atom")
+            if first == second or not 1 <= kind <= 8:
+                raise ValueError("mol v3000 bond type")
+            for extra in tokens[4:]:
+                if "=" not in extra:
+                    raise ValueError("mol v3000 bond extra")
+            units.append(f"键 {first}-{second} 型 {kind}")
+        take("END BOND")
+    while True:
+        tokens = take()
+        if tokens == ["END", "CTAB"]:
+            break
+        if len(tokens) == 2 and tokens[0] == "BEGIN":
+            depth = 1
+            while depth:
+                inner = take()
+                if len(inner) == 2 and inner[0] == "BEGIN":
+                    depth += 1
+                elif len(inner) == 2 and inner[0] == "END":
+                    depth -= 1
+            continue
+        raise ValueError("mol v3000 block")
+    if index >= len(lines) or lines[index].strip() != "M  END":
+        raise ValueError("mol v3000 no end")
+    return units, index + 1, atoms, bonds
+
+
+def _mol_record(lines: list[str], number: int, sdf: bool) -> list[str]:
+    """一份 molfile 记录（SDF 含数据项）→ 渲染行。"""
+    if len(lines) < 4:
+        raise ValueError("mol short")
+    for line in lines[:3]:
+        _mol_printable(line)
+    title = lines[0].strip()
+    counts_line = lines[3]
+    _mol_printable(counts_line)
+    stripped = counts_line.rstrip()
+    if stripped.endswith(" V2000"):
+        atoms = _mol_fixed_int(counts_line, 0, "counts atoms")
+        bonds = _mol_fixed_int(counts_line, 3, "counts bonds")
+        if atoms == 0:
+            raise ValueError("mol counts atoms")
+        for start in range(6, 33, 3):
+            field = counts_line[start : start + 3].strip()
+            if field and _MOL_INT_RE.fullmatch(field) is None:
+                raise ValueError("mol counts field")
+        body, index = _mol_v2000(lines, atoms, bonds)
+    elif stripped.endswith(" V3000"):
+        body, index, atoms, bonds = _mol_v3000(lines)
+    else:
+        raise ValueError("mol version")
+    units = [f"记录 {number}：{title or '无标题'}，{atoms} 个原子，{bonds} 条键"]
+    for line in lines[1:3]:
+        if line.strip():
+            units.append(" ".join(line.split()))
+    units.extend(body)
+    rest = lines[index:]
+    if not sdf:
+        if any(line.strip() for line in rest):
+            raise ValueError("mol trailing")
+        return units
+    fields: set[str] = set()
+    pos = 0
+    while pos < len(rest):
+        match = _MOL_FIELD_RE.fullmatch(rest[pos].strip())
+        if match is None:
+            raise ValueError("sdf field header")
+        name = match.group(1).strip()
+        if not name or name in fields:
+            raise ValueError("sdf field name")
+        fields.add(name)
+        pos += 1
+        values = []
+        while pos < len(rest) and rest[pos].strip():
+            _mol_printable(rest[pos])
+            values.append(rest[pos].strip())
+            pos += 1
+        if not values or pos >= len(rest):
+            raise ValueError("sdf field value")
+        pos += 1  # 空行分隔
+        units.append(f"{name}：{values[0]}")
+        units.extend(values[1:])
+    return units
+
+
+def _mol_parse(text: str, sdf: bool) -> list[str]:
+    lines = text.splitlines()
+    if not lines:
+        raise ValueError("mol empty")
+    if not sdf:
+        if "$$$$" in lines:
+            raise ValueError("mol separator")
+        return _mol_record(lines, 1, sdf=False)
+    if lines[-1] != "$$$$":
+        raise ValueError("sdf no terminator")
+    units: list[str] = []
+    record: list[str] = []
+    number = 0
+    for line in lines:
+        if line == "$$$$":
+            number += 1
+            units.extend(_mol_record(record, number, sdf=True))
+            record = []
+        else:
+            record.append(line)
+    if record or number == 0:
+        raise ValueError("sdf trailing")
+    return units
+
+
+def _mol_lines(document: Path) -> list[str]:
+    """一份 MOL/SDF → 结构行（坏回空）。
+
+    .mol 是单份 MDL
+    molfile，.sdf 是多份
+    记录加数据项、$$$$ 分
+    隔。严格对账：三行头
+    加计数行版本只认
+    V2000/V3000；V2000
+    原子/键计数与定列块
+    相等、元素符号大小写
+    与元素表对账（另认查
+    询符 A/Q/*/L/LP/R#）、
+    坐标有限浮点、键端点
+    在原子范围内且型
+    1–8、M CHG/ISO/RAD
+    逐对对账、属性码只认
+    已知表、M END 收尾；
+    V3000 CTAB 计数与
+    ATOM/BOND 块相等、
+    编号不重、键引用存
+    在；SDF 每条记录
+    $$$$ 收尾、数据项头
+    > <字段> 加值加空行、
+    字段不重名。逐行渲染
+    只渲染不做结构计算。
+    编码走
+    decode_local_text
+    单点；文件封顶
+    64MiB，行/字数封顶
+    同 XYZ。不调外部
+    工具。
+    """
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_TOTAL_BYTES)
+    except OSError:
+        return []
+    text = decode_local_text(data)
+    if text is None:
+        return []
+    if text.count(chr(10)) > _MAX_MOL_LINES:
+        return []
+    if len(text) > _MAX_MOL_TEXT_CHARS:
+        return []
+    sdf = document.name.lower().endswith(".sdf")
+    try:
+        units = _mol_parse(text, sdf)
+    except (ValueError, IndexError, RecursionError):
+        return []
+    if not units:
+        return []
+    label = "SDF" if sdf else "MOL"
+    lines = [f"{label} 结构 {document.stem}", *units]
+    if len(lines) > _MAX_MOL_LINES:
+        return []
+    if sum(len(line) for line in lines) > _MAX_MOL_TEXT_CHARS:
+        return []
+    return lines
+
+
+def _expand_mol(document: Path) -> list[tuple[str, str]]:
+    """展开 MOL/SDF → [(text, URL)]。
+
+    与 XYZ 同缓存口径
+    （ADR-1175）：结构
+    抽成单个纯文本 .txt
+    进 typetype-import-mol
+    缓存；坏文件/形态对
+    不上回 []，调用方按
+    空包承接。只读本地文
+    件，不调外部工具。
+    行/字数封顶同 XYZ。
+    """
+    if not document.name.lower().endswith(MOL_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-mol")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "mol", _mol_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -113979,6 +114394,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_xyz(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(MOL_SUFFIXES):
+            # ADR-1175：MOL/SDF 抽成单个文本进文本组
+            # （占原文件在队列中的位置）；不存在的
+            # 无从展开、不按后缀照收（同 XYZ）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_mol(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
